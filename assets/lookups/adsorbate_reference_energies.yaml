@@ -1,0 +1,39 @@
+schema_version: 3
+units: eV
+
+# 사용자는 reference set을 직접 선택하지 않습니다. CalculationMethodRegistry가 선택한
+# CalculationMethod를 reference loader에 넘겨 호환되는 값만 사용합니다.
+reference_sets:
+  oc20_no_d3_atom_refs_v1:
+    energy_model: element_sum
+    functional: rpbe
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+    missing_element_policy: raise
+    element_energies_eV:
+      H: -3.477
+      O: -7.204
+      C: -7.282
+      N: -8.083
+    provenance:
+      convention: OC20 element reference energy without dispersion
+      legacy_code: 03_GEN/06_AdslabPackage/adslab_v1/adsorption_energy.py
+
+  rpbe_d3bj_rhe_refs_v1:
+    energy_model: element_sum
+    functional: rpbe
+    dispersion: d3
+    d3_damping: bj
+    d3_xc: rpbe
+    d3_three_body: false
+    missing_element_policy: raise
+    element_energies_eV:
+      H: -3.50103
+      O: -7.21679
+    provenance:
+      convention: RHE/CHE effective element reference
+      source_method: VASP RPBE-D3(BJ)
+      production_calculator: SevenNet omni OC20 + torch-dftd3
+      note: C와 N reference는 아직 제공되지 않았으므로 추정하지 않습니다.

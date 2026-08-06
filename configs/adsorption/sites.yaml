@@ -1,0 +1,18 @@
+schema_version: 1
+
+sites:
+  # random_delaunay에서 중앙 cell 밖 표본이 제거되는 것을 고려한 표집 배수입니다.
+  # legacy adslab의 2배 표집 규칙을 그대로 보존합니다.
+  random_oversampling_factor: 2.0
+
+  # 3x3 면내 타일을 만들 때 xy 성분이 0인지 판정하는 Cartesian 기준 (Angstrom)
+  inplane_vector_tolerance_A: 1.0e-12
+
+  # pymatgen의 ontop/bridge/hollow 합집합과 all 좌표를 대조하는 기준 (Angstrom)
+  coordinate_match_tolerance_A: 1.0e-8
+
+  # wrap_positions가 cell 경계의 작은 수치 오차를 처리할 때 쓰는 fractional 여유
+  wrap_epsilon_frac: 1.0e-7
+
+  # 원래 좌표와 wrapped 좌표가 동일한 점인지 판정하는 Cartesian 기준 (Angstrom)
+  central_cell_tolerance_A: 1.0e-8

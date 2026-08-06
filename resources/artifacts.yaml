@@ -1,0 +1,58 @@
+schema_version: 1
+
+artifacts:
+  bulk_lemat:
+    role: bulk_structure_database
+    packaged_path: assets/databases/bulk/bulk_lemat.db
+    original_path: /home/users/sihyun/03_GEN/00_DB/03_lemat/bulk_lemat.db
+    size_bytes: 609165312
+    sha256: 3a334e51ec923baa7d1a05e32a86bcba55c7e2ce2cf4b5470ca79f22a06cfcc7
+    format: ASE SQLite database
+    cell_type: conventional
+    cell_type_source: dataset_schema_and_nsites_conv
+
+  oc20_adsorbates_legacy:
+    role: adsorbate_structure_database
+    packaged_path: assets/databases/adsorbates/adsorbates.pkl
+    original_path: /home/users/sihyun/03_GEN/00_DB/01_OC20/adsorbates.pkl
+    size_bytes: 49910
+    sha256: a51ccd1c91776ac713548604b553468327beafe9d8ed52b651c777b1b38f7388
+    format: trusted Python pickle
+    records: 86
+    record_schema:
+      - ase_atoms
+      - smiles
+      - binding_indices
+      - reaction_string
+    embedded_reference_energy: false
+
+  sevennet_omni:
+    role: mlip_checkpoint
+    packaged_path: assets/models/sevennet/omni.pth
+    original_path: /home/users/sihyun/03_GEN/04_ASE_relax/database/omni.pth
+    size_bytes: 309492047
+    sha256: 076197d71e5ef49c03441f073b45e5763f78f71b093f95b13b83a3b9d60ebc04
+    format: PyTorch checkpoint
+
+  oc20_adsorbate_reference_energies:
+    role: energy_reference_lookup
+    packaged_path: assets/lookups/adsorbate_reference_energies.yaml
+    format: YAML
+    schema_version: 3
+    size_bytes: 1193
+    sha256: 21b4313630bd01b4a7657c8e7815346650f8496043579865181b20503ee65697
+    reference_set_ids:
+      - oc20_no_d3_atom_refs_v1
+      - rpbe_d3bj_rhe_refs_v1
+
+  rtx6000ada_execution_batch_profiles:
+    role: execution_batch_lookup
+    packaged_path: assets/lookups/execution_batch_profiles.yaml
+    format: YAML
+    schema_version: 1
+    size_bytes: 6140
+    sha256: 650689244744c89117eb84f4470df6b96019d401223b62e7aab6e3e2af451cc6
+    gpu_profile_id: rtx_6000_ada_48gb
+    gpu_name: NVIDIA RTX 6000 Ada Generation
+    nominal_vram_GB: 48
+    legacy_calibration_reported_total_MB: 50962

@@ -1,0 +1,29 @@
+schema_version: 1
+
+# 사용자는 method_id만 선택합니다. 아래 값은 CalculationMethodRegistry가 읽어
+# 실제 모델, modal, dispersion과 reference set의 조합을 고정합니다.
+calculation_methods:
+  rpbe:
+    functional: rpbe
+    model_artifact_id: sevennet_omni
+    modal: oc20
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    adsorbate_reference_set_id: oc20_no_d3_atom_refs_v1
+
+  rpbe-d3:
+    functional: rpbe
+    model_artifact_id: sevennet_omni
+    modal: oc20
+
+    # 기존 production 조건: torch-dftd D3(BJ), RPBE parameter, 3-body off
+    dispersion: d3
+    d3_damping: bj
+    d3_xc: rpbe
+    d3_three_body: false
+
+    adsorbate_reference_set_id: rpbe_d3bj_rhe_refs_v1

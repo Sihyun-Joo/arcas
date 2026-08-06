@@ -1,0 +1,105 @@
+# 계산 방법과 Adsorbate 기준 에너지
+
+이 문서는 사용자가 `rpbe` 또는 `rpbe-d3`를 골랐을 때 ARCAS가 어떤 설정과 흡착종 기준
+에너지를 사용하는지 설명한다. 실제 SevenNet/D3 calculator 생성과 세 기본 계산 실행은
+`arcas.simulations.CalculationExecutor`가 담당하며, 이 문서는 method와 reference 결합에 집중한다.
+
+## 1. 용어
+
+### CalculationMethod
+
+하나의 계산 방법을 나타내는 읽기 전용 객체다. 사용자가 고르는 `method_id`, 모델 artifact,
+modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
+
+`CalculationMethod`가 calculator 객체를 만들거나 계산을 실행하지는 않는다. 서로 함께 써야 할
+설정이 흩어지지 않게 한 묶음으로 전달하는 역할만 한다.
+
+### CalculationMethodRegistry
+
+`configs/methods/calculation_methods.yaml`을 한 번 읽고 모든 방법을 검사한 뒤, 짧은 ID로
+`CalculationMethod`를 조회하게 해주는 객체다. 현재 등록된 ID는 다음 두 개뿐이다.
+
+- `rpbe`: SevenNet omni의 OC20 modal, D3 없음
+- `rpbe-d3`: 같은 모델과 modal에 D3(BJ)를 결합
+
+### Adsorbate reference set
+
+`E_ads = E_adslab - E_slab - E_adsorbate`에서 `E_adsorbate`를 구할 때 사용하는 원소별 기준값
+묶음이다. 값은 `assets/lookups/adsorbate_reference_energies.yaml`에 versioned ID로 저장한다.
+
+사용자가 reference set을 따로 선택하지 않는다. 선택한 `CalculationMethod`가 호환되는 set ID를
+이미 갖고 있으며, repository는 functional과 D3 세부 조건까지 일치하는지 다시 검사한다.
+
+## 2. 사용 흐름
+
+```python
+from arcas.adsorbates import (
+    AdsorbateReferenceEnergyRepository,
+    AdsorbateRepository,
+)
+from arcas.calculators import CalculationMethodRegistry
+
+# 실행 시작 시 각각 한 번만 읽고 계속 공유한다.
+methods = CalculationMethodRegistry.from_yaml()
+references = AdsorbateReferenceEnergyRepository()
+adsorbates = AdsorbateRepository()
+
+method = methods.get("rpbe-d3")
+adsorbate = adsorbates.get_by_smiles("*OOH")
+reference = references.get_for_method(method, adsorbate)
+
+print(reference.total_energy_eV)  # -17.93461
+```
+
+`*OOH`라는 SMILES나 reaction string을 해석해서 숫자를 찾는 것이 아니다. 실제
+`Adsorbate.atoms`의 조성 `O2H`를 읽고 다음처럼 합한다.
+
+```text
+2 × E_ref(O) + 1 × E_ref(H)
+= 2 × (-7.21679) + (-3.50103)
+= -17.93461 eV
+```
+
+따라서 구조의 원소 조성과 기준 에너지 계산이 서로 어긋나지 않는다.
+
+## 3. 오류를 숨기지 않는 규칙
+
+- 없는 method ID를 요청하면 오류를 낸다. 비슷한 이름이나 기본 method로 바꾸지 않는다.
+- method와 reference set의 functional, dispersion, D3 damping, D3 XC, three-body 조건 중 하나라도
+  다르면 오류를 낸다.
+- 선택된 set에 흡착종 원소가 없으면 오류를 낸다. 현재 `rpbe-d3` set에는 H/O만 있으므로 C/N을
+  포함한 흡착종을 추정값으로 계산하지 않는다.
+- calculation/campaign YAML에서 숫자 `E_ref` 하나를 직접 덮어쓰는 입력은 제공하지 않는다.
+  새 값이 필요하면 출처가 기록된 새 versioned reference set을 추가한다.
+- reference 결과에는 실제 원소 조성, 사용한 원소별 값, 각 기여분과 lookup YAML의 SHA-256을
+  포함한다. 이후 Calculation/Run 저장 계층이 이를 provenance로 보존한다.
+
+## 4. 구조 계층과 계산 계층의 경계
+
+`AdsorbateSlab`은 원자 좌표, cell, PBC와 tag를 나타내는 구조 객체다. 동일한 구조를 `rpbe`와
+`rpbe-d3`로 각각 계산할 수 있으므로 구조 객체에 method나 reference set을 고정하지 않는다.
+
+```text
+AdsorbateSlab 구조
+       │
+       ├── Calculation(method=rpbe)
+       │      └── oc20_no_d3_atom_refs_v1
+       │
+       └── Calculation(method=rpbe-d3)
+              └── rpbe_d3bj_rhe_refs_v1
+```
+
+따라서 placement provenance와 adsorption 구조 manifest에는 reference set ID가 없다. 실제 계산을
+만드는 단계에서 method와 reference 결과를 Calculation/Run provenance에 함께 기록한다.
+
+## 5. 현재 reference 값과 주의점
+
+| adsorbate | RPBE-D3(BJ) reference (eV) | no-D3 reference (eV) | no-D3를 잘못 사용한 경우의 차이 |
+|---|---:|---:|---:|
+| H | -3.50103 | -3.477 | +0.02403 eV |
+| O | -7.21679 | -7.204 | +0.01279 eV |
+| OH | -10.71782 | -10.681 | +0.03682 eV |
+| OOH | -17.93461 | -17.885 | +0.04961 eV |
+
+이 표는 차이를 설명하는 문서이며 프로그램이 읽는 데이터가 아니다. 프로그램의 유일한 숫자 출처는
+`assets/lookups/adsorbate_reference_energies.yaml`이다.

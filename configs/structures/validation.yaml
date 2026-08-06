@@ -1,0 +1,17 @@
+schema_version: 1
+
+validation:
+  # 길이가 사실상 0인 vector를 거부하는 수치 기준 (Angstrom)
+  zero_length_A: 1.0e-12
+
+  # 부피가 사실상 0인 cell을 거부하는 수치 기준 (Angstrom^3)
+  zero_volume_A3: 1.0e-12
+
+  # canonical a/b/c 방향과 endpoint를 검사할 때의 Cartesian 오차 (Angstrom)
+  canonical_frame_tolerance_A: 1.0e-8
+
+  # 3D PBC를 고려했을 때 동일 위치 원자로 판정하는 거리 (Angstrom)
+  duplicate_atom_tolerance_A: 1.0e-6
+
+  # 정수 lattice transform 후보의 determinant가 0인지 확인하는 무차원 수치 오차
+  lattice_determinant_tolerance: 1.0e-8

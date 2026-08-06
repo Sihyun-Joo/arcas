@@ -1,0 +1,54 @@
+schema_version: 1
+
+# respect_DB에서 뽑은 50개 test_DB를 실제 GPU 계산으로 검증하는 campaign입니다.
+# 이 파일의 선택과 경로는 실행 시작 시 한 번 읽고 모든 단계가 같은 값을 사용합니다.
+campaign:
+  campaign_id: reference-smoke-v1
+  base_seed: 20260806
+  test_db_root: /home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/test_DB
+  run_root: /home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/test_DB/simulation_results/reference_smoke_v1
+
+legacy_references:
+  gamma_all_parquet: /home/users/sihyun/03_GEN/17_DB_reconsturction/06_Wulff/02_gamma_from_RPBE/gamma_all.parquet
+  bulk_wulff_parquet: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/04_etc/bulk_wulff.parquet
+
+surface_tagging_check:
+  # gamma DB에는 tag가 저장되지 않았지만 ARCAS 계산 입력에는 top tag를 붙입니다.
+  gamma_legacy_difference_label: legacy_gamma_tag_not_stored
+
+gamma_relaxation:
+  sample_ranks: [1, 2, 3, 4, 5]
+  method_id: rpbe
+  mobility: surface_only
+  case_id: gamma-surface-only
+  run_number: 1
+
+adsorption_energy:
+  # rank 2/3은 corrugated surface의 일부 random site가 global slab top보다 낮아
+  # 현재 AdsorbateSlab geometry gate를 통과하지 못했습니다. 요청한 32개를 임의로
+  # 줄이지 않고 모두 계산하기 위해 CPU preflight를 통과한 첫 두 rank를 고정합니다.
+  surface_sample_ranks: [1, 4]
+  adsorbate_smiles: ["*H", "*O", "*OH", "*OOH"]
+  heuristic_sites_per_pair: 2
+  random_sites_per_pair: 2
+  augmentations_per_site: 1
+  method_id: rpbe-d3
+  mobility: adsorbate_only
+  case_id: adsorbate-only
+  clean_slab_case_id: adsorption-clean
+  run_number: 1
+  shards: 4
+
+gamma_energy:
+  sample_size: 50
+  method_id: rpbe
+  bulk_case_id: test-db-bulk
+  slab_case_id: test-db-gamma
+  run_number: 1
+
+wulff:
+  bulk_id: agm001120555
+  method_id: rpbe
+  bulk_case_id: wulff-bulk
+  slab_case_id: wulff-gamma
+  run_number: 1

@@ -1,0 +1,89 @@
+"""흡착 site 탐색, 단일 배치와 AdsorbateSlab 공개 API."""
+
+from arcas.adsorption.adsorbate_slab import AdsorbateSlab
+from arcas.adsorption.anomalies import (
+    AdsorptionAnomalyCode,
+    AnomalyAssessment,
+    assess_adsorption_anomaly,
+)
+from arcas.adsorption.collision import (
+    CollisionResult,
+    CollisionSolverError,
+    NoCollisionCandidateError,
+    solve_scaled_normal,
+)
+from arcas.adsorption.deduplication import (
+    SoapDeduplicationResult,
+    deduplicate_adsorbate_slabs,
+)
+from arcas.adsorption.placement import (
+    PlacementProvenance,
+    place_adsorbate,
+    rebuild_from_provenance,
+)
+from arcas.adsorption.sampling import (
+    SamplingResult,
+    SamplingStatus,
+    SoapSamplingSelection,
+    derive_child_seed,
+    sample_adsorbate_slabs,
+    sample_soap_distinct_adsorbate_slabs,
+)
+from arcas.adsorption.settings import (
+    AdsorptionAnomalyConfig,
+    AdsorptionConfig,
+    AdsorptionValidationConfig,
+    PlacementConfig,
+    SamplingConfig,
+    SiteConfig,
+)
+from arcas.adsorption.results import (
+    AdsorptionConfigurationResult,
+    evaluate_relaxed_adsorption_configuration,
+    select_best_adsorption_configuration,
+)
+from arcas.adsorption.sites import Site, find_heuristic_sites, find_random_sites
+from arcas.adsorption.validation import (
+    assert_exact_provenance_rebuild,
+    minimum_adsorbate_periodic_image_margin,
+    minimum_adsorbate_slab_clearance,
+    validate_adsorbate_slab_geometry,
+)
+
+__all__ = [
+    "AdsorbateSlab",
+    "AdsorptionAnomalyCode",
+    "AdsorptionAnomalyConfig",
+    "AdsorptionConfig",
+    "AdsorptionConfigurationResult",
+    "AdsorptionValidationConfig",
+    "CollisionResult",
+    "CollisionSolverError",
+    "AnomalyAssessment",
+    "NoCollisionCandidateError",
+    "PlacementConfig",
+    "PlacementProvenance",
+    "SamplingConfig",
+    "SamplingResult",
+    "SamplingStatus",
+    "SoapDeduplicationResult",
+    "SoapSamplingSelection",
+    "Site",
+    "SiteConfig",
+    "assert_exact_provenance_rebuild",
+    "assess_adsorption_anomaly",
+    "derive_child_seed",
+    "deduplicate_adsorbate_slabs",
+    "evaluate_relaxed_adsorption_configuration",
+    "find_heuristic_sites",
+    "find_random_sites",
+    "minimum_adsorbate_periodic_image_margin",
+    "minimum_adsorbate_slab_clearance",
+    "place_adsorbate",
+    "rebuild_from_provenance",
+    "sample_adsorbate_slabs",
+    "sample_soap_distinct_adsorbate_slabs",
+    "select_best_adsorption_configuration",
+    "solve_scaled_normal",
+    "validate_adsorbate_slab_geometry",
+]

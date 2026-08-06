@@ -1,0 +1,648 @@
+"""세 기본 계산을 실행하고 energy, raw force, mobility와 trajectory를 반환한다."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, Protocol
+
+import numpy as np
+from ase.constraints import FixAtoms
+from ase.optimize import BFGS
+
+from arcas.calculators import (
+    CalculationMethod,
+    CalculationMethodRegistry,
+    SevenNetBackend,
+)
+from arcas.simulations.identifiers import make_calculation_id, make_run_id
+from arcas.simulations.profiles import (
+    CalculationPurpose,
+    CalculationTask,
+    ExecutionBatchProfile,
+    ExecutionBatchProfileRegistry,
+)
+from arcas.simulations.results import (
+    RelaxationResult,
+    RunStatus,
+    SinglePointResult,
+    TrajectoryFrame,
+)
+from arcas.simulations.settings import SimulationConfig
+from arcas.structures.base import AtomicStructure
+
+
+class CalculationBackend(Protocol):
+    """실행기와 실제 MLIP adapter 사이의 작은 교체 가능 계약.
+
+    단위 테스트는 가벼운 fake backend를 넣고, production은
+    :class:`arcas.calculators.SevenNetBackend`를 사용합니다.
+    """
+
+    model_artifact_id: str
+    model_artifact_sha256: str
+
+    def energies(self, atoms_list, *, batch_size: int) -> list[float]: ...
+
+    def energies_and_forces(
+        self, atoms_list, *, batch_size: int
+    ) -> list[tuple[float, np.ndarray]]: ...
+
+    def ase_calculator(self): ...
+
+    def recover_after_oom(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+_MOBILITY_POLICIES = {
+    "none",
+    "adsorbate_only",
+    "surface_only",
+    "surface_and_adsorbate",
+    "all",
+    "custom",
+}
+
+
+def resolve_mobility_mask(
+    structure: AtomicStructure,
+    policy: str,
+    *,
+    custom_mask: Sequence[bool] | np.ndarray | None = None,
+) -> np.ndarray:
+    """tag와 simulation mobility 정책으로 실제 bool mask를 만든다.
+
+    입력값
+    ------
+    structure
+        계산할 ARCAS 구조 객체입니다.
+    policy
+        ``none``, ``adsorbate_only``, ``surface_only``,
+        ``surface_and_adsorbate``, ``all`` 또는 ``custom``입니다.
+    custom_mask
+        ``custom``일 때만 필요한 원자별 bool 값입니다. ``True``가 움직일 수 있는
+        원자입니다.
+
+    반환값
+    ------
+    길이가 원자 수와 같은 새 bool 배열입니다. 구조의 tag는 수정하지 않습니다.
+    """
+
+    if not isinstance(structure, AtomicStructure):
+        raise TypeError("structure must be an ARCAS AtomicStructure")
+    if policy not in _MOBILITY_POLICIES:
+        raise ValueError(
+            f"unknown mobility policy {policy!r}; "
+            f"available={tuple(sorted(_MOBILITY_POLICIES))}"
+        )
+    natoms = len(structure)
+    if policy == "custom":
+        if custom_mask is None:
+            raise ValueError("mobility policy='custom' requires custom_mask")
+        mask = np.asarray(custom_mask, dtype=bool)
+        if mask.shape != (natoms,):
+            raise ValueError(
+                f"custom mobility mask must have shape {(natoms,)}, got {mask.shape}"
+            )
+        return np.array(mask, copy=True)
+    if custom_mask is not None:
+        raise ValueError("custom_mask can only be used with mobility policy='custom'")
+    if policy == "all":
+        return np.ones(natoms, dtype=bool)
+    if policy == "none":
+        return np.zeros(natoms, dtype=bool)
+
+    tags = np.asarray(structure.to_atoms(copy=False).get_tags(), dtype=int)
+    if policy == "adsorbate_only":
+        return tags == 2
+    if policy == "surface_only":
+        return tags == 1
+    return np.isin(tags, (1, 2))
+
+
+def _normalize_structures(
+    structures: Sequence[AtomicStructure],
+) -> tuple[AtomicStructure, ...]:
+    """비어 있지 않은 ARCAS 구조 sequence를 immutable tuple로 검사한다."""
+
+    if isinstance(structures, AtomicStructure):
+        raise TypeError("structures must be a sequence; wrap one structure in [structure]")
+    normalized = tuple(structures)
+    if not normalized:
+        raise ValueError("at least one structure is required")
+    wrong = [type(item).__name__ for item in normalized if not isinstance(item, AtomicStructure)]
+    if wrong:
+        raise TypeError(f"all inputs must be ARCAS AtomicStructure objects: {wrong}")
+    return normalized
+
+
+def _expand_text(value: str | Sequence[str], count: int, name: str) -> tuple[str, ...]:
+    """공통 문자열 하나 또는 구조별 문자열 목록을 동일 길이 tuple로 만든다."""
+
+    if isinstance(value, str):
+        values = (value,) * count
+    else:
+        values = tuple(value)
+    if len(values) != count:
+        raise ValueError(f"{name} length must equal structure count")
+    if any(not isinstance(item, str) or not item for item in values):
+        raise ValueError(f"{name} values must be non-empty strings")
+    return values
+
+
+def _expand_run_numbers(
+    value: int | Sequence[int] | None,
+    count: int,
+) -> tuple[int | None, ...]:
+    """중앙 registry가 준 run 번호를 구조 수에 맞춘다. None은 메모리 시험용이다."""
+
+    if value is None:
+        return (None,) * count
+    if isinstance(value, int) and not isinstance(value, bool):
+        values = (value,) * count
+    else:
+        values = tuple(value)  # type: ignore[arg-type]
+    if len(values) != count:
+        raise ValueError("run_numbers length must equal structure count")
+    if any(not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in values):
+        raise ValueError("run numbers must be positive integers")
+    return values
+
+
+def _expand_purposes(
+    value: CalculationPurpose | str | Sequence[CalculationPurpose | str],
+    count: int,
+) -> tuple[CalculationPurpose, ...]:
+    """공통 purpose 하나 또는 구조별 purpose 목록을 enum tuple로 만든다."""
+
+    if isinstance(value, (CalculationPurpose, str)):
+        raw_values = (value,) * count
+    else:
+        raw_values = tuple(value)
+    if len(raw_values) != count:
+        raise ValueError("purpose length must equal structure count")
+    return tuple(CalculationPurpose(item) for item in raw_values)
+
+
+def _identity(
+    structure: AtomicStructure,
+    *,
+    task: CalculationTask,
+    case_id: str,
+    method_id: str,
+    protocol_id: str,
+    run_number: int | None,
+) -> tuple[str | None, str | None]:
+    """영속 structure ID가 있을 때만 calculation/run ID를 만든다."""
+
+    if structure.structure_id is None:
+        return None, None
+    calculation_id = make_calculation_id(
+        structure.structure_id,
+        task,
+        case_id,
+        method_id,
+        protocol_id,
+    )
+    run_id = None if run_number is None else make_run_id(calculation_id, run_number)
+    return calculation_id, run_id
+
+
+def _is_oom(error: RuntimeError) -> bool:
+    """PyTorch/CUDA가 사용하는 대표적인 OOM 문구인지 판정한다."""
+
+    message = str(error).lower()
+    return "out of memory" in message or "cuda error: memory allocation" in message
+
+
+class CalculationExecutor:
+    """CalculationMethod 하나로 세 기본 계산을 실행하는 public API.
+
+    YAML은 생성 시 한 번만 읽습니다. 직접 만든 ``SimulationConfig``, method registry,
+    batch profile registry와 backend를 전달할 수도 있어 campaign 전체에서 같은 immutable
+    객체와 model을 재사용할 수 있습니다.
+    """
+
+    def __init__(
+        self,
+        method_id: str,
+        *,
+        config: SimulationConfig | None = None,
+        method_registry: CalculationMethodRegistry | None = None,
+        profile_registry: ExecutionBatchProfileRegistry | None = None,
+        backend: CalculationBackend | None = None,
+    ) -> None:
+        """method와 설정을 검증하고 실제 model은 첫 계산까지 지연 로딩한다."""
+
+        self.config = config or SimulationConfig.from_yaml()
+        self.method_registry = method_registry or CalculationMethodRegistry.from_yaml()
+        self.method: CalculationMethod = self.method_registry.get(method_id)
+        self.profile_registry = profile_registry or ExecutionBatchProfileRegistry()
+        self.backend: CalculationBackend = backend or SevenNetBackend(
+            self.method,
+            device=self.config.execution.device,
+            flash_tp_enabled=self.config.execution.flash_tp_enabled,
+        )
+        if self.backend.model_artifact_id != self.method.model_artifact_id:
+            raise ValueError("backend model artifact does not match CalculationMethod")
+
+    def close(self) -> None:
+        """model과 calculator를 명시적으로 해제한다."""
+
+        self.backend.close()
+
+    def __enter__(self) -> "CalculationExecutor":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
+    def execution_profile(
+        self,
+        task: CalculationTask | str,
+        *,
+        mps_enabled: bool | None = None,
+    ) -> ExecutionBatchProfile:
+        """현재 GPU/method/task와 정확히 일치하는 lookup profile을 반환한다.
+
+        CPU 실행에는 GPU profile을 적용하지 않으므로 이 메소드는 오류를 냅니다.
+        relaxation scheduler는 ``mps_enabled``를 반드시 명시해야 합니다.
+        """
+
+        if self.config.execution.device == "cpu":
+            raise ValueError("GPU execution profiles do not apply to CPU execution")
+        profile = self.profile_registry.resolve(
+            gpu_profile_id=self.config.execution.gpu_profile_id,
+            model_artifact_id=self.method.model_artifact_id,
+            modal=self.method.modal,
+            flash_tp_enabled=self.config.execution.flash_tp_enabled,
+            method_id=self.method.method_id,
+            task=task,
+            mps_enabled=mps_enabled,
+        )
+        runtime_gpu_name = getattr(self.backend, "gpu_name", None)
+        if runtime_gpu_name is None:
+            raise RuntimeError(
+                "GPU profile selection requires the backend to report its GPU name"
+            )
+        if runtime_gpu_name != profile.gpu_name:
+            raise RuntimeError(
+                "runtime GPU does not match the exact execution profile: "
+                f"runtime={runtime_gpu_name!r}, profile={profile.gpu_name!r}"
+            )
+        return profile
+
+    def recommended_parallelism(
+        self,
+        task: CalculationTask | str,
+        natoms: int,
+        *,
+        mps_enabled: bool | None = None,
+    ) -> tuple[str, int, str]:
+        """상위 scheduler에 ``(단위, 값, profile_id)``를 알려준다."""
+
+        profile = self.execution_profile(task, mps_enabled=mps_enabled)
+        return profile.execution_unit, profile.value_for(natoms), profile.profile_id
+
+    def _profile_for_single_point(
+        self,
+        task: CalculationTask,
+    ) -> ExecutionBatchProfile | None:
+        if self.config.execution.device == "cpu":
+            return None
+        profile = self.execution_profile(task)
+        expected_unit = (
+            "batch_size"
+            if task is CalculationTask.SINGLE_POINT_WITHOUT_FORCES
+            else "active_batch_size"
+        )
+        if profile.execution_unit != expected_unit:
+            raise ValueError(
+                f"profile {profile.profile_id!r} has unit {profile.execution_unit!r}; "
+                f"expected {expected_unit!r}"
+            )
+        return profile
+
+    def _groups(
+        self,
+        structures: tuple[AtomicStructure, ...],
+        profile: ExecutionBatchProfile | None,
+    ) -> list[tuple[list[int], int]]:
+        """원자수 bucket별 원본 index와 요청 batch 값을 반환한다."""
+
+        if profile is None:
+            return [(list(range(len(structures))), self.config.execution.cpu_batch_size)]
+        grouped: list[list[int]] = [[] for _ in profile.buckets]
+        for index, structure in enumerate(structures):
+            grouped[profile.bucket_index_for(len(structure))].append(index)
+        return [
+            (indices, profile.buckets[bucket_index].value)
+            for bucket_index, indices in enumerate(grouped)
+            if indices
+        ]
+
+    def _run_with_oom_retry(self, function, atoms_list, requested_batch_size: int):
+        """같은 profile 안에서 batch만 정해진 배수로 낮춰 재시도한다."""
+
+        batch_size = requested_batch_size
+        settings = self.config.execution
+        while True:
+            should_retry = False
+            try:
+                return function(atoms_list, batch_size=batch_size), batch_size
+            except RuntimeError as exc:
+                if not settings.oom_retry_enabled or not _is_oom(exc):
+                    raise
+                next_size = max(
+                    settings.oom_min_batch_size,
+                    batch_size // settings.oom_batch_reduction_factor,
+                )
+                if next_size == batch_size:
+                    raise RuntimeError(
+                        f"unrecoverable OOM at batch_size={batch_size}"
+                    ) from exc
+                batch_size = next_size
+                should_retry = True
+            # except block을 나온 뒤 정리해야 ``exc`` traceback이 GPU tensor를 계속
+            # 참조하지 않습니다. 정상 경로에는 이 정리 호출이 없습니다.
+            if should_retry:
+                self.backend.recover_after_oom()
+
+    def single_point_without_forces(
+        self,
+        structures: Sequence[AtomicStructure],
+        *,
+        purpose: CalculationPurpose | str | Sequence[CalculationPurpose | str],
+        case_ids: str | Sequence[str] = "clean",
+        run_numbers: int | Sequence[int] | None = None,
+    ) -> list[SinglePointResult]:
+        """force head 없이 energy-only batch 계산을 수행한다.
+
+        반환 순서는 입력 구조 순서와 같습니다. ``run_numbers=None``은 메모리 시험용이며
+        calculation ID는 만들 수 있어도 run ID는 만들지 않습니다.
+        """
+
+        inputs = _normalize_structures(structures)
+        cases = _expand_text(case_ids, len(inputs), "case_ids")
+        attempts = _expand_run_numbers(run_numbers, len(inputs))
+        task = CalculationTask.SINGLE_POINT_WITHOUT_FORCES
+        purposes = _expand_purposes(purpose, len(inputs))
+        protocol_id = self.config.single_point.without_forces_protocol_id
+        profile = self._profile_for_single_point(task)
+        results: list[SinglePointResult | None] = [None] * len(inputs)
+
+        for indices, requested_batch_size in self._groups(inputs, profile):
+            atoms_list = [inputs[index].to_atoms() for index in indices]
+            energies, actual_batch_size = self._run_with_oom_retry(
+                self.backend.energies,
+                atoms_list,
+                requested_batch_size,
+            )
+            if len(energies) != len(indices):
+                raise RuntimeError("backend energy result count does not match input")
+            for local_index, input_index in enumerate(indices):
+                structure = inputs[input_index]
+                calculation_id, run_id = _identity(
+                    structure,
+                    task=task,
+                    case_id=cases[input_index],
+                    method_id=self.method.method_id,
+                    protocol_id=protocol_id,
+                    run_number=attempts[input_index],
+                )
+                results[input_index] = SinglePointResult(
+                    calculation_id=calculation_id,
+                    run_id=run_id,
+                    structure_id=structure.structure_id,
+                    task=task,
+                    purpose=purposes[input_index],
+                    case_id=cases[input_index],
+                    method_id=self.method.method_id,
+                    protocol_id=protocol_id,
+                    status=RunStatus.SUCCESS,
+                    natoms=len(structure),
+                    energy_eV=float(energies[local_index]),
+                    forces_eV_A=None,
+                    mobility_mask=None,
+                    profile_id=None if profile is None else profile.profile_id,
+                    profile_validation_status=(
+                        None if profile is None else profile.validation_status
+                    ),
+                    requested_batch_size=requested_batch_size,
+                    actual_batch_size=actual_batch_size,
+                    method_registry_sha256=self.method_registry.source_sha256,
+                    batch_profile_sha256=(
+                        None if profile is None else self.profile_registry.source_sha256
+                    ),
+                    model_artifact_id=self.backend.model_artifact_id,
+                    model_artifact_sha256=self.backend.model_artifact_sha256,
+                )
+        if any(result is None for result in results):
+            raise AssertionError("single-point energy grouping lost an input structure")
+        return [result for result in results if result is not None]
+
+    def single_point_with_forces(
+        self,
+        structures: Sequence[AtomicStructure],
+        *,
+        purpose: CalculationPurpose | str | Sequence[CalculationPurpose | str],
+        mobility: str = "all",
+        custom_masks: Sequence[Sequence[bool] | np.ndarray] | None = None,
+        case_ids: str | Sequence[str] = "clean",
+        run_numbers: int | Sequence[int] | None = None,
+    ) -> list[SinglePointResult]:
+        """rolling batch로 energy와 모든 원자의 raw force를 계산한다.
+
+        mobility mask는 force를 0으로 만들지 않습니다. raw force는 전부 보존하고,
+        mask는 이후 수렴 판정이나 선택적 dynamics에서 별도로 사용합니다.
+        """
+
+        inputs = _normalize_structures(structures)
+        cases = _expand_text(case_ids, len(inputs), "case_ids")
+        attempts = _expand_run_numbers(run_numbers, len(inputs))
+        task = CalculationTask.SINGLE_POINT_WITH_FORCES
+        purposes = _expand_purposes(purpose, len(inputs))
+        protocol_id = self.config.single_point.with_forces_protocol_id
+        profile = self._profile_for_single_point(task)
+
+        if custom_masks is None:
+            masks_input: tuple[Any, ...] = (None,) * len(inputs)
+        else:
+            masks_input = tuple(custom_masks)
+            if len(masks_input) != len(inputs):
+                raise ValueError("custom_masks length must equal structure count")
+        masks = tuple(
+            resolve_mobility_mask(structure, mobility, custom_mask=mask)
+            for structure, mask in zip(inputs, masks_input, strict=True)
+        )
+        results: list[SinglePointResult | None] = [None] * len(inputs)
+
+        for indices, requested_batch_size in self._groups(inputs, profile):
+            atoms_list = [inputs[index].to_atoms() for index in indices]
+            values, actual_batch_size = self._run_with_oom_retry(
+                self.backend.energies_and_forces,
+                atoms_list,
+                requested_batch_size,
+            )
+            if len(values) != len(indices):
+                raise RuntimeError("backend force result count does not match input")
+            for local_index, input_index in enumerate(indices):
+                structure = inputs[input_index]
+                energy, forces = values[local_index]
+                calculation_id, run_id = _identity(
+                    structure,
+                    task=task,
+                    case_id=cases[input_index],
+                    method_id=self.method.method_id,
+                    protocol_id=protocol_id,
+                    run_number=attempts[input_index],
+                )
+                results[input_index] = SinglePointResult(
+                    calculation_id=calculation_id,
+                    run_id=run_id,
+                    structure_id=structure.structure_id,
+                    task=task,
+                    purpose=purposes[input_index],
+                    case_id=cases[input_index],
+                    method_id=self.method.method_id,
+                    protocol_id=protocol_id,
+                    status=RunStatus.SUCCESS,
+                    natoms=len(structure),
+                    energy_eV=float(energy),
+                    forces_eV_A=forces,
+                    mobility_mask=masks[input_index],
+                    profile_id=None if profile is None else profile.profile_id,
+                    profile_validation_status=(
+                        None if profile is None else profile.validation_status
+                    ),
+                    requested_batch_size=requested_batch_size,
+                    actual_batch_size=actual_batch_size,
+                    method_registry_sha256=self.method_registry.source_sha256,
+                    batch_profile_sha256=(
+                        None if profile is None else self.profile_registry.source_sha256
+                    ),
+                    model_artifact_id=self.backend.model_artifact_id,
+                    model_artifact_sha256=self.backend.model_artifact_sha256,
+                )
+        if any(result is None for result in results):
+            raise AssertionError("single-point force grouping lost an input structure")
+        return [result for result in results if result is not None]
+
+    def relaxation(
+        self,
+        structure: AtomicStructure,
+        *,
+        purpose: CalculationPurpose | str,
+        mobility: str | None = None,
+        custom_mask: Sequence[bool] | np.ndarray | None = None,
+        case_id: str = "clean",
+        run_number: int | None = None,
+    ) -> RelaxationResult:
+        """cell을 고정하고 ASE BFGS로 원자 위치만 relaxation한다.
+
+        trajectory에는 step 0과 YAML 간격에 해당하는 step, 그리고 마지막 step을
+        저장합니다. 각 frame의 force는 constraint 적용 전 **모든 원자의 raw force**이고,
+        수렴 ``fmax``는 mobility mask가 True인 원자만 사용합니다.
+        """
+
+        if not isinstance(structure, AtomicStructure):
+            raise TypeError("structure must be an ARCAS AtomicStructure")
+        settings = self.config.relaxation
+        selected_purpose = CalculationPurpose(purpose)
+        selected_mobility = mobility or settings.default_mobility
+        mask = resolve_mobility_mask(
+            structure,
+            selected_mobility,
+            custom_mask=custom_mask,
+        )
+        if not np.any(mask):
+            raise ValueError("relaxation requires at least one mobile atom")
+        if run_number is not None and (
+            not isinstance(run_number, int)
+            or isinstance(run_number, bool)
+            or run_number < 1
+        ):
+            raise ValueError("run_number must be a positive integer or None")
+
+        atoms = structure.to_atoms()
+        initial_cell = np.array(atoms.cell.array, copy=True)
+        atoms.set_constraint(FixAtoms(mask=~mask))
+        atoms.calc = self.backend.ase_calculator()
+        frames: list[TrajectoryFrame] = []
+
+        def capture(step: int) -> tuple[float, np.ndarray, float]:
+            """현재 좌표에서 energy/raw force를 읽고 필요하면 frame을 추가한다."""
+
+            raw_forces = np.asarray(
+                atoms.get_forces(apply_constraint=False),
+                dtype=float,
+            )
+            energy = float(atoms.get_potential_energy())
+            if raw_forces.shape != (len(atoms), 3) or not np.isfinite(raw_forces).all():
+                raise ValueError("relaxation calculator returned invalid raw forces")
+            mobile_norms = np.linalg.norm(raw_forces[mask], axis=1)
+            fmax = float(mobile_norms.max())
+            if not np.isfinite(energy) or not np.isfinite(fmax):
+                raise ValueError("relaxation calculator returned non-finite values")
+            if not frames or frames[-1].step != step:
+                frames.append(
+                    TrajectoryFrame(
+                        step=step,
+                        energy_eV=energy,
+                        positions_A=atoms.positions,
+                        cell_A=atoms.cell.array,
+                        forces_eV_A=raw_forces,
+                    )
+                )
+            return energy, np.array(raw_forces, copy=True), fmax
+
+        capture(0)
+        optimizer = BFGS(
+            atoms,
+            logfile=None,
+            maxstep=settings.maxstep_A,
+            alpha=settings.alpha_eV_A2,
+        )
+
+        def observe() -> None:
+            step = int(optimizer.nsteps)
+            if step % settings.trajectory_interval == 0:
+                capture(step)
+
+        optimizer.attach(observe, interval=1)
+        optimizer.run(fmax=settings.fmax_eV_A, steps=settings.max_steps)
+        n_steps = int(optimizer.nsteps)
+        final_energy, final_forces, final_fmax = capture(n_steps)
+        converged = final_fmax <= settings.fmax_eV_A
+
+        if not np.array_equal(atoms.cell.array, initial_cell):
+            raise RuntimeError("fixed-cell relaxation changed the simulation cell")
+        calculation_id, run_id = _identity(
+            structure,
+            task=CalculationTask.RELAXATION,
+            case_id=case_id,
+            method_id=self.method.method_id,
+            protocol_id=settings.protocol_id,
+            run_number=run_number,
+        )
+        return RelaxationResult(
+            calculation_id=calculation_id,
+            run_id=run_id,
+            structure_id=structure.structure_id,
+            purpose=selected_purpose,
+            case_id=case_id,
+            method_id=self.method.method_id,
+            protocol_id=settings.protocol_id,
+            status=RunStatus.SUCCESS if converged else RunStatus.UNCONVERGED,
+            converged=converged,
+            n_steps=n_steps,
+            final_energy_eV=final_energy,
+            final_fmax_eV_A=final_fmax,
+            final_atoms=atoms,
+            final_forces_eV_A=final_forces,
+            mobility_mask=mask,
+            trajectory=tuple(frames),
+            method_registry_sha256=self.method_registry.source_sha256,
+            model_artifact_id=self.backend.model_artifact_id,
+            model_artifact_sha256=self.backend.model_artifact_sha256,
+        )

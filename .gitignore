@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+
+# assets/의 대용량 binary는 로컬 프로젝트에는 두되 일반 Git에는 커밋하지 않는다.
+# 원본 경로와 checksum은 resources/artifacts.yaml에서 관리한다.
+*.db
+*.parquet
+*.h5
+*.hdf5
+*.pth
+*.pkl

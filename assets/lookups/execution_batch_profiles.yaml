@@ -1,0 +1,140 @@
+schema_version: 1
+
+# 이 표의 모든 초기값은 아래 GPU를 기준으로 수집하거나 정리했습니다.
+# RTX 6000 Ada의 제품 표기 VRAM은 48 GB입니다. 기존 calibration JSON에는
+# 실행 환경이 보고한 총량이 50,962 MB로 기록되어 있어 두 값을 모두 남깁니다.
+hardware:
+  gpu_profile_id: rtx_6000_ada_48gb
+  gpu_name: NVIDIA RTX 6000 Ada Generation
+  nominal_vram_GB: 48
+  legacy_calibration_reported_total_MB: 50962
+
+  model_artifact_id: sevennet_omni
+  modal: oc20
+  flash_tp_enabled: true
+
+# C10 결정: 다른 GPU·계산 방법·작업의 값을 조용히 대신 사용하지 않습니다.
+# 실행기는 아래 항목이 모두 맞는 profile만 자동으로 선택해야 합니다.
+selection_policy:
+  require_exact_match:
+    - gpu_profile_id
+    - model_artifact_id
+    - modal
+    - flash_tp_enabled
+    - method_id
+    - task
+  # relaxation profile은 MPS 사용 여부까지 같아야 합니다. null은 "모름"이지
+  # true/false의 대체값이 아니므로 자동으로 일치하지 않습니다.
+  conditional_exact_match:
+    relaxation:
+      - mps_enabled
+  allow_implicit_fallback: false
+
+# validation_status 설명
+# - production_validated: 기존 production 계산에서 실제 사용한 값
+# - calibrated_with_extrapolated_tail: 실측 기반이지만 마지막 큰 원자 수 구간은 외삽
+# - initial_unvalidated: 설계값을 초기값으로 채택했으며 OOM 실증 후 수정할 값
+# - legacy_used_not_separately_calibrated: legacy 실행에 쓰였지만 해당 method만 따로
+#   calibration한 기록은 찾지 못한 값
+profiles:
+  # Force를 만들지 않는 energy-only batched forward입니다.
+  # value는 한 번의 model forward에 함께 넣는 구조 수(batch_size)입니다.
+  - profile_id: rtx6000ada_rpbe_single_point_without_forces_v1
+    method_id: rpbe
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: production_validated
+    provenance: legacy gamma production Job 583
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  # D3를 포함한 energy-only 경로의 별도 calibration은 아직 없습니다.
+  # value는 SevenNet forward와 torch-dftd 외부 batch 양쪽에 동일하게 적용됩니다.
+  # 정확한 method profile을 제공하기 위해 같은 보수값으로 시작하되 상태를 구분합니다.
+  - profile_id: rtx6000ada_rpbe_d3_single_point_without_forces_v1
+    method_id: rpbe-d3
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: initial_unvalidated
+    provenance: inherited initial value from rpbe energy-only production profile
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  # C2=B 결정: legacy rolling-batch 설계값을 우선 사용합니다.
+  # 아직 실증 전이므로 OOM이 발생하면 해당 구간의 값을 낮추고 다시 기록합니다.
+  # value는 한 번의 force forward에서 동시에 처리하는 구조 수(active_batch_size)입니다.
+  - profile_id: rtx6000ada_rpbe_single_point_with_forces_v1
+    method_id: rpbe
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: legacy PLAN_BATCH_RELAXER initial rolling-batch proposal
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  - profile_id: rtx6000ada_rpbe_d3_single_point_with_forces_v1
+    method_id: rpbe-d3
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: legacy PLAN_BATCH_RELAXER initial rolling-batch proposal
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  # Relaxation의 value는 model batch 크기가 아니라 GPU 하나에서 동시에 실행하는
+  # 독립 ASE worker 수입니다. single-point의 batch_size와 같은 값으로 해석하면 안 됩니다.
+  - profile_id: rtx6000ada_rpbe_relaxation_mps_v1
+    method_id: rpbe
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: true
+    validation_status: calibrated_with_extrapolated_tail
+    provenance: RTX_6000_Ada calibration; greater-than-200 tail is extrapolated
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 12}
+      - {max_natoms_inclusive: null, value: 8}
+
+  - profile_id: rtx6000ada_rpbe_relaxation_no_mps_v1
+    method_id: rpbe
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: false
+    validation_status: calibrated_with_extrapolated_tail
+    provenance: RTX_6000_Ada calibration; greater-than-200 tail is extrapolated
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 8}
+      - {max_natoms_inclusive: null, value: 6}
+
+  # RPBE-D3 legacy relaxation에서 실제 사용한 process 수입니다. 다만 D3 조건만을
+  # 대상으로 새로 측정한 calibration 자료는 아니므로 검증 상태를 분리합니다.
+  - profile_id: rtx6000ada_rpbe_d3_relaxation_v1
+    method_id: rpbe-d3
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: null
+    validation_status: legacy_used_not_separately_calibrated
+    provenance: legacy yet_relax_worker_v3 RPBE-D3 process buckets
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 8}
+      - {max_natoms_inclusive: 300, value: 6}
+      - {max_natoms_inclusive: null, value: 4}

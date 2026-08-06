@@ -1,0 +1,11 @@
+schema_version: 1
+
+validation:
+  # collision 계산 후 원자간 최소 거리 재검사에 허용하는 수치 오차 (Angstrom)
+  clearance_tolerance_A: 1.0e-6
+
+  # 흡착종과 그 periodic image가 겹치는지 판정할 때 허용하는 수치 오차 (Angstrom)
+  periodic_image_tolerance_A: 1.0e-6
+
+  # manifest에 성공 구조를 저장하기 전에 provenance 재생성 좌표가 정확히 같은지 검사합니다.
+  verify_exact_rebuild_before_persist: true

@@ -1,0 +1,30 @@
+schema_version: 1
+
+orientation:
+  canonicalize_c_origin: true
+  max_normal_search: 1
+
+  # c-origin signature와 translation 후보의 결정론적 반올림
+  c_origin_decimals: 10
+  inplane_candidate_decimals: 8
+  c_candidate_decimals: 6
+
+  # fractional 좌표계에서 translation/reduction을 판정하는 tolerance
+  same_plane_tolerance_frac: 1.0e-4
+  translation_tolerance_frac: 1.0e-4
+  c_alignment_tolerance_frac: 1.0e-3
+  c_boundary_tolerance_frac: 1.0e-4
+  site_dedup_tolerance_frac: 1.0e-3
+
+  # in-plane basis reduction의 수치 설정
+  zero_vector_tolerance_A: 1.0e-8
+  independence_sine_tolerance: 1.0e-4
+  gauss_max_iterations: 200
+  gauss_improvement_tolerance_A: 1.0e-10
+
+  # reduction 결과 검증
+  density_relative_tolerance: 1.0e-3
+  density_absolute_tolerance: 1.0e-6
+  surface_normal_tolerance_deg: 0.5
+  matrix_allclose_rtol: 1.0e-5
+  matrix_allclose_atol_A: 1.0e-8

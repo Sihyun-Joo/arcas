@@ -1,0 +1,8 @@
+schema_version: 1
+
+identity:
+  # atom UID를 부여하기 위한 원소/좌표 정렬의 fractional 반올림 자릿수
+  atom_order_decimals: 12
+
+  # ``...:a000001``에서 숫자 부분의 최소 폭. 변경하면 ID protocol도 바뀝니다.
+  atom_uid_serial_width: 6

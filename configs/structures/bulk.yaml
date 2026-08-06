@@ -1,0 +1,19 @@
+schema_version: 1
+
+bulk:
+  # spglib/pymatgen space-group 판정의 Cartesian 길이 tolerance (Angstrom).
+  symprec_A: 0.1
+
+  # spglib/pymatgen space-group 판정의 격자각 tolerance (degree).
+  # Pymatgen 기본값에 맡기지 않고 모든 ARCAS symmetry 경로에서 명시적으로 사용합니다.
+  angle_tolerance_deg: 0.1
+
+  # 위 두 값은 termination 높이 병합과 surface 높이 기준과는 서로 다른 설정입니다.
+
+  # 메모리에서 알고리즘을 시험할 때는 ID가 없어도 되지만 영구 저장과
+  # surface_id 생성 시에는 반드시 bulk_id가 있어야 합니다.
+  allow_missing_bulk_id_in_memory: true
+  require_bulk_id_on_persist: true
+
+  # Bulk는 3차원 주기 구조여야 하며, 잘못된 PBC를 자동으로 고치지 않습니다.
+  invalid_pbc: raise

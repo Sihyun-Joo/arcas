@@ -1,0 +1,28 @@
+schema_version: 1
+
+placement:
+  # covalent radius 합에 추가로 확보할 adsorbate-slab 원자 사이 간격 (Angstrom)
+  interstitial_gap_A: 0.1
+
+  # 흡착종을 붙인 뒤에도 z 방향에 남아 있어야 하는 최소 vacuum (Angstrom)
+  min_vacuum_after_adsorption_A: 10.0
+
+  # heuristic 및 random Delaunay site의 binding-atom 배치에서 표면 법선으로부터
+  # 허용하는 최대 기울기 (degree). production legacy의 pi/9와 같습니다.
+  heuristic_tilt_cone_deg: 20.0
+
+  # a x b 법선의 크기가 사실상 0인지 판정하는 기준 (Angstrom^2)
+  normal_magnitude_tolerance_A2: 1.0e-12
+
+  # 입력 unit normal의 길이가 사실상 0인지 판정하는 무차원 기준
+  unit_vector_tolerance: 1.0e-12
+
+  # legacy fsolve 시작값: 두 원자의 covalent radius 합에 곱하는 배수
+  fsolve_initial_guess_multiplier: 3.0
+
+  # fsolve 해의 수치 수렴 기준과 최대 함수 평가 횟수
+  fsolve_xtol: 1.0e-10
+  fsolve_max_evaluations: 200
+
+  # 배치 구조의 좌표, top 높이와 잔여 vacuum 검증 기준 (Angstrom)
+  geometry_tolerance_A: 1.0e-8

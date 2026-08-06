@@ -1,0 +1,12 @@
+schema_version: 1
+
+slab:
+  # adsorption slab의 a와 b가 각각 가져야 하는 최소 길이 (Angstrom)
+  # gamma slab에는 xy repeat를 적용하지 않으므로 이 값이 사용되지 않습니다.
+  min_ab_A: 8.0
+
+  # vacuum을 제외한 slab 원자 부분의 최소 두께 (Angstrom)
+  min_thickness_A: 10.0
+
+  # slab과 z 방향 periodic image 사이의 전체 vacuum (Angstrom)
+  vacuum_A: 15.0

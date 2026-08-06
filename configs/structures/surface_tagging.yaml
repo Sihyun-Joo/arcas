@@ -1,0 +1,15 @@
+surface_tagging:
+  # 기존 adsorption DB와 같은 Cartesian top-height 규칙입니다.
+  strategy: top_height
+  surface_height_A: 2.5
+
+  # adsorption과 gamma는 서로 독립적으로 top/bottom을 설정합니다.
+  purposes:
+    adsorption:
+      enabled: true
+      tag_top: true
+      tag_bottom: false
+    gamma:
+      enabled: true
+      tag_top: true
+      tag_bottom: false

@@ -1,0 +1,27 @@
+schema_version: 1
+
+sampling:
+  # random_delaunay mode에서 요청할 site 수입니다.
+  # heuristic mode는 legacy와 같이 발견한 site를 전부 사용하므로 적용하지 않습니다.
+  num_random_sites: 100
+
+  # 동일한 site에서 서로 다른 회전을 몇 개 만들지 지정합니다.
+  num_augmentations_per_site: 1
+
+  # SOAP configuration 중복 제거 설정입니다. 흡착종에서 표면에 가장 가까운 원자를
+  # 중심으로 descriptor를 만들고 cosine distance가 이 값 이하면 중복으로 봅니다.
+  soap_cosine_distance_threshold: 1.0e-3
+  soap_cutoff_A: 4.0
+  soap_radial_basis_size: 6
+  soap_max_angular_degree: 3
+
+  # random 후보가 SOAP 중복으로 버려지는 양을 고려한 legacy의 후보 확장 정책입니다.
+  soap_random_pool_factor: 3
+  soap_max_random_pool_tries: 4
+
+  # SOAP vector norm이 사실상 0인지 판정하는 순수 수치 기준입니다.
+  soap_vector_norm_epsilon: 1.0e-12
+
+  # 고유 후보가 목표 개수보다 적을 때 legacy처럼 새 random 후보로 개수를 채웁니다.
+  # 이 경로는 각 SamplingResult에 soap_fallback_without_dedup=true로 기록됩니다.
+  soap_allow_count_fallback: true

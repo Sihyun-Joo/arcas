@@ -1,0 +1,12 @@
+schema_version: 1
+
+termination:
+  # OrientedBulk 원자 후보는 모두 top-down 순위를 받습니다. 대표 높이에서
+  # 0.2 Å 이내인 뒤쪽 원자는 같은 termination 후보군으로 병합합니다.
+  height_tolerance_A: 0.2
+  grouping: greedy_from_top_representative
+
+  # 생성 결과 중복 비교와 top endpoint 판정에만 쓰는 수치 설정입니다.
+  ranking_decimals: 12
+  equivalence_decimals: 10
+  top_endpoint_tolerance_A: 1.0e-8

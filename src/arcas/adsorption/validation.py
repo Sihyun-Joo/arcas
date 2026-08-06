@@ -1,0 +1,168 @@
+"""AdsorbateSlab 생성 후 수행하는 독립적인 geometry 검증."""
+
+from __future__ import annotations
+
+from itertools import product
+
+import numpy as np
+from ase.data import covalent_radii
+
+from arcas.adsorption.adsorbate_slab import AdsorbateSlab
+from arcas.adsorption.settings import AdsorptionValidationConfig, PlacementConfig
+
+
+def _radius(atomic_number: int) -> float:
+    """ASE 표에서 유효한 covalent radius 하나를 Å로 반환한다."""
+
+    radius = float(covalent_radii[int(atomic_number)])
+    if not np.isfinite(radius) or radius <= 0.0:
+        raise ValueError(f"no positive ASE covalent radius for Z={atomic_number}")
+    return radius
+
+
+def minimum_adsorbate_slab_clearance(adsorbate_slab: AdsorbateSlab) -> float:
+    """흡착종과 부모 Slab 사이의 최소 covalent-radius 여유를 반환한다.
+
+    반환값은 ``원자간 거리 - slab radius - adsorbate radius``의 최솟값이며 단위는
+    Å입니다. 완성된 AdsorbateSlab의 PBC를 고려한 minimum-image 거리를 사용합니다.
+    """
+
+    if not isinstance(adsorbate_slab, AdsorbateSlab):
+        raise TypeError("adsorbate_slab must be AdsorbateSlab")
+    atoms = adsorbate_slab.to_atoms(copy=False)
+    n_slab = adsorbate_slab.slab_atom_count
+    margins: list[float] = []
+    slab_indices = np.arange(n_slab, dtype=int)
+    slab_radii = np.asarray(
+        [_radius(int(number)) for number in atoms.numbers[:n_slab]],
+        dtype=float,
+    )
+    for adsorbate_index in range(n_slab, len(atoms)):
+        distances = atoms.get_distances(
+            adsorbate_index,
+            slab_indices,
+            mic=True,
+        )
+        margins.extend(
+            (
+                distances
+                - slab_radii
+                - _radius(int(atoms.numbers[adsorbate_index]))
+            ).tolist()
+        )
+    return min(margins)
+
+
+def minimum_adsorbate_periodic_image_margin(
+    adsorbate_slab: AdsorbateSlab,
+) -> float:
+    """흡착종과 인접 periodic image 사이의 최소 covalent-radius 여유를 반환한다.
+
+    AdsorbateSlab에서 PBC가 켜진 축에 대해서만 바로 이웃한 ``-1/0/1`` cell image를
+    검사합니다. 현재 TTF 계약에서는 x/y image만 검사하고 z image는 검사하지 않습니다.
+    같은 흡착종 내부 결합은 검사하지 않고, 중앙 흡착종과 0이 아닌 image의 흡착종만
+    비교합니다. 반환 단위는 Å입니다.
+    """
+
+    if not isinstance(adsorbate_slab, AdsorbateSlab):
+        raise TypeError("adsorbate_slab must be AdsorbateSlab")
+    atoms = adsorbate_slab.to_atoms(copy=False)
+    n_slab = adsorbate_slab.slab_atom_count
+    ads_positions = atoms.positions[n_slab:]
+    ads_numbers = atoms.numbers[n_slab:]
+    shift_values = [(-1, 0, 1) if periodic else (0,) for periodic in atoms.pbc]
+    shifts = [shift for shift in product(*shift_values) if shift != (0, 0, 0)]
+    if not shifts:
+        return float("inf")
+
+    margins: list[float] = []
+    cell = np.asarray(atoms.cell.array, dtype=float)
+    for shift in shifts:
+        translation = np.asarray(shift, dtype=float) @ cell
+        image_positions = ads_positions + translation
+        for central_index, image_index in product(
+            range(len(ads_positions)),
+            repeat=2,
+        ):
+            distance = float(
+                np.linalg.norm(
+                    ads_positions[central_index] - image_positions[image_index]
+                )
+            )
+            margins.append(
+                distance
+                - _radius(int(ads_numbers[central_index]))
+                - _radius(int(ads_numbers[image_index]))
+            )
+    return min(margins)
+
+
+def validate_adsorbate_slab_geometry(
+    adsorbate_slab: AdsorbateSlab,
+    *,
+    placement_config: PlacementConfig | None = None,
+    validation_config: AdsorptionValidationConfig | None = None,
+) -> None:
+    """배치 후 clearance와 periodic-image overlap을 함께 검사한다.
+
+    입력값은 검증할 구조와 실행 시작 시 읽은 두 immutable config입니다. 출력값은
+    없으며, 안전하면 그대로 종료하고 문제가 있으면 ``ValueError``를 냅니다.
+    """
+
+    placement = placement_config or adsorbate_slab.placement_config
+    validation = validation_config or AdsorptionValidationConfig.from_yaml()
+    adsorbate_slab.validate()
+
+    clearance = minimum_adsorbate_slab_clearance(adsorbate_slab)
+    if (
+        clearance + validation.clearance_tolerance_A
+        < placement.interstitial_gap_A
+    ):
+        raise ValueError(
+            "adsorbate-slab clearance is smaller than interstitial_gap_A: "
+            f"{clearance:.9f} A < {placement.interstitial_gap_A:.9f} A"
+        )
+
+    periodic_margin = minimum_adsorbate_periodic_image_margin(adsorbate_slab)
+    if periodic_margin + validation.periodic_image_tolerance_A < 0.0:
+        raise ValueError(
+            "adsorbate overlaps its periodic image: "
+            f"covalent-radius margin={periodic_margin:.9f} A"
+        )
+
+
+def assert_exact_provenance_rebuild(adsorbate_slab: AdsorbateSlab) -> None:
+    """provenance 재생성 구조가 원본과 배열 수준에서 정확히 같은지 검사한다.
+
+    RNG와 collision solver를 다시 호출하지 않습니다. numbers, positions, cell, PBC,
+    tags 중 하나라도 다르면 저장 가능한 재현 구조로 인정하지 않고 오류를 냅니다.
+    """
+
+    if not isinstance(adsorbate_slab, AdsorbateSlab):
+        raise TypeError("adsorbate_slab must be AdsorbateSlab")
+    from arcas.adsorption.placement import rebuild_from_provenance
+
+    rebuilt = rebuild_from_provenance(
+        adsorbate_slab.parent_slab,
+        adsorbate_slab.adsorbate,
+        adsorbate_slab.provenance,
+        config=adsorbate_slab.placement_config,
+    )
+    original_atoms = adsorbate_slab.to_atoms(copy=False)
+    rebuilt_atoms = rebuilt.to_atoms(copy=False)
+    comparisons = {
+        "numbers": np.array_equal(original_atoms.numbers, rebuilt_atoms.numbers),
+        "positions": np.array_equal(
+            original_atoms.positions,
+            rebuilt_atoms.positions,
+        ),
+        "cell": np.array_equal(original_atoms.cell.array, rebuilt_atoms.cell.array),
+        "pbc": np.array_equal(original_atoms.pbc, rebuilt_atoms.pbc),
+        "tags": np.array_equal(original_atoms.get_tags(), rebuilt_atoms.get_tags()),
+    }
+    changed = [name for name, identical in comparisons.items() if not identical]
+    if changed:
+        raise ValueError(
+            "PlacementProvenance cannot exactly rebuild AdsorbateSlab fields: "
+            f"{changed}"
+        )
