@@ -23,7 +23,7 @@
 ```python
 import numpy as np
 
-from arcas.adsorption import AdsorbateRepository
+from arcas.storage import AdsorbateRepository
 from arcas.adsorption import AdsorptionConfig, find_random_sites, place_adsorbate
 
 config = AdsorptionConfig.from_yaml()  # 실행 시작 시 한 번만 읽는다.
@@ -51,28 +51,32 @@ src/arcas/
 │   ├── tagging.py                  # Slab tag=0/1, surface side 판정
 │   └── structure_validation.py     # normal, vacuum, PBC, periodic-image 검사
 │
-
-│   ├── adsorbate.py                # Adsorbate 구조, SMILES, binding atom
-│   ├── repository.py               # assets의 adsorbate DB 조회 및 변환
-│   └── reference_energies.py       # method 호환성 검사와 원소 조성별 E_ref 합산
-│
 ├── calculations/
 │   └── registry.py                 # method ID → 계산·reference 설정 조회
 │
-├── adsorption/
+├── adsorption/                     # Adsorbate 와 흡착 configuration 이 한 패키지에 있다
+│   ├── adsorbate.py                # Adsorbate 구조, SMILES, binding atom
 │   ├── adsorbate_slab.py           # configuration 한 개를 나타내는 구조 객체
 │   ├── sites.py                    # ontop/bridge/hollow 및 Delaunay random site
-│   ├── placement.py                # binding atom/COM 배치, 회전, 높이 이동
+│   ├── placement.py                # binding atom 배치, 20° cone 회전, 높이 이동
 │   ├── collision.py                # covalent radius 기반 overlap 회피
 │   ├── adsorption_config.py        # immutable site/placement YAML 설정
 │   ├── sampling.py                 # 여러 후보, child seed, 개별 성공/실패
+│   ├── deduplication.py            # 완성 configuration 의 SOAP 중복 제거
+│   ├── anomalies.py                # code 0-4 판정
+│   ├── adsorption_results.py       # 결과 dataclass
 │   └── adsorption_validation.py    # clearance, periodic image, exact rebuild
 │
+├── storage/
+│   ├── adsorbate_repository.py     # assets 의 adsorbate DB 조회 및 변환
+│   ├── adsorbate_reference_repository.py  # method 호환성 검사 + 원소 조성별 E_ref 합산
+│   └── adsorption_manifest.py      # 재생성용 placement provenance part
+│
 ├── workflows/
-│   └── adsorption.py               # placement → simulation → result orchestration
+│   └── adsorption_run.py           # placement → simulation → result orchestration
 │
 └── properties/
-    └── adsorption.py               # anomaly, E_ads, valid minimum 선택
+    └── adsorption_energy.py        # anomaly, E_ads, valid minimum 선택
 ```
 
 파일은 각 기능 구현을 시작할 때 생성한다.

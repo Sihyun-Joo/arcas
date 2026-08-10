@@ -4,31 +4,52 @@
 Python 소스 코드에는 캠페인별 숫자 상수를 직접 적지 않고, 이 디렉터리의 YAML을 읽어
 typed config 객체로 변환합니다.
 
-현재 실제로 사용하는 구조 설정은 `structures/`의 YAML 파일로 관리합니다.
+```text
+configs/
+├── structures/     구조 생성
+├── adsorption/     흡착 site·배치·이상 판정
+├── methods/        계산 방법 registry
+├── calculations/   계산 실행 (장비·batch·수렴)
+├── properties/     γ·Wulff·bulk 안정성 문턱값
+└── campaigns/      campaign 별 고정 설정
+```
 
-- `structures/bulk.yaml`: Bulk validation, ID 경계와 공통 space-group 길이/각도 tolerance
-- `structures/slab.yaml`: adsorption/gamma Slab의 최소 길이와 vacuum
-- `structures/surface_tagging.yaml`: 공통 tagging 알고리즘과 adsorption/gamma별 독립적인
+구조 설정 — `structures/`
+
+- `bulk.yaml`: Bulk validation, ID 경계와 공통 space-group 길이/각도 tolerance
+- `orientation.yaml`: Miller 정규화와 `inplane` 최소단위 reduction
+- `slab.yaml`: adsorption/gamma Slab의 최소 길이와 vacuum
+- `surface_tagging.yaml`: 공통 tagging 알고리즘과 adsorption/gamma별 독립적인
   `enabled`, `tag_top`, `tag_bottom` 규칙
-- `structures/termination.yaml`: 높이 후보 병합과 exact 구조 중복 판정 정책
+- `termination.yaml`: scan 규칙(`mid_gap`), 높이 후보 병합, `surface_id_token`
+- `equivalence.yaml`: 구조 동등성 판정 tolerance와 면내 정수 변환 탐색 범위
+- `structure_validation.yaml`: PrimitivePlane 천장 계약 등 불변조건
+- `identity.yaml`: 구조 ID 생성 규칙
 
-흡착 구조 생성 설정은 `adsorption/`에서 별도로 관리합니다.
+흡착 구조 생성 설정 — `adsorption/`
 
-- `adsorption/sites.yaml`: random Delaunay oversampling, cell 경계 및 pymatgen 좌표 대조 tolerance
-- `adsorption/placement.yaml`: covalent-radius 사이 간격, heuristic tilt, fsolve 수치 옵션,
+- `sites.yaml`: random Delaunay oversampling, cell 경계 및 pymatgen 좌표 대조 tolerance
+- `placement.yaml`: covalent-radius 사이 간격, heuristic tilt, fsolve 수치 옵션,
   흡착 후 최소 잔여 vacuum
-- `adsorption/sampling.yaml`: random site 수와 site당 augmentation 수
-- `adsorption/adsorption_validation.yaml`: 배치 후 거리·periodic-image 및 저장 전 exact rebuild 검사
+- `sampling.yaml`: random site 수, site당 augmentation 수, SOAP dedup 설정
+- `anomalies.yaml`: anomaly code 1–4의 판정 문턱값
+- `adsorption_validation.yaml`: 배치 후 거리·periodic-image 및 저장 전 exact rebuild 검사
 
-계산 방법은 `methods/`에서 관리합니다.
+계산 방법 — `methods/`
 
-- `methods/calculation_methods.yaml`: 사용자가 고르는 `rpbe`, `rpbe-d3`와 각 방법에 묶인
-  모델, D3 조건, adsorbate reference set
+- `calculation_methods.yaml`: 사용자가 고르는 `rpbe`, `rpbe-d3`, `pbe`와 각 방법에 묶인
+  모델, modal, D3 조건, adsorbate reference set.
+  ⚠️ `pbe`의 `modal: mpa`는 hull reference가 PBE(+U) DFT이기 때문이며 바꾸면 EAH가 틀린다.
 
-계산 실행 설정은 `simulations/`에서 관리합니다.
+계산 실행 설정 — `calculations/`
 
-- `simulations/execution.yaml`: 장비/FlashTP, OOM retry, 세 task protocol, BFGS 수렴값과
+- `calculations/execution.yaml`: 장비/FlashTP, OOM retry, 세 task protocol, BFGS 수렴값과
   trajectory 저장 간격
+
+물성 판정 문턱값 — `properties/`
+
+- `properties/gamma_wulff.yaml`: γ 변환 상수, Wulff 동률·on-wulff 허용오차(각 1e-4),
+  R-trigonal 변환, bulk 안정성 문턱값(`stable` 1e-6 / `metastable` 0.1 eV/atom)
 
 Python에서는 실행 시작 시 `AdsorptionConfig.from_yaml()`을 한 번 호출한 뒤
 `config.sites`, `config.placement`, `config.sampling`, `config.validation`을 각 계층에서 공유하는

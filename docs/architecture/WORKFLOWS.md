@@ -243,8 +243,16 @@ gamma_above_hull = gah_termination + gah_miller                     ≥ 0
 | `gah_miller` | 이 Miller가 Wulff에 나타나려면 γ가 얼마나 더 내려가야 하나 | 이미 나타나고 있을 때 |
 
 `gamma_hull_neighbors`는 **이 Miller를 빼고** 나머지 면들만으로 Wulff를 다시 지었을 때 그
-다면체가 이 방향으로 뻗은 거리다. Wulff에 나타나지 않는 면은 빼도 다면체가 변하지 않으므로
-전체 hull과 같고, 그래서 `unstable_gamma_hull_neighbors`를 따로 저장하지 않는다.
+다면체가 이 방향으로 뻗은 거리다.
+
+Wulff에 **나타나지 않는** 면은 빼도 다면체가 변하지 않으므로 이웃 hull이 전체 hull과 같다.
+계산으로 확인된 항등식이다(legacy off-wulff 332,447건과 재빌드 18,693,990행 모두 최대 차이 0.0).
+그래서 `unstable_gamma_hull_neighbors`는 볼록껍질을 다시 풀지 않고 **복사로 채운다** —
+`neighbor_hulls` 루프는 stable 인덱스만 도는데, 그 루프가 Wulff 단계 비용의 대부분이다.
+
+> 2026-08-10 이전에는 이 열을 아예 저장하지 않고 `flatten_by_miller`가 조회할 때마다
+> 항등식으로 되돌렸다. 그러면 stage를 직접 읽는 소비자에게는 열이 비어 보여 항등식을 스스로
+> 알아야 했으므로, 저장하는 쪽으로 바꿨다. `bulk_wulff`는 legacy 30열 → **31열**이 된다.
 
 `gamma_above_hull = 0`은 **"이 Miller가 Wulff에 있고, 그 안에서 최선 termination"** 이라는 뜻으로,
 `is_surface_on_wulff`와 같은 판정이다.

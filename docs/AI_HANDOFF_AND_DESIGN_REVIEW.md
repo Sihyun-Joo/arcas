@@ -67,7 +67,7 @@ legacy 함수의 default가 가장 아래인 이유는 실제 production wrapper
 - 한 객체의 생성자에서 수백 개 구조를 만들지 않는다.
 - 같은 기능을 다른 디렉터리에 다시 구현하지 않는다.
 - 실제로 쓰지 않는 mode와 class를 미래 가능성만으로 미리 만들지 않는다.
-- 현재 필요한 method는 `rpbe`, `rpbe-d3` 두 개뿐이다.
+- 현재 필요한 method는 `rpbe`, `rpbe-d3`, `pbe` 셋뿐이다 (`pbe`는 energy-above-hull 전용).
 - 현재 필요한 relaxation optimizer는 고정-cell ASE `BFGS` 하나뿐이다.
 - OrientedBulk 최소단위 reduction은 legacy `inplane` 한 가지뿐이다. `primitive_mode` 선택지는
   만들지 않는다.
@@ -101,16 +101,18 @@ legacy 함수의 default가 가장 아래인 이유는 실제 production wrapper
 현재 Python import root는 `arcas`이며, 물리 영역별 책임은 다음과 같다.
 
 ```text
-src/arcas/
+src/arcas/                                                       패키지는 7개다
+├── config/          패키지 동봉 파일 탐색(loader)과 식별(checksums).  leaf
 ├── structures/      Bulk → OrientedBulk → PrimitivePlane → Slab
-├── adsorbates/      Adsorbate 구조·asset 조회·reference energy
-├── adsorption/      site, placement, collision, sampling, SOAP, anomaly, 결과 선택
-├── calculators/     CalculationMethod registry와 SevenNet/D3 adapter
-├── simulations/     세 기본 실행기, mobility, trajectory와 run 결과
-├── analysis/        gamma와 Wulff 분석
-├── storage/         구조, placement manifest, calculation/trajectory 저장
-└── config/          공통 YAML loader
+├── adsorption/      Adsorbate, site, placement, collision, sampling, SOAP, 이상 판정
+├── properties/      γ, E_ads, Wulff, hull 거리, EAH          ← 물리 공식은 전부 여기
+├── calculations/    method registry, SevenNet/D3, 세 실행기, batch profile
+├── storage/         ASE DB, Parquet part, property stage, 기준 데이터 repository
+└── workflows/       end-to-end 오케스트레이션만
 ```
+
+계층 방향은 `tests/unit/structures/test_layering.py`가 기계적으로 강제한다. 패키지를 늘리기
+전에 기존 것에 들어갈 자리가 정말 없는지 먼저 확인한다.
 
 `src/arcas`를 없애고 `src/structures`를 직접 import하는 변경은 단순한 폴더 정리가 아니다.
 배포 package namespace와 모든 import가 바뀌므로 명시적 결정 없이 수행하지 않는다.
@@ -196,7 +198,7 @@ PrimitivePlane에 목적별 repeat와 vacuum을 적용한 clean surface다.
 | reference DB | `/home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/respect_DB` | ARCAS 개발 중 존중할 legacy 구조·property 표본의 전체 모음 |
 
 termination의 네 세대와 double-shift 사건은 `docs/decisions/TERMINATION_LINEAGE.md`와
-`respect_DB/shift_incident.md`를 반드시 함께 읽는다.
+`ARCAS_TEST/00_docs/shift_incident.md`를 반드시 함께 읽는다.
 
 ### 6.2 Bulk와 Miller: legacy를 계승한 부분
 
@@ -251,11 +253,15 @@ ARCAS에서 새로 정의한 부분:
 
 - 모든 원자를 surface-normal Cartesian height 내림차순으로 먼저 정렬한다.
 - tie-breaker는 wrapped fractional a, wrapped fractional b, atomic number 순이다.
-- `t_idx`는 1부터 시작하는 **원자 candidate rank**다.
-- 3번과 4번 원자가 같은 높이 그룹이면 대표는 `t3`, 다음 후보는 `t5`가 된다.
-- 즉 `t_idx`는 의도적으로 희소하며 비어 있는 번호를 다시 쓰지 않는다.
-- `termination_ordinal`은 저장된 unique termination의 연속 순번으로 별도 보관한다.
-- `shift`는 부모 OrientedBulk에서 최상단이 될 대표 원자의 fractional c이며 `[0,1)`다.
+- 자를 위치는 `termination.yaml`의 `scan` 규칙이 정한다. 기본은 **`mid_gap`** — 원자층 위가
+  아니라 **층과 층 사이 중점**이다. 층 위에서 자르면 그 지점이 정의상 경계라, 부동소수
+  잡음으로 같은 층이 위아래로 갈리는 반쪽 층이 생긴다(실측 50/50 불안정 → 0/50).
+- `t_idx`는 구조 중복 제거 뒤 **자른 위치 오름차순 1..n 조밀 순번**이다. 자를 위치가 원자
+  위가 아니므로 "대표 원자의 rank"라는 희소 번호는 성립하지 않는다 (2026-08-08 변경).
+- `termination_ordinal`은 같은 값을 보관한다 (호환용).
+- `surface_id` 접두어는 `surface_id_token`이며 기본 **`c`**다. legacy `t1`/`t2`와 뜻이 다르므로
+  같은 문자를 재사용하지 않는다.
+- `shift`는 부모 OrientedBulk에서 최상단이 될 층의 fractional c이며 `[0,1)`다.
 - 구조적으로 중복인 termination은 다시 저장하지 않고 candidate audit에 이유를 남긴다.
 
 legacy `term_idx`나 과거 임의 `t_idx`와 ARCAS `t_idx`를 같은 번호 체계로 간주하면 안 된다.
@@ -424,28 +430,22 @@ negative-root 관련 2개, global top gate 거부 4개였다. 상세 자료:
 legacy_adsorption_scan_50_seed20260806_v2/
 ```
 
-### 9.5 현재 남아 있는 잘못된 global top gate
+### 9.5 global top gate는 쓰지 않는다 (2026-08-06 삭제 완료)
 
-현재 `AdsorbateSlab.validate()`에는 다음 검사가 아직 남아 있다.
+한때 `AdsorbateSlab.validate()`가 *"모든 adsorbate 원자의 Cartesian z > 부모 Slab 전체 원자의
+global z_max"* 를 요구했다. legacy `place_adsorbate_on_site`에는 그런 검사가 없고, ARCAS 초기
+설계 프롬프트에서 추가된 방어 규칙이었다. stepped/high-index surface에서 낮은 terrace의 정상적인
+tag 1 site를 거부해, quick scan 50건 중 legacy와 좌표가 **같은** 4건을 잘못 반려했다.
 
-```text
-모든 adsorbate 원자의 Cartesian z > 부모 Slab 전체 원자의 global z_max
-```
-
-이 검사는 legacy에 없고, ARCAS 초기 설계 프롬프트에서 추가된 방어 규칙이다. stepped/high-index
-surface에서 낮은 terrace의 정상적인 tag 1 site를 거부한다. 실제 quick scan에서 legacy와 좌표가
-같은 4개 configuration을 잘못 거부했다.
-
-**검토 결론: 이 global top gate는 삭제하는 것이 맞다.** 아직 코드에서 삭제되지는 않았다.
-개발 AI는 다음 안전장치는 유지하되 global maximum 비교만 제거하는 방향으로 작업해야 한다.
+**삭제했다. 다시 넣지 말 것.** 겹침 판정은 아래가 담당한다.
 
 - surface normal의 vacuum 방향 보정
 - non-negative `scaled_normal_A`
 - binding anchor가 선택한 local site에서 vacuum 반대 방향으로 이동하지 않았는지 확인
-- 최종 slab–adsorbate clearance 검사
-- relaxation 후 intercalation anomaly 판정
+- covalent radius 기반 최종 slab–adsorbate clearance 검사와 periodic-image 검사
+- relaxation 후 intercalation anomaly 판정 (code 3)
 
-분자 전체가 global 최고점 위에 있어야 한다는 local adsorption과 무관한 조건으로 대체해서는
+분자 전체가 global 최고점 위에 있어야 한다는, local adsorption과 무관한 조건으로 대체해서는
 안 된다.
 
 ### 9.6 PBC: legacy 실제 계산 계약을 따름
@@ -588,7 +588,7 @@ R-trigonal은 conventional→primitive 변환을 명시적으로 처리한다.
 - stable/unstable Miller 판정 전부 일치
 - `gamma_min_in_miller`, `gamma_hull`, `gamma_hull_neighbors` 최대 오차는 모두 약 `1e-5 J/m²`
 
-termination 수 차이는 ARCAS의 canonical c-origin, 희소 atom-rank termination과 중복 제거가
+termination 수 차이는 ARCAS의 canonical c-origin, `mid_gap` scan과 중복 제거가
 legacy 열거와 다르기 때문이다. stable facet 결과가 맞는다는 사실과 termination 전체가 같은
 것은 구분해야 한다.
 
@@ -627,28 +627,20 @@ simulation_results/reference_smoke_v1/analysis/
 > adsorption/gamma 모두 `c_z`로 일치한다. ARCAS gamma slab은 `slab_gamma_v4.db`와 의도적으로
 > 다르며 byte 호환을 목표로 하지 않는다.
 
-1. `ADSORPTION_COMPONENTS.md`에는 random Delaunay placement를 COM anchor와 완전 3D rotation으로
-   설명한 부분이 있다. 현재 코드는 binding atom과 20° cone이다.
-2. `legacy_adsorption_scan_50.../summary.json`과 REPORT는 실행 당시 ARCAS final PBC가 TTT였다고
+1. `legacy_adsorption_scan_50.../summary.json`과 REPORT는 실행 당시 ARCAS final PBC가 TTT였다고
    기록한다. 이후 결정으로 현재 코드는 TTF다. 역사적 결과 파일을 덮어쓰지 말고 새 회귀를 만든다.
-3. `ADSORPTION_LEGACY_COMPATIBILITY.md`는 global top gate를 의도적 차이라고 설명한다. 최신 검토
-   결론은 이 gate가 과도하며 삭제 대상이라는 것이다.
-4. `builder_version` metadata가 OrientedBulk와 termination에 남아 있다. 사용자는 Slab metadata에
+2. `builder_version` metadata가 OrientedBulk와 termination에 남아 있다. 사용자는 Slab metadata에
    builder/rule version을 넣지 않기로 했다. 새 계층에 버전 필드를 무분별하게 확장하지 말고,
    기존 필드를 정리할 필요가 있으면 먼저 범위를 확인한다.
+3. `t_idx`를 **희소**(대표 원자의 candidate rank)라고 쓴 옛 서술이 있으면 폐기본이다. 2026-08-08에
+   **조밀 순번 1..n**으로 바뀌었고 `surface_id` 접두어도 `t` → `c`가 됐다.
 
 기존 문서의 잘못된 부분을 조용히 현재 사실처럼 인용하지 않는다. 수정할 때는 역사적 검증 결과와
 현재 계약을 구분한다.
 
 ## 15. 새 개발 AI가 바로 이어서 해야 할 우선 검토
 
-### 우선순위 1: global top gate 제거
-
-`AdsorbateSlab.validate()`의 global slab maximum 비교를 제거하고 local-site/collision 안전장치로
-대체한다. legacy quick scan 50개를 같은 seed로 다시 실행해 기존 top-gate 4건이 정상 통과하는지,
-negative-root 2건이 어떤 local 조건에서 처리되는지 분리해 기록한다.
-
-### 우선순위 2: adsorption end-to-end 재검증
+### 우선순위 1: adsorption end-to-end 재검증
 
 현재 TTF AdsorbateSlab, anomaly code 0–4와 SOAP dedup을 모두 포함하여 다음을 다시 비교한다.
 
@@ -664,7 +656,7 @@ negative-root 2건이 어떤 local 조건에서 처리되는지 분리해 기록
 기존 32개 smoke adsorption energy는 전체 legacy best와 단순 비교한 것이며, 같은 configuration의
 정답 비교가 아니다. 동일 좌표·동일 PBC·동일 method의 paired comparison을 먼저 만든다.
 
-### 우선순위 3: production orchestration
+### 우선순위 2: production orchestration
 
 재사용 가능한 단위 기능은 상당 부분 있지만, production 전체를 연결하는 workflow/campaign 계층은
 아직 완성본이 아니다. 특히 다음이 필요하다.
@@ -678,7 +670,7 @@ negative-root 2건이 어떤 local 조건에서 처리되는지 분리해 기록
 
 tower_relax의 동시성·claim/commit 구조를 참고할 수 있지만, 과거 package 전체를 복사하지 않는다.
 
-### 우선순위 4: GPU profile 실증
+### 우선순위 3: GPU profile 실증
 
 - RPBE-D3 TTF energy/force의 torch-dftd memory
 - 큰 natoms bucket의 OOM retry
@@ -745,7 +737,7 @@ legacy 원본:
 /home/users/sihyun/03_GEN/17_DB_reconsturction/08_Codes_for_Junho/
   Codes_for_generated_prim_plane_terminated/prim_plane_slab.py
 /home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/respect_DB/README
-/home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/respect_DB/shift_incident.md
+/home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/ARCAS_TEST/00_docs/shift_incident.md
 ```
 
 검증 결과:

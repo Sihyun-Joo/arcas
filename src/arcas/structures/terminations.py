@@ -1,4 +1,9 @@
-"""OrientedBulk의 원자 후보 순위에서 희소 t_idx termination을 생성한다."""
+"""OrientedBulk를 자를 위치를 정하고 termination(PrimitivePlane)을 생성한다.
+
+``t_idx``는 저장된 termination의 **조밀한 순번 1..n**이다(자른 위치 오름차순). 2026-08-08
+이전의 "대표 원자의 candidate rank"라는 희소 번호가 아니다 — 근거는 :func:`build_terminations`
+docstring 참조. 병합으로 사라진 원자 rank는 ``metadata['candidate_group_ranks']``에 남는다.
+"""
 
 from __future__ import annotations
 

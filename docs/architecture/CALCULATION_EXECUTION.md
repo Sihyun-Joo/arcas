@@ -68,13 +68,17 @@ Python에서는 실행 시작 시 `CalculationConfig.from_yaml()`을 한 번 호
 
 ## 3. 계산 방법과 calculator
 
-사용자는 `rpbe` 또는 `rpbe-d3`만 선택한다. `CalculationMethodRegistry`가 모델 artifact, OC20 modal,
+사용자는 `method_id`만 선택한다. `CalculationMethodRegistry`가 모델 artifact, modal,
 D3 조건과 adsorbate reference set을 결정한다.
 
 ```text
-rpbe      SevenNet omni / OC20 / FlashTP
+rpbe      SevenNet omni / oc20 modal / FlashTP
 rpbe-d3   위 SevenNet energy·force + TorchDFTD3Calculator RPBE-D3(BJ)
+pbe       SevenNet omni / mpa  modal          ← bulk energy-above-hull 전용
 ```
+
+`pbe`의 modal이 `mpa`인 이유는 hull reference가 PBE(+U) DFT라서다. 자세한 것은
+`CALCULATION_METHODS_AND_REFERENCES.md` §1.
 
 모델은 `resources/artifacts.yaml`의 `sevennet_omni` 항목으로 찾는다. 결과에는 model artifact ID와
 manifest SHA-256을 기록한다. CUDA를 요청했는데 사용할 수 없으면 CPU로 바꾸지 않고 오류를 낸다.
@@ -159,7 +163,7 @@ lookup은 `assets/lookups/execution_batch_profiles.yaml`에 있다. 다음 값�
 - model artifact
 - modal
 - FlashTP on/off
-- method (`rpbe` 또는 `rpbe-d3`)
+- method (`rpbe` / `rpbe-d3` / `pbe`)
 - task 전체 이름
 - relaxation scheduler에서는 MPS on/off
 

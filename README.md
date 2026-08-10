@@ -3,7 +3,7 @@
 ARCAS는 촉매 및 표면 atomic simulation을 위한 Python 패키지입니다.
 
 현재 구현 범위는 `Bulk → OrientedBulk → PrimitivePlane → Slab → AdsorbateSlab`의 구조 vertical slice와
-ASE bulk/adsorbate asset 읽기, 희소 `t_idx`, surface tagging, 흡착 site 탐색·배치·sampling,
+ASE bulk/adsorbate asset 읽기, 조밀 `t_idx` termination, surface tagging, 흡착 site 탐색·배치·sampling,
 세 기본 계산 실행기, Calculation/Run Parquet 저장·복원 및 VASP 출력입니다. 전체 설계와 아직 결정되지 않은 사항은
 [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md)를 참고하십시오.
 

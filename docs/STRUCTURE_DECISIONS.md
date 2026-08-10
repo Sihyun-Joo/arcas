@@ -11,9 +11,9 @@
 - `PrimitivePlane`부터 `surface_id`를 가진다.
 - termination candidate의 **원자 순위**는 OrientedBulk의 모든 원자를 대상으로 계산한다.
 - 같은 높이로 판단되는 원자들은 legacy와 같이 하나의 termination 후보군으로 합친다.
-- `t_idx`는 저장된 termination의 연속 번호가 아니라 위에서부터 센 **원자 후보 순위**다.
-- 같은 높이의 원자가 합쳐지면 대응하는 번호는 비운다. 예: 원자 순위 3, 4가 합쳐지면
-  대표 termination은 `t3`, 다음 후보는 `t5`다.
+- `t_idx`는 저장된 termination의 **조밀한 순번 1..n**이다 (자른 위치 오름차순, T2).
+  2026-08-08 이전의 희소 "원자 후보 순위"는 폐기했다.
+- `surface_id`의 termination 접두어는 `surface_id_token`(기본 `c`)이며 legacy `t`와 구분한다.
 - candidate는 표면 법선 방향 Cartesian 높이를 기준으로 위에서 아래로 검사한다.
 - `t_idx`는 1부터 시작한다.
 - `shift`는 부모 OrientedBulk에서 선택된 candidate 원자의 fractional c다.
@@ -330,42 +330,45 @@ OrientedBulk 원자는 다음 key로 위에서 아래까지 결정론적으로 �
 **확정: 위 tie-breaker를 사용한다.** 여기서 생긴 1-based 원자 순위를 termination 후보의
 `candidate_rank`로 사용한다.
 
-### T2. 같은 높이 후보와 희소 `t_idx` — 방향 확정
+### T2. 같은 높이 후보와 조밀 `t_idx` — 확정 (2026-08-08 변경)
 
-legacy 계보처럼 서로 같은 높이로 판단된 원자들은 하나의 termination 후보군으로 처리한다. 다만
-`t_idx`는 unique termination의 연속 번호가 아니라 **그 후보군에서 가장 먼저 등장한 원자의
-`candidate_rank`**를 그대로 사용한다.
-
-예:
+같은 높이로 판단된 원자들은 하나의 termination 후보군으로 묶는다. 구조가 같은 후보까지 묶은 뒤,
+**남은 것에 자른 위치 오름차순으로 1..n 조밀한 `t_idx`**를 붙인다.
 
 ```text
-top-down 원자 순위:       1  2  3  4  5  6 ...
-같은 높이 후보군:         1  2 [3, 4] 5  6 ...
-저장되는 t_idx:          t1 t2   t3   t5 t6 ...
+자를 위치(오름차순):    p1  p2  p3  p4 ...
+구조 중복 제거 후:      p1  p2  ──  p4 ...      (p3 은 p1 과 같은 구조)
+저장되는 t_idx:         c1  c2      c3          ← 번호를 비우지 않는다
 ```
 
-따라서 `t4`가 비는 것은 오류가 아니다. 이 정의는 다음 조건에서 결정론적이다.
+#### 왜 희소 번호를 버렸나
 
-- 부모 OrientedBulk의 cell, 원점, atom set이 canonical해야 한다.
-- T1 정렬이 고정되어야 한다.
-- 높이 병합 tolerance와 알고리즘 version이 고정되어야 한다.
-- 후보군 대표는 T1에서 가장 먼저 나온 원자로 고정한다.
+2026-08-08 이전에는 `t_idx`가 *"후보군에서 가장 먼저 등장한 원자의 `candidate_rank`"*였다.
+`[3,4]`가 합쳐지면 `t3` 다음이 `t5`인 희소 번호이고, `t4`가 비는 것이 정상이었다.
 
-다만 `t_idx` 자체가 전 세계적으로 같은 물리 surface를 뜻하지는 않는다. equivalent한 OrientedBulk를
-다른 supercell 또는 다른 원점으로 표현하면 원자 순위가 바뀔 수 있기 때문이다. ARCAS에서의 의미는
-**동일한 canonical OrientedBulk와 동일한 builder version 안에서 unique한 후보 순위**다.
-
-희소 번호는 허용한다. 배열 반복과 UI에서 연속 번호가 필요할 때를 위해 다음을 함께 저장한다.
+그 번호는 **절단면이 원자층 위에 놓인다**는 전제에서만 뜻이 있다. 채택한 `mid_gap` scan
+(D1)은 절단면을 **층과 층 사이 중점**에 두므로 가리킬 대표 원자 자체가 없다.
 
 ```text
-t_idx: 3                       # 희소한 원자 후보 순위
-termination_ordinal: 3         # 실제 저장 termination의 연속 순서
-candidate_group_ranks: [3, 4] # 하나로 합친 원자 후보 순위
+원자층 cut   ─●─●─●─   자르는 곳에 원자가 있다  →  "그 원자의 순위" 가 성립
+mid_gap cut  ─●─●─●─
+              ╌╌╌╌╌    자르는 곳이 빈 공간이다  →  가리킬 원자가 없다
+```
+
+병합으로 사라진 원자 rank는 그대로 보존하므로 계보를 잃지 않는다.
+
+```text
+t_idx: 3                       # 저장 termination의 조밀 순번 (= termination_ordinal)
+termination_ordinal: 3         # 같은 값. 호환을 위해 남긴다
+candidate_group_ranks: [3, 4]  # 하나로 합친 원자 후보 순위
 source_atom_uids: [...]        # 합쳐진 원자의 영구 lineage
 ```
 
-빈 번호의 의미를 추측에 맡기지 않도록 모든 후보 또는 생략 항목에는
-`skip_reason=merged_height|duplicate_structure|generation_error|...`를 기록한다.
+`t_idx` 자체가 전 세계적으로 같은 물리 surface를 뜻하지는 않는다. equivalent한 OrientedBulk를
+다른 supercell 또는 다른 원점으로 표현하면 순서가 바뀔 수 있기 때문이다. ARCAS에서의 의미는
+**동일한 canonical OrientedBulk와 동일한 scan 규칙 안에서 unique한 순번**이다.
+
+생략된 후보에는 `skip_reason=merged_height|duplicate_structure|generation_error|...`를 기록한다.
 
 legacy의 실제 구현은 fractional c를 정렬하고 `boundary_epsilon=0.2 Å`를 fractional 값으로 바꾼 뒤,
 직전 **대표 높이**와의 차이가 tolerance 이내면 greedy merge했다. ARCAS에서는 비교 물리량을

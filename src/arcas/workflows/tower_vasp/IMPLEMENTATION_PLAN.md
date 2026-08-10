@@ -6,6 +6,9 @@
 >
 > 1차 목표: relaxation trajectory에서 구조를 표본 추출하여 동일 구조의
 > **SevenNet energy/force와 VASP E0/force를 비교**한다.
+>
+> Legacy 실행 경로와 보존/폐기 판단의 근거는
+> [`LEGACY_TOWER_VASP_REVIEW.md`](LEGACY_TOWER_VASP_REVIEW.md)에 별도로 기록했다.
 
 ## 1. 목적과 범위
 
@@ -20,6 +23,15 @@ Tower VASP는 VASP 자체를 새로 구현하는 패키지가 아니다. ARCAS�
 
 첫 구현에서는 **`energy_force`만 만든다**. 나머지 두 파일이나 빈 class를 미리 만들지 않는다.
 실제 요구가 생길 때 공통 부분을 확인한 후 확장한다.
+
+사용자는 parity plot에 넣을 **데이터포인트 목표 수**를 YAML에서 먼저 정한다. 데이터포인트와
+실제 VASP SCF task 수는 같은 개념이 아니다.
+
+- `energy_force`: 1 data point = 동일 구조의 static SCF 1회
+- `adsorption_energy`: 1 data point = `E_adslab`, `E_slab`의 SCF 2종
+- 같은 clean slab을 여러 adsorption data point가 공유하면 `E_slab` SCF는 한 번만 실행한다.
+
+따라서 준비 단계는 요청한 data point 수와 중복 제거 후 실제 SCF task 수를 모두 보고한다.
 
 ## 2. 코드 대원칙 적용
 
@@ -63,7 +75,7 @@ Legacy의 Lustre/PBS 운용 경험은 적극 보존한다. 반면 흡착 에너�
 
 | 용어 | 의미 | 예시 |
 |---|---|---|
-| `validation_type` | 무엇을 비교하는가 | `energy_force` |
+| `validation_type` | 무엇을 비교하는가 | `energy_force`, `adsorption_energy` |
 | `engine` | energy/force를 실제로 계산한 프로그램 | `sevennet`, `vasp` |
 | `method_id` | 물리적 계산 방법 | `rpbe-d3` |
 | `protocol_id` | 같은 method 안의 세부 수치 설정 묶음 | `oc20-rpbe-d3-static-v1` |
@@ -83,19 +95,20 @@ src/arcas/
 ├── workflows/
 │   └── tower_vasp/
 │       ├── __init__.py
-│       └── energy_force.py
+│       ├── tower_vasp_config.py
+│       ├── energy_force_run.py
+│       ├── tower_vasp_queue.py
+│       ├── tower_vasp_controller.py
+│       ├── tower_vasp_worker.py
+│       └── tower_vasp_pbs.py
 │
 ├── calculations/
 │   └── vasp/
 │       ├── __init__.py
 │       ├── vasp_config.py
-│       ├── inputs.py
-│       ├── parser.py
-│       ├── runner.py
-│       ├── file_queue.py
-│       ├── controller.py
-│       ├── worker.py
-│       └── pbs.py
+│       ├── vasp_inputs.py
+│       ├── vasp_parser.py
+│       └── vasp_runner.py
 │
 ├── storage/
 │   ├── dbv5_adsorption_trajectory_repository.py
@@ -116,9 +129,7 @@ configs/
 scripts/
 └── tower_vasp/
     ├── prepare_energy_force.py
-    ├── run_worker.py
-    ├── run_controller.py
-    ├── collect_energy_force.py
+    ├── run_energy_force.py
     └── package_for_nurion.sh
 
 tests/
@@ -146,42 +157,63 @@ workflows.tower_vasp       무엇을 어떤 순서로 검증할지 결정
 calculations, storage, properties  ─X→  workflows
 ```
 
-PBS, worker, queue는 `workflows`에 넣지 않는다. 이들은 `energy_force`뿐 아니라 향후
-`adsorption_energy`, `surface_energy`에서도 그대로 쓰는 VASP 실행 기반이기 때문이다.
+`calculations/vasp`에는 한 구조의 VASP 입력을 쓰고, 한 계산을 실행하고, 결과를 파싱하는 순수
+계산 기능만 둔다. queue/controller/worker/PBS는 어떤 task를 언제 어느 서버에서 실행할지 정하는
+orchestration이므로 `workflows/tower_vasp`의 내부 모듈로 둔다. 이렇게 해야 worker가 `storage`를
+사용해도 `calculations → storage` 역방향 의존이 생기지 않는다.
 
-현재는 VASP에서만 필요한 기능이므로 `calculations/vasp`에 둔다. 앞으로 VASP와 무관한 두 번째
-HPC workflow에서도 같은 queue가 실제로 필요해질 때만 공통 infrastructure 패키지로 올린다.
+이 orchestration 모듈들은 `energy_force`뿐 아니라 향후 `adsorption_energy`, `surface_energy`가
+같은 Tower VASP 경로를 사용할 때 그대로 공유한다. VASP와 무관한 두 번째 HPC workflow에서도
+동일한 queue가 실제로 필요해질 때만 공통 infrastructure 패키지를 새로 검토한다.
 
-## 5. 공개 workflow API
+파일명은 패키지 전체에서 의미가 드러나고 유일하도록 generic `inputs.py`, `parser.py`,
+`runner.py` 대신 `vasp_inputs.py`, `vasp_parser.py`, `vasp_runner.py`로 정한다. workflow 진입 파일도
+기존 ARCAS 규칙에 맞춰 `energy_force_run.py`로 쓴다.
 
-서버가 두 곳으로 나뉘므로 “함수 하나를 호출하면 모든 일이 끝난다”고 가장하지 않는다.
-사용자가 직접 사용할 공개 단계는 아래 세 개로 제한한다.
+## 5. 두 서버 단계와 공개 workflow API
+
+Tower VASP의 사용자 관점 실행은 서버 간 전달을 기준으로 **정확히 두 단계**다.
+
+```text
+[1] 현재 GPU 서버
+    trajectory 읽기 → 표본/구조 복원 → SevenNet 계산 → 독립 실행 bundle 생성
+
+                              bundle 전달
+                                   ↓
+
+[2] 누리온
+    bundle 검증 → VASP 실행 → parsing/join/metric → 정형화된 result bundle 생성
+```
+
+사용자가 직접 호출하는 공개 함수도 이 두 단계에 맞춘다.
 
 ```python
-prepare_energy_force_validation(...)
-run_energy_force_vasp(...)
-collect_energy_force_validation(...)
+prepare_energy_force_validation(...)  # 현재 서버
+run_energy_force_validation(...)      # 누리온
 ```
 
 1. `prepare_energy_force_validation`
    - trajectory에서 frame을 결정론적으로 표본 추출한다.
    - 전체 원자 구조를 복원한다.
    - 현재 SevenNet으로 같은 구조의 energy와 전체 raw force를 계산한다.
-   - 누리온으로 옮길 작은 campaign bundle과 manifest를 만든다.
-2. `run_energy_force_vasp`
-   - 누리온 controller/worker가 bundle의 task를 VASP로 실행한다.
-   - worker별 append-only 결과 part를 남긴다.
-3. `collect_energy_force_validation`
-   - VASP 결과를 원래 원자 순서로 복원한다.
-   - SevenNet 결과와 `frame_id`로 join한다.
-   - energy/force 지표와 실패 목록을 저장한다.
+   - 누리온으로 옮길 self-contained campaign bundle과 manifest를 만든다.
+2. `run_energy_force_validation`
+   - bundle의 checksum과 누리온 VASP/POTCAR/PBS 환경을 먼저 검사한다.
+   - controller/worker가 task를 VASP로 실행하고 worker별 append-only part를 남긴다.
+   - VASP force의 원자 순서를 복원하고 SevenNet 결과와 `frame_id`로 join한다.
+   - energy/force 지표, anomaly audit, 실패 목록을 정해진 Parquet/result bundle로 정리한다.
 
-CLI는 이 세 함수의 얇은 입구다. 내부 함수와 class를 `tower_vasp/__init__.py`에서 전부 노출하지
-않고 위 공개 함수와 최종 결과 자료구조만 노출한다.
+결과 수집과 finalize는 두 번째 함수 내부의 재시작 가능한 하위 과정이지 별도의 세 번째 서버
+단계가 아니다. controller 장애 복구용 내부 finalize 명령은 둘 수 있지만 공개 workflow로
+노출하지 않는다. CLI는 위 두 함수의 얇은 입구다.
+
+1단계 bundle에는 선택된 구조와 SevenNet 결과, manifest, VASP protocol YAML 및 실행에 필요한
+ARCAS 코드 snapshot을 넣는다. 원본 수십 GB trajectory와 POTCAR 원문은 넣지 않는다. 2단계는
+현재 서버의 절대경로나 원본 DB에 접근하지 않고 bundle만으로 끝나야 한다.
 
 ## 6. `energy_force` 전체 흐름
 
-### 6.1 GPU 서버: campaign 준비
+### 6.1 1단계 — 현재 GPU 서버: campaign 준비
 
 1. config 세 개를 한 번 읽는다.
 2. legacy DB_v5 trajectory와 static structure schema를 명시적으로 검사한다.
@@ -189,15 +221,20 @@ CLI는 이 세 함수의 얇은 입구다. 내부 함수와 class를 `tower_vasp
 4. 각 configuration에서 frame을 고른다.
 5. static slab과 mobile atom frame을 결합해 전체 `ase.Atoms`를 복원한다.
 6. `numbers`, `positions`, `cell`, `pbc`, `tags`, 원자 UID를 검증한다.
-7. 고정된 seed와 선택 결과를 manifest에 기록한다.
-8. 동일 구조를 현재 SevenNet `single_point_with_forces`로 다시 계산한다.
-9. 구조와 SevenNet 결과를 Parquet로 쓰고 누리온 bundle을 만든다.
+7. initial frame과 선택 frame을 ARCAS anomaly 판정기로 비교한다.
+8. 고정된 seed와 선택 결과를 manifest에 기록한다.
+9. 동일 구조를 현재 SevenNet `single_point_with_forces`로 다시 계산한다.
+10. 구조와 SevenNet 결과를 Parquet로 쓰고 누리온 bundle을 만든다.
 
 Legacy trajectory에는 움직인 원자의 좌표와 force만 저장된 경우가 있다. 과거 force를 DFT와
 직접 비교하지 않고, **복원한 전체 구조에서 현재 SevenNet의 모든 원자 force를 다시 계산**한다.
 그래야 고정 원자까지 같은 정의로 비교할 수 있다.
 
-### 6.2 누리온: VASP 실행
+DB_v5의 `anomaly_raw`는 configuration 전체에 붙은 원본 판정이며 임의로 고른 중간 frame의
+판정이 아니다. 그래서 이를 주 통계 filter로 그대로 쓰지 않고, initial frame과 선택 frame으로
+`selected_frame_anomaly`를 새로 판정한다. 원본 문자열은 `source_anomaly_raw`로 보존한다.
+
+### 6.2 2단계 — 누리온: VASP 실행
 
 1. controller가 pending task 수와 queue 여유를 확인한다.
 2. PBS worker를 필요한 만큼 제출한다.
@@ -209,7 +246,11 @@ Legacy trajectory에는 움직인 원자의 좌표와 force만 저장된 경우�
 8. 수렴 여부, 종료 코드, 입력 파일 hash, VASP version을 결과 part에 기록한다.
 9. 성공한 raw work directory는 보존 정책에 따라 정리하고 필요한 artifact만 남긴다.
 
-### 6.3 GPU 서버 또는 분석 서버: 결과 수집
+POTCAR 원문은 bundle이나 artifact에 복사하지 않는다. 사용한 원소별 variant/TITEL과 각 component
+및 연결된 POTCAR의 SHA256만 남긴다. 누리온의 검증된 POTCAR root에서 task 시작 전에 조립하고,
+없거나 hash가 기대값과 다르면 계산을 시작하지 않는다.
+
+### 6.3 2단계 내부 — 누리온: 결과 finalize
 
 1. 모든 result part를 읽고 `task_id` 중복과 누락을 검사한다.
 2. POSCAR 정렬의 inverse permutation으로 force를 ARCAS 원자 순서로 되돌린다.
@@ -217,6 +258,13 @@ Legacy trajectory에는 움직인 원자의 좌표와 force만 저장된 경우�
 4. VASP `E0`를 주 energy target으로 사용한다. VASP `F`도 보존하되 주 지표와 섞지 않는다.
 5. 전체 원자와 tag별 force 오차를 모두 계산한다.
 6. 성공, 미수렴, parser 실패, 실행 실패를 분리해 저장한다.
+
+여기까지 누리온에서 끝내 정형화된 result bundle을 만든다. 이후 결과 bundle을 현재 서버로 다시
+가져와 추가 그림을 그리는 작업은 가능하지만, 이는 Tower VASP 계산의 필수 세 번째 단계가 아니다.
+
+Legacy parser는 `E0`도 읽었지만 대표 `energy`와 흡착에너지 산술에는 `F`를 사용했다. ARCAS는
+사용자 결정에 따라 `E0`를 주 비교값으로 쓰고 `F` 및 `E0-F`를 audit column으로 보존한다.
+모호한 단일 `energy` 필드로 두 값을 합치지 않는다.
 
 ## 7. PBC 계약
 
@@ -296,8 +344,21 @@ force vector를 저장해야 한다. max force는 저장된 vector로부터 파�
 선택된 source row, configuration, frame step, seed를 모두 manifest에 남긴다. 같은 입력과 seed면
 좌표가 bitwise 동일한 campaign을 다시 만들어야 한다.
 
-Anomaly 구조는 정상 정확도 통계와 섞지 않는다. 권장값은 정상 구조를 주 표본으로 쓰고,
-anomaly 종류별 소규모 audit 표본을 별도 결과로 남기는 것이다.
+H/O/OH trajectory는 각각 수십 GB이므로 전체 frame 배열을 pandas로 읽지 않는다. 먼저 Parquet의
+가벼운 식별·`n_frames`·anomaly column만 streaming scan해 후보를 정하고, 선택된 row의 큰
+좌표·force column만 읽는다. 이 책임은 `Dbv5AdsorptionTrajectoryRepository` 한 곳에 둔다.
+
+Anomaly 구조는 정상 정확도 통계와 섞지 않는다. 정상 구조를 주 통계로 쓰고 anomaly 종류별
+audit 결과를 별도로 남긴다는 정책은 확정됐다.
+
+확정 정책은 “anomaly를 계산 전에 버린다”가 아니다. 선택된 구조는 우선 계산하고 raw pair를
+전부 저장한다. 그 뒤 `selected_frame_anomaly`가 있는 점만 주 parity metric의 분자·분모에서
+제외하고 anomaly 종류별 audit table로 분리한다. 1차 source trajectory는 slab 전체가 고정된
+campaign이므로 surface reconstruction(code 4) 표본이 없을 수 있으며, 이를 억지로 채우지 않는다.
+
+`energy_force`는 static SCF라 원자 좌표가 움직이지 않는다. 이 mode의 CONTCAR는 VASP가 쓰지
+않으면 POSCAR 사본으로 보존되므로 “계산 후 CONTCAR anomaly”는 새로운 물리 판정이 아니다.
+향후 VASP relaxation을 추가할 때만 `vasp_final_anomaly`를 CONTCAR에서 새로 판정한다.
 
 ## 11. 결과 저장 계약
 
@@ -332,14 +393,19 @@ campaign_root/
     └── summary.yaml
 ```
 
+Queue JSONL에는 전체 원자 좌표나 force를 넣지 않는다. 작은 append record라는 FileQueue의
+안전성 전제를 지키기 위해 `task_id`, `frame_id`, protocol reference만 두고 실제 구조는
+`inputs/frames.parquet`에서 읽는다.
+
 `energy_force_pairs.parquet`에는 최소한 다음을 둔다.
 
 - campaign/frame/task/source/config/step ID
-- adsorbate와 anomaly 상태
+- adsorbate, `source_anomaly_raw`, `selected_frame_anomaly`, 주 통계 포함 여부
 - 원자 수, 원소 조성, tags, PBC
 - method/protocol/engine와 config hash
 - SevenNet total energy
 - VASP `E0`와 `F`
+- VASP `E0-F`
 - SevenNet/VASP 전체 force vector
 - force의 원래 순서 복원 정보
 - VASP 수렴 상태와 오류 종류
@@ -413,7 +479,7 @@ campaign_root/
 - `campaign_id`
 - `base_seed`
 - 흡착종 목록
-- 흡착종별 configuration 수
+- 흡착종별 목표 data point 수
 - configuration당 frame 선택 방법과 수
 - anomaly 포함 정책
 - SevenNet method ID
@@ -421,6 +487,14 @@ campaign_root/
 - parity PBC 정책
 - force/energy 통계 그룹
 - 결과 검증 tolerance
+
+준비 결과 manifest에는 설정값과 별도로 다음 실측 개수를 기록한다.
+
+- `requested_data_points`
+- `selected_data_points`
+- `naive_scf_count`
+- `unique_scf_task_count`
+- 흡착종별 shortfall와 제외 사유
 
 세 YAML을 `TowerVaspConfig` 같은 하나의 immutable root config로 묶어 workflow 전체에 전달한다.
 단, 모든 것을 한 YAML 파일로 합치지 않는다. 물리 protocol, 서버 자원, campaign 표본은 변경
@@ -467,86 +541,63 @@ Legacy test 59개는 이식의 출발점으로 참고하되, legacy module impor
 
 ## 17. 구현 순서
 
-1. 아래 미결정 사항 확정
-2. config schema와 immutable config 작성 및 시험
-3. trajectory frame 복원·sampling·manifest 작성 및 시험
-4. VASP input writer와 원자 permutation 작성 및 OC20 회귀 시험
-5. VASP parser가 전체 force를 보존하도록 작성 및 시험
-6. local runner와 fake VASP end-to-end 시험
-7. file queue, worker, controller, PBS adapter를 legacy에서 분리 이식
-8. 전용 Parquet 저장과 결과 수집/metric 구현
-9. 작은 local fake campaign
-10. 누리온 1~2개 실제 VASP preflight
-11. 표본 수를 늘린 production campaign
+1. config schema와 immutable config 작성 및 시험
+2. trajectory frame 복원·sampling·manifest 작성 및 시험
+3. VASP input writer와 원자 permutation 작성 및 OC20 회귀 시험
+4. VASP parser가 전체 force를 보존하도록 작성 및 시험
+5. local runner와 fake VASP end-to-end 시험
+6. file queue, worker, controller, PBS adapter를 legacy에서 분리 이식
+7. 전용 Parquet 저장과 결과 수집/metric 구현
+8. 작은 local fake campaign
+9. 누리온 1~2개 실제 VASP preflight
+10. 표본 수를 늘린 production campaign
 
 각 단계에서 legacy와 달라진 동작을 이 문서 또는 별도 변경 기록에 남긴다. 실제 결과가 맞지
 않으면 가장 먼저 구조, PBC, 원자 순서, protocol hash를 비교하고 계산값만 보고 추측하지 않는다.
 
-## 18. 구현 전에 사용자가 결정할 사항
+## 18. 사용자 결정 반영 상태
 
-아래 항목만 확정되면 1차 코드를 시작할 수 있다.
+### 18.1 확정된 D1–D7
 
-### D1. 표본 추출 단위
+| 항목 | 결정 | 코드 계약 |
+|---|---|---|
+| D1 | A | 흡착종별 configuration을 먼저 균등 선택하고 각 configuration에서 frame 하나를 균등 선택한다. 목표 data point 수는 YAML로 변경할 수 있다. |
+| D2 | B | 1차 목표는 흡착종당 50점이다. OOH까지 준비되면 H/O/OH/OOH 총 200점이며 이후 YAML 숫자만 늘린다. |
+| D3 | A | SevenNet 비교용 구조와 VASP는 TTT로 맞추고 원본 PBC를 provenance에 보존한다. |
+| D4 | 계산 후 filter | 성공한 계산은 모두 raw result로 저장한다. anomaly 구조는 주 parity 통계에서 제외하고 종류별 audit table로 분리한다. |
+| D5 | OOH 대기 | 완성된 OOH trajectory를 사용자에게 받은 뒤 4종 production manifest를 완성한다. 공통 코드와 H/O/OH 입력 시험은 그 전에 진행할 수 있다. |
+| D6 | A | 입력 파일, OSZICAR, CONTCAR, 압축 OUTCAR를 보존하고 성공 시 WAVECAR/CHGCAR를 삭제한다. |
+| D7 | A | legacy 누리온 설정을 초기값으로 옮기되 production 직전에 queue/ACL을 재조회한다. |
 
-- **A — 흡착종별 configuration을 먼저 균등 선택하고, 각 configuration에서 frame 하나를 균등
-  선택 (추천)**: 긴 trajectory의 과대표집을 막고 다양한 minimum/경로를 본다.
-- B — 모든 frame을 합친 뒤 균등 선택: 단순하지만 긴 trajectory가 더 많이 뽑힌다.
-- C — 각 configuration에서 initial/middle/final 세 frame: 경로 비교는 좋지만 계산량이 3배다.
+실제 대량 실행 전에는 표본 수와 무관하게 1~2개 task를 먼저 실제 VASP로 검증한다.
 
-### D2. 1차 실제 VASP 표본 수
+### 18.2 확정된 R1–R4
 
-- **A — 흡착종당 100 configuration × 1 frame, 총 400개 (추천)**: H/O/OH/OOH를 모두 쓸 수
-  있을 때의 첫 통계 표본이다.
-- B — 흡착종당 50개, 총 200개: 빠른 preflight 성격이 강하다.
-- C — 흡착종당 250개, 총 1000개: 비용이 커 첫 실행 전에는 권하지 않는다.
+| 항목 | 결정 | 코드 계약 |
+|---|---|---|
+| R1 | A | 1차 production protocol에 `NELM=200`을 명시한다. EDIFF는 바꾸지 않는다. |
+| R2 | A | `vasprun.xml.gz`를 기본 보존하며 YAML에서 비활성화할 수 있다. |
+| R3 | A | 목표 수보다 유효 구조가 적으면 가능한 것을 모두 사용하고 shortfall 수·원인을 manifest에 기록한다. |
+| R4 | A | 흡착종당 정상 parity point 50개를 확보하고, campaign 전체에서 anomaly 종류별 5개를 별도 audit 표본으로 추가 계산한다. 두 수는 YAML로 변경할 수 있다. |
 
-실제 대량 실행 전에는 선택과 무관하게 1~2개 task를 먼저 실제 VASP로 검증한다.
-
-### D3. parity 계산의 PBC
-
-- **A — SevenNet 비교용 복사본과 VASP 모두 TTT로 해석 (추천)**: VASP의 실제 경계조건과
-  일치한다. 원본 PBC는 provenance에 보존한다.
-- B — SevenNet은 원본 TTF, VASP는 본질적인 TTT: legacy와 가깝지만 두 engine의 경계조건이
-  다르다.
-- C — SevenNet TTF와 TTT를 둘 다 계산하고 VASP TTT와 각각 비교: 원인 분석은 좋지만 SevenNet
-  계산과 저장량이 늘어난다.
-
-### D4. anomaly 구조
-
-- **A — 정상 구조를 주 통계로 사용하고 anomaly 종류별 audit 표본을 별도 구성 (추천)**
-- B — anomaly를 전부 제외: 주 정확도는 깔끔하지만 실패 영역을 볼 수 없다.
-- C — 정상/anomaly를 구분 column만 두고 한 표본에서 같이 sampling: 분포가 섞일 수 있다.
-
-### D5. OOH trajectory 위치
-
-현재 확인한 DB_v5 trajectory root에는 완료된 `traj_OOH.parquet`가 보이지 않았다.
-
-- **A — OOH 파일 위치를 지정하고 H/O/OH/OOH 네 종으로 시작 (추천)**
-- B — 우선 H/O/OH 세 종으로 시작하고 OOH는 나중에 추가
-
-### D6. artifact 보존
-
-- **A — 입력 파일, OSZICAR, CONTCAR, 압축 OUTCAR를 보존하고 WAVECAR/CHGCAR는 성공 시 삭제
-  (추천)**: force 재검증이 가능하면서 용량을 제한한다.
-- B — 성공 task는 parsed Parquet와 입력 hash만 보존: 작지만 parser 오류를 나중에 재검증하기
-  어렵다.
-- C — vasprun.xml까지 압축 보존: 가장 안전하지만 대량 campaign 용량이 크게 증가한다.
-
-### D7. 누리온 자원 정책
-
-- **A — legacy `nurion.yaml`을 초기값으로 옮기되 production 직전 현재 queue/ACL을 재조회
-  (추천)**
-- B — legacy 값을 그대로 고정: 빠르지만 2026-07 snapshot 이후 정책 변화 위험이 있다.
+D1–D7과 R1–R4가 모두 확정됐으므로 1차 `energy_force` 구현을 막는 설계 결정은 없다. OOH
+trajectory 미완성은 4종 production bundle의 외부 입력 blocker일 뿐 공통 코드 구현 blocker가
+아니다. 자세한 legacy 근거는 [`LEGACY_TOWER_VASP_REVIEW.md`](LEGACY_TOWER_VASP_REVIEW.md)에 있다.
 
 ## 19. 이미 확정된 사항
 
 - 1차 구현은 `energy_force`다.
 - energy는 VASP `E0`를 주 비교값으로 사용하고 `F`도 함께 보존한다.
+- 사용자가 정하는 표본 수는 data point 수다. 준비 단계에서 실제 고유 SCF task 수도 별도로
+  계산해 보여준다.
+- 1차 목표는 흡착종당 50점이며 YAML로 늘릴 수 있다.
+- anomaly 구조도 계산 결과는 보존하되 주 parity metric에서는 제외하고 종류별 audit로 분리한다.
 - force는 max 값만이 아니라 모든 원자의 raw vector를 저장한다.
 - POSCAR 출력에서만 원소 정렬을 하며 ARCAS 구조 자체는 재정렬하지 않는다.
 - method는 `rpbe-d3`로 시작한다.
 - OC20에 맞춘 VASP 설정은 YAML의 명시적 protocol로 관리한다.
-- `multi` 환경을 로컬 개발·시험에 사용한다.
+- ARCAS unit/fake integration 시험은 저장소의 `.venv/bin/python`으로 실행한다. Legacy 대용량
+  Parquet 조회와 현재 SevenNet GPU 실행처럼 `multi`가 필요한 단계만 목적을 명시해 사용한다.
 - 누리온에서는 시스템 Python으로 조용히 fallback하지 않고 검증한 별도 환경을 명시한다.
 - 최종 결과는 Parquet를 기준으로 하며 HDF5/SQLite 이중 저장은 하지 않는다.
 - `tower_vasp_v3`의 코드를 그대로 복사하지 않고 ARCAS 계층과 용어에 맞춰 직접 작성한다.

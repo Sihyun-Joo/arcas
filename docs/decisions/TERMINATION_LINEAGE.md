@@ -34,7 +34,7 @@
 
 | | A. adslab_v1 | B. DB_v2~v5 | C. Junho scan | D. ARCAS |
 |---|---|---|---|---|
-| **후보 단위** | 반올림된 frac_c 값 | (해당 없음 — 복원만) | 반올림된 frac_c 값 | **원자** |
+| **후보 단위** | 반올림된 frac_c 값 | (해당 없음 — 복원만) | 반올림된 frac_c 값 | **원자 높이 사이의 간격** |
 | **후보 정렬** | frac_c 오름차순 (아래→위) | — | frac_c 오름차순 | **Cartesian 높이 내림차순 (위→아래)** |
 | **병합 비교 대상** | 클러스터의 **첫** 원소 | — | label: 첫 원소<br>periodic: 첫 원소 | 그룹의 **첫**(=최상단) 원소 |
 | **병합 tolerance 단위** | fractional (`0.2/\|c\|`) | — | fractional (`0.2/\|c\|`) | **Cartesian Å (0.2 그대로)** |
@@ -42,7 +42,9 @@
 | **`shift`가 가리키는 층** | **바닥**이 될 층 | 신정의는 **꼭대기**가 될 층 | **바닥**이 될 층 | **꼭대기**가 될 층 |
 | **shift 적용 시 fold** | 3열 전부 | z만 (+ `shift==0` guard) | 3열 전부 | 3열 전부 (`wrap=True`) |
 | **결과 구조의 꼭대기** | 특별 처리 없음 | `frac_c=1` 명시 배치 | 특별 처리 없음 | **`frac_c=1` 명시 배치** |
-| **번호** | 열거 순번 `term_idx` | 승계 | 없음 (shift 리스트만) | **원자 순위 `t_idx` (희소)** |
+| **자르는 위치** | 원자층 **위** | — | 원자층 **위** | **층과 층 사이 중점** (`mid_gap`) |
+| **번호** | 열거 순번 `term_idx` | 승계 | 없음 (shift 리스트만) | **조밀 순번 `t_idx` 1..n** |
+| **surface_id 접두어** | `t{n}` | `t{n}` | — | **`c{n}`** (legacy `t` 와 구분) |
 
 ---
 
@@ -209,12 +211,17 @@ c가 기울어져 있으면 **A·C가 D보다 덜 병합한다.** c 기울기 �
 | | 계보 A/B | 계보 D (ARCAS) |
 |---|---|---|
 | 이름 | `term_idx` | `t_idx` |
-| 의미 | 열거 결과의 **순번** | 대표 원자의 **후보 순위** |
-| 연속성 | 연속 (1, 2, 3, ...) | **희소** (1, 4, 9, ... 번호가 빔) |
-| 별도 순번 | — | `termination_ordinal`이 연속 번호를 따로 보관 |
+| 의미 | 열거 결과의 **순번** | 저장 termination의 **순번** (자른 위치 오름차순) |
+| 연속성 | 연속 (1, 2, 3, ...) | **연속** (1, 2, 3, ...) |
+| 시작 | 0 | **1** |
+| `surface_id` 표기 | `_t{n}` | **`_c{n}`** |
+| 별도 순번 | — | `termination_ordinal`이 같은 값을 보관 (호환용) |
 
-ARCAS에서 번호가 비는 것은 **정상이다.** 병합으로 사라진 후보의 순위를 재사용하지
-않기 때문이다. 어떤 후보가 왜 사라졌는지는 `TerminationCandidateAudit`에
+**두 번호는 값이 겹쳐도 같은 것을 뜻하지 않는다.** legacy `t1`/`t2`는 *"그 면에서 고른 2개 중
+몇 번째"*이고, ARCAS `c1`/`c2`는 *"그 면의 모든 termination 중 몇 번째"*다. 접두어를 갈라 둔
+이유가 이것이다 — 같은 문자열이 두 뜻을 갖지 않게 (대원칙 [6] 용어 혼동 방지).
+
+어떤 후보가 왜 사라졌는지는 `TerminationCandidateAudit`에
 `skip_reason`(`merged_height` / `duplicate_structure:t{n}`)으로 남는다.
 
 ---
@@ -306,7 +313,7 @@ rounded = np.round(frac_z, decimals=6)  # 1-1e-7 → 1.0  ← 여기서 0.0 과 
 ## 4. 계보 B — DB_v2 ~ v5 재구축 (`shift` 사건과 그 수습)
 
 **위치:** `17_DB_reconsturction/02_DB_v2_from_slab_ads/src/lemat_reconstruction/`
-**원 문서:** `18_ARCAS_WORKSPACE/respect_DB/shift_incident.md` (2026-08-05)
+**원 문서:** `18_ARCAS_WORKSPACE/ARCAS_TEST/00_docs/shift_incident.md` (2026-08-05)
 
 새로 열거하지 않는다. **계보 A가 만든 것을 사후 복원**하는 작업이다.
 이 계보 전체가 하나의 사건에 대한 대응이므로, 사건부터 정리한다.
@@ -531,16 +538,24 @@ Open question (2026-08-05) — delete this note and the losing preset once it is
 
 **위치:** `src/arcas/structures/terminations.py`
 
-### 계보 A/C와 근본적으로 다른 점: 후보 단위가 **원자**다
+### 계보 A/C와 근본적으로 다른 점: **간격의 중점**에서 자른다
 
-계보 A/C는 "반올림된 frac_c 값"을 후보로 삼는다. ARCAS는 **원자 하나하나**가 후보다.
+계보 A/C는 "반올림된 frac_c 값" = 원자층 **위**를 자를 위치로 삼는다. ARCAS는 원자 높이를
+모은 뒤 **층과 층 사이 간격의 중점**에서 자른다(`termination.yaml`의 `scan: mid_gap`).
+
+층 위에서 자르면 그 지점이 정의상 경계이므로, 같은 물리 층 원자들의 `frac_c`가 부동소수
+잡음(1e-16 ~ 1e-32)만큼 어긋나 있을 때 `mod`가 일부를 바닥으로, 일부를 천장으로 보낸다.
+**반쪽 층이 만들어진다.** 실측으로 층 높이 cut은 `shift`에 `1e-13`만 더해도 50/50 전부
+구조가 바뀌고, 중점 cut은 0/50이다 (`ARCAS_TEST/03_logs/2026-08-07_termination_scan_diagnosis.md`).
 
 이 선택의 결과:
 
-- `t_idx`가 **원자 순위**가 되어 희소해진다.
+- `t_idx`가 **조밀 순번 1..n**이 된다. 자를 위치가 원자 위가 아니라 가리킬 대표 원자가 없다.
 - 계보 C가 지적한 **"`0.0`과 `1.0`을 둘 다 나열"(7.6%) 문제가 구조적으로 없다.**
-  원자는 하나뿐이므로 두 번 셀 수 없다.
-- 어떤 원자가 어느 termination을 낳았는지 `atom_uid`로 추적된다.
+- 어느 원자들이 그 termination의 표면 층인지는 `candidate_group_ranks`·`atom_uid`로 남는다.
+
+⚠️ 아래 §순위·병합은 **자를 위치를 정하기 위한 층 묶기**이지, `t_idx`를 부여하는 규칙이
+아니다. 번호는 구조 중복 제거가 끝난 뒤 자른 위치 오름차순으로 다시 매긴다.
 
 ### 순위 (`rank_termination_atoms`, :105-135)
 
@@ -583,15 +598,23 @@ atoms.set_pbc([True, True, False])
 **0.2 Å 그룹 전체를 평평하게 만들지 않는다.** 대표와 수치적으로 같은 실제 높이
 (`1e-8 Å`)에 있는 원자만 `frac_c = 1`로 올린다.
 
-### 구조 중복 제거 (`_primitive_plane_key`, :300-328)
+### 구조 중복 제거 — `equivalence.deduplicate_surfaces`
 
-면내 전역 평행이동은 같은 termination이므로, 각 원자를 면내 원점 후보로 놓고
-signature를 만들어 **사전식 최소**를 키로 쓴다.
+반올림 키(지문)를 쓰지 않고 **구조를 직접 맞대 본다.** `surfaces_equivalent`와 같은
+`_compare`를 부르되, 정준화와 면내 정수 변환 탐색을 묶음당 한 번만 해서 재사용한다.
 
-> ⚠️ 알려진 결함: `(x - shift) % 1.0`에서 아주 작은 **음수**가 Python 상
-> 정확히 `1.0`이 된다 (`(-5.55e-17) % 1.0 == 1.0`). 구조가 같은 두 plane이 다른
-> 지문을 갖게 되어 중복 제거가 실패할 수 있다.
-> **2026-08-06 판단: 한 번 더 계산해도 무방하므로 수정하지 않는다.**
+지문 방식을 버린 이유는 `np.mod(·, 1)`의 경계다. 0 근처 값이 `0.999999`로 감기느냐
+`0.000000`으로 감기느냐가 1e-16 차이로 갈려, **같은 구조가 다른 지문**을 갖는다. 반올림
+자릿수를 늘려도 반 칸 offset을 줘도 안 고쳐진다. 실측 거짓 분리 3.0~6.4%에 속도까지 3~5배
+느렸다(`STRUCTURE_DECISIONS.md` §9 결정 1).
+
+정밀 비교 앞에는 `profiles_may_match`가 원자 **높이 분포**로 먼저 거른다. 비교자가 허용하는
+연산(정준 회전·면내 정수 변환·면내 평행이동)이 전부 법선 높이를 안 바꾸므로, 높이가 다르면
+정밀 비교를 할 필요조차 없다. 면당 정밀 비교 22.7회 → 6.3회.
+
+**중복 판정은 보수적이다** — 위아래 뒤집기도 면내 거울도 허용하지 않는다. 잘못 병합하면
+반대 면을 영원히 잃지만, 잘못 갈라 두면 나중에 합칠 수 있다. 뒤집힌 쌍의 병합은 γ를 다루는
+쪽에서만 한다(γ는 두 면의 평균이므로).
 
 ---
 
@@ -701,10 +724,10 @@ key = df.shift_legacy.astype('float64').round(6)   # 반드시 이렇게
 
 | # | 미결 | 상태 |
 |---|---|---|
-| 1 | 병합 preset: `label` vs `periodic` | 계보 C가 측정 완료, **결정 대기**. ARCAS 현행은 `label` 성질 |
+| 1 | 병합 preset: `label` vs `periodic` | ✅ **해소.** 둘 다 층 **위**에서 자르는 방식이라 선택 자체가 무의미해졌다. ARCAS는 `mid_gap`을 채택했다 (D1) |
 | 2 | tolerance 단위: fractional(`/\|c\|`) vs Cartesian Å | ARCAS만 Å. **의도한 차이인지 미확인** |
-| 3 | 후보 단위: 원자 vs 반올림 frac_c | ARCAS만 원자. 계보 C의 7.6% 중복 문제를 없애지만 대조가 어려워짐 |
-| 4 | ARCAS가 계보 C의 `termination_scan.py`를 직접 쓸 것인가 | 미논의 |
+| 3 | 후보 단위: 원자 vs 반올림 frac_c | ✅ **해소.** ARCAS는 원자 높이 사이의 **간격**을 후보로 쓴다 |
+| 4 | ARCAS가 계보 C의 `termination_scan.py`를 직접 쓸 것인가 | ✅ **안 쓴다.** `structures/termination_strategies.py`의 scan registry로 ARCAS 안에 구현했다 |
 | 5 | 원본 캠페인의 double-shift 지점 | **미확인.** §4.6 — 계보 사실과 피해는 전수 검증됐으나 어느 스크립트가 두 번 먹였는지는 못 찾음 |
 | 6 | 손상 라벨(`dγ_term`/`dγ_total`)을 ARCAS가 쓸 것인가 | 미논의. §4.3 — legacy 데이터 소비 시에만 해당 |
 
@@ -723,7 +746,7 @@ key = df.shift_legacy.astype('float64').round(6)   # 반드시 이렇게
 회전 정본  03_GEN/17_DB_reconsturction/04_DB_v4/src/lemat_db_v4/geometry.py:39,76
 DB 설명    03_GEN/17_DB_reconsturction/07_DB_v5/01_structure/README.md
            03_GEN/17_DB_reconsturction/07_DB_v5/04_etc/README.md
-사건 원문  03_GEN/18_ARCAS_WORKSPACE/respect_DB/shift_incident.md
+사건 원문  03_GEN/18_ARCAS_WORKSPACE/ARCAS_TEST/00_docs/shift_incident.md
 ```
 
 ## 부록 B — §4 사건의 근거 코드 위치

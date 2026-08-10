@@ -1,6 +1,6 @@
 # 계산 방법과 Adsorbate 기준 에너지
 
-이 문서는 사용자가 `rpbe` 또는 `rpbe-d3`를 골랐을 때 ARCAS가 어떤 설정과 흡착종 기준
+이 문서는 사용자가 `method_id`를 골랐을 때 ARCAS가 어떤 설정과 흡착종 기준
 에너지를 사용하는지 설명한다. 실제 SevenNet/D3 calculator 생성과 세 기본 계산 실행은
 `arcas.calculations.CalculationExecutor`가 담당하며, 이 문서는 method와 reference 결합에 집중한다.
 
@@ -17,10 +17,21 @@ modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
 ### CalculationMethodRegistry
 
 `configs/methods/calculation_methods.yaml`을 한 번 읽고 모든 방법을 검사한 뒤, 짧은 ID로
-`CalculationMethod`를 조회하게 해주는 객체다. 현재 등록된 ID는 다음 두 개뿐이다.
+`CalculationMethod`를 조회하게 해주는 객체다. 현재 등록된 ID는 다음 셋이다.
 
-- `rpbe`: SevenNet omni의 OC20 modal, D3 없음
-- `rpbe-d3`: 같은 모델과 modal에 D3(BJ)를 결합
+| `method_id` | modal | functional | dispersion | 쓰는 곳 |
+|---|---|---|---|---|
+| `rpbe` | `oc20` | RPBE | 없음 | γ, Wulff |
+| `rpbe-d3` | `oc20` | RPBE | D3(BJ) | 흡착 production |
+| `pbe` | **`mpa`** | PBE | 없음 | bulk energy-above-hull **전용** |
+
+⚠️ **`pbe`가 `mpa` modal인 것은 선택이 아니라 필수다.** hull reference
+(`assets/databases/bulk/hull_reference_lemat.parquet`)가 LeMat-Bulk의 **PBE(+U) DFT** 에너지이므로,
+평가할 구조도 PBE를 학습한 `mpa` modal로 계산해야 눈금이 맞는다. RPBE를 학습한 `oc20`을 쓰면
+EAH가 통째로 틀리는데 **값은 그럴듯하게 나온다.** 그래서 `run_energy_above_hull`은 executor의
+functional이 `pbe`가 아니면 즉시 오류를 낸다.
+
+`pbe`는 흡착에 쓰지 않으므로 `adsorbate_reference_set_id`가 `null`이다.
 
 ### Adsorbate reference set
 
@@ -33,7 +44,7 @@ modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
 ## 2. 사용 흐름
 
 ```python
-from arcas.adsorption import (
+from arcas.storage import (
     AdsorbateReferenceEnergyRepository,
     AdsorbateRepository,
 )

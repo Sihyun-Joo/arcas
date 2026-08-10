@@ -123,7 +123,7 @@ class OrientedBulk(AtomicStructure):
         self,
         config: "TerminationConfig | None" = None,
     ) -> "TerminationGenerationResult":
-        """현재 OrientedBulk에서 희소 t_idx PrimitivePlane들을 생성한다."""
+        """현재 OrientedBulk에서 PrimitivePlane들을 생성한다 (t_idx는 조밀 순번 1..n)."""
 
         from arcas.structures.terminations import build_terminations
 

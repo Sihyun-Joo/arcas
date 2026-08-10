@@ -43,7 +43,7 @@ ARCAS가 최종적으로 지원해야 하는 큰 기능 범위는 다음과 같�
 ASE DB / ASE Atoms
   → Bulk
   → OrientedBulk
-  → 희소 t_idx PrimitivePlane
+  → PrimitivePlane (조밀 t_idx, mid_gap scan)
   → adsorption Slab
   → gamma Slab
   → Cartesian top 2.5 Å tagging
@@ -453,14 +453,20 @@ oriented_bulk_id = {bulk_id}_{hkl}
 개념적인 surface ID는 다음과 같다.
 
 ```text
-surface_id = {bulk_id}_{hkl}_t{t_idx}
+surface_id = {bulk_id}_{hkl}_{token}{t_idx}
 ```
 
 예:
 
 ```text
-mp-103_h1k1l0_t2
+mp-103_h1k1l0_c2
 ```
+
+`token`은 `configs/structures/termination.yaml`의 `surface_id_token`이며 현재 기본값은 **`c`**다.
+
+⚠️ **`t`를 다시 쓰면 안 된다.** legacy의 `t1`/`t2`는 *"그 면에서 고른 2개 중 몇 번째"*라는 뜻으로
+학습 데이터·라벨·문서에 이미 박혀 있다. 새 termination에 `t`를 붙이면 **같은 문자열이 두 뜻**을
+갖는다(대원칙 [6] 용어 혼동 방지). `m`은 Miller와 헷갈려 피했다.
 
 기존 ID 형태는 참고할 수 있지만 그대로 유지해야 하는 것은 아니다. 특히 기존 `t_idx`는 새 의미와
 호환되지 않는다.
@@ -519,15 +525,22 @@ surface atom을 정하는 기존 규칙은 adslab 패키지 계보에 있다. �
 
 ## 7. Termination과 `t_idx`
 
-### 7.1 원자 순위와 희소 `t_idx`
+### 7.1 원자 순위와 조밀 `t_idx`
 
 - `t_idx`는 1부터 시작한다.
 - 모든 OrientedBulk 원자에 top-down 후보 순위를 먼저 매긴다.
-- legacy와 같이 0.2 Å 이내의 같은 높이 후보는 하나로 합친다.
-- 대표 termination의 `t_idx`는 그룹에서 가장 빠른 원자 후보 순위다.
-- 합쳐진 원자 순위는 비운다. `[3,4]`가 합쳐지면 `t3` 다음은 `t5`다.
-- 연속 순서가 필요하면 별도 `termination_ordinal=1..K`를 사용한다.
-- 선택된 대표 원자의 fractional c를 `[0,1)` 범위의 `shift`로 기록한다.
+- 0.2 Å 이내의 같은 높이 후보는 하나로 합친다.
+- 자를 위치는 `configs/structures/termination.yaml`의 `scan` 규칙이 정한다(기본 `mid_gap`).
+- 구조가 같은 후보를 묶은 뒤, 남은 것에 **자른 위치 오름차순으로 1..n 조밀한 `t_idx`**를 붙인다.
+- 병합으로 사라진 원자 rank는 `candidate_group_ranks`에 남는다.
+- 선택된 대표의 fractional c를 `[0,1)` 범위의 `shift`로 기록한다.
+
+> **왜 희소에서 조밀로 바꿨나 (2026-08-08)**
+>
+> 예전 `t_idx`는 "대표 원자의 candidate rank"라 `[3,4]`가 합쳐지면 `t3` 다음이 `t5`인 희소
+> 번호였다. 그 번호는 **원자층 위에서 자른다**는 전제에서만 뜻이 있다. 채택한 `mid_gap` scan은
+> 절단면이 원자 위가 아니라 **층 사이 빈 공간**이라 가리킬 대표 원자가 없다. 그래서 저장된
+> termination을 세는 조밀 번호로 바꿨고, `termination_ordinal`은 같은 값이 되었다.
 
 원자 후보의 결정론적 정렬은 다음과 같다.
 
@@ -988,7 +1001,8 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 - `t_idx`는 1부터 시작한다.
 - 모든 원자에 top-down candidate rank를 매긴 뒤, legacy처럼 0.2 Å 이내의 같은 높이 후보를
   하나의 termination으로 합친다.
-- `t_idx`는 연속 termination 번호가 아니라 대표 원자의 희소 candidate rank다.
+- `t_idx`는 저장된 termination의 조밀한 순번 1..n이다 (자른 위치 오름차순, 2026-08-08 확정).
+- `surface_id`의 termination 접두어는 `surface_id_token`이며 기본값은 `c`다 (legacy `t`와 구분).
 - tie-breaker는 height 내림차순, wrapped frac a/b 오름차순, atomic number 오름차순이다.
 - shift는 candidate 원자의 fractional c다.
 - shift metadata는 `[0,1)`이며 PrimitivePlane의 top candidate 좌표는 `wrap=False`에서
