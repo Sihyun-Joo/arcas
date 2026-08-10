@@ -11,6 +11,32 @@ artifacts:
     cell_type: conventional
     cell_type_source: dataset_schema_and_nsites_conv
 
+  hull_reference_lemat:
+    role: bulk_hull_reference_dataset
+    packaged_path: assets/databases/bulk/hull_reference_lemat.parquet
+    original_path: /home/users/sihyun/_public/02_DB/01_CatalsytGEN/01_LeMAT_bulk/EAH_lemat_after_oc20enveloped.parquet
+    size_bytes: 178257920
+    sha256: 537b7d9a06b66030872a81d838b5ca98001858b4504bd3509a0782cb3c2dae9e
+    format: Parquet
+    records: 1997171
+    # LeMat-Bulk 원본 DFT 계산은 PBE(+U) 계열이다. 이 표와 같은 눈금에서 비교하려면
+    # SevenNet도 PBE를 학습한 modal(mpa)을 써야 하며, RPBE를 학습한 oc20 modal은 쓸 수 없다.
+    functional: pbe
+    energy_unit: eV
+    columns:
+      - immutable_id      # bulk_id 와 동일한 LeMat immutable_id
+      - source            # mp / agm / oqmd
+      - composition
+      - elements
+      - nelements
+      - nsites_prim
+      - energy_total_eV
+      - energy_per_atom_eV
+      - e_above_hull_eVA  # LeMat 자체 데이터로 self-consistent 계산한 EAH
+      - hull_system       # 예: "Ir-Os-Y"
+    distinct_hull_systems: 183533
+    elemental_entries: 3101
+
   oc20_adsorbates_legacy:
     role: adsorbate_structure_database
     packaged_path: assets/databases/adsorbates/adsorbates.pkl

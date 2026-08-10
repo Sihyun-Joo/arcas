@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import re
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -13,18 +10,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
 
-from arcas.adsorbates import Adsorbate
+from arcas.adsorption.adsorbate import Adsorbate
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
 from arcas.adsorption.placement import PlacementProvenance, rebuild_from_provenance
 from arcas.adsorption.sampling import SamplingResult, SamplingStatus
-from arcas.adsorption.settings import AdsorptionConfig
-from arcas.adsorption.validation import assert_exact_provenance_rebuild
+from arcas.adsorption.adsorption_config import AdsorptionConfig
+from arcas.adsorption.adsorption_validation import assert_exact_provenance_rebuild
 from arcas.storage.fingerprints import atoms_fingerprint
+from arcas.storage.parquet_parts import part_paths, validate_part_name, write_part
 from arcas.structures import Slab
 
 
 MANIFEST_SCHEMA_VERSION = 3
-_BATCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _schema() -> pa.Schema:
@@ -248,16 +245,21 @@ class AdsorptionManifestRepository:
                 raise FileNotFoundError(self.root.parent)
             self.root.mkdir()
 
-    def part_paths(self) -> tuple[Path, ...]:
-        """현재 dataset의 Parquet part 경로를 이름순으로 반환한다."""
+    def manifest_parts(self) -> tuple[Path, ...]:
+        """현재 dataset의 Parquet part 경로를 이름순으로 반환한다.
 
-        return tuple(sorted(self.root.glob("part-*.parquet")))
+        다른 repository의 ``calculation_parts`` / ``trajectory_parts`` / ``stage_parts``와
+        같은 ``*_parts`` 규칙을 따른다. 모듈 함수 :func:`~arcas.storage.parquet_parts.part_paths`
+        와 이름이 겹치지 않아야 어느 쪽을 부르는지 코드에서 바로 보인다.
+        """
+
+        return part_paths(self.root)
 
     def _existing_ids(self) -> set[str]:
         """기존 part의 configuration ID 집합을 읽는다."""
 
         identifiers: set[str] = set()
-        for path in self.part_paths():
+        for path in self.manifest_parts():
             table = pq.read_table(path, columns=["configuration_id"])
             identifiers.update(table.column("configuration_id").to_pylist())
         return identifiers
@@ -280,10 +282,7 @@ class AdsorptionManifestRepository:
         먼저 검증합니다. 반환값은 생성된 part 경로입니다.
         """
 
-        if not _BATCH_NAME.fullmatch(batch_name):
-            raise ValueError(
-                "batch_name must contain only letters, numbers, '.', '_' or '-'"
-            )
+        validate_part_name(batch_name)
         if slab.surface_id is None:
             raise ValueError("persistent adsorption manifest requires slab.surface_id")
         if adsorbate.adsorbate_id is None:
@@ -361,26 +360,9 @@ class AdsorptionManifestRepository:
             _metadata(batch_name=batch_name, config=config)
         )
         table = pa.Table.from_pylist(rows, schema=schema)
-        temporary_path: Path | None = None
-        replaced = False
-        try:
-            descriptor, temporary_name = tempfile.mkstemp(
-                dir=self.root,
-                prefix=f".{destination.name}.",
-                suffix=".tmp",
-            )
-            os.close(descriptor)
-            temporary_path = Path(temporary_name)
-            pq.write_table(table, temporary_path)
-            check = pq.ParquetFile(temporary_path)
-            if check.metadata.num_rows != len(rows):
-                raise ValueError("temporary Parquet row count differs from source batch")
-            os.replace(temporary_path, destination)
-            replaced = True
-            return destination
-        finally:
-            if not replaced and temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+        # 임시 파일 작성 → schema/row 수 검증 → os.replace 는 part dataset 공통 규칙이므로
+        # parquet_parts 에 한 번만 구현되어 있다. 여기서 다시 만들지 않는다.
+        return write_part(table, self.root, batch_name)
 
     def _entry_from_part(
         self,
@@ -418,7 +400,7 @@ class AdsorptionManifestRepository:
 
         matches = [
             entry
-            for path in self.part_paths()
+            for path in self.manifest_parts()
             if (entry := self._entry_from_part(path, configuration_id)) is not None
         ]
         if not matches:

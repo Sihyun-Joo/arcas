@@ -70,7 +70,7 @@ class PrimitivePlane(AtomicStructure):
         """
 
         if structure_config is None:
-            from arcas.structures.settings import StructureConfig
+            from arcas.structures.structure_config import StructureConfig
 
             structure_config = StructureConfig.from_yaml()
         self.structure_config = structure_config
@@ -101,7 +101,7 @@ class PrimitivePlane(AtomicStructure):
         """
 
         super().validate()
-        from arcas.structures.builders import assert_canonical_primitive_plane
+        from arcas.structures.structure_validation import assert_canonical_primitive_plane
 
         assert_canonical_primitive_plane(
             self._atoms,
@@ -151,7 +151,9 @@ class PrimitivePlane(AtomicStructure):
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from arcas.structures.builders import SlabBuildConfig
     from arcas.structures.slab import Slab, SlabPurpose
-    from arcas.structures.tagging import SurfaceTaggingConfig
-    from arcas.structures.settings import StructureConfig
+    from arcas.structures.structure_config import (
+        SlabBuildConfig,
+        StructureConfig,
+        SurfaceTaggingConfig,
+    )

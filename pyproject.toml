@@ -38,23 +38,23 @@ where = ["src"]
   "configs/structures/slab.yaml",
   "configs/structures/surface_tagging.yaml",
   "configs/structures/termination.yaml",
-  "configs/structures/validation.yaml",
+  "configs/structures/structure_validation.yaml",
 ]
 "share/arcas/configs/adsorption" = [
   "configs/adsorption/anomalies.yaml",
   "configs/adsorption/placement.yaml",
   "configs/adsorption/sampling.yaml",
   "configs/adsorption/sites.yaml",
-  "configs/adsorption/validation.yaml",
+  "configs/adsorption/adsorption_validation.yaml",
 ]
 "share/arcas/configs/methods" = [
   "configs/methods/calculation_methods.yaml",
 ]
-"share/arcas/configs/simulations" = [
-  "configs/simulations/execution.yaml",
+"share/arcas/configs/calculations" = [
+  "configs/calculations/execution.yaml",
 ]
-"share/arcas/configs/analysis" = [
-  "configs/analysis/gamma_wulff.yaml",
+"share/arcas/configs/properties" = [
+  "configs/properties/gamma_wulff.yaml",
 ]
 "share/arcas/assets/lookups" = [
   "assets/lookups/adsorbate_reference_energies.yaml",

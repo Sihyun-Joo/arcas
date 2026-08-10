@@ -1,0 +1,33 @@
+schema_version: 1
+
+# 두 표면 구조가 "물리적으로 같은 표면인가"를 판정할 때 쓰는 수치 기준입니다.
+# 구조를 만드는 설정이 아니라 비교하는 설정이므로 StructureConfig 묶음에는
+# 들어가지 않습니다(구조 DB의 provenance snapshot을 오염시키지 않기 위해서).
+equivalence:
+  # 정준 frame으로 옮긴 뒤 대응된 원자 쌍의 거리가 이 값 이하이면 같은 자리로 봅니다.
+  # scripts/validation_with_legacy/compare_dbv5_slabs.py가 legacy 대조에 쓰던 값입니다.
+  position_tolerance_A: 1.0e-7
+
+  # 면내 cell(Gram 행렬)과 전체 cell 성분을 비교할 때의 허용 오차입니다.
+  cell_tolerance_A: 1.0e-7
+
+  # `identical` 판정 전용. 원자 순서까지 그대로 재현되었는지 확인하는 용도라
+  # 위 두 값보다 훨씬 엄격합니다.
+  identical_tolerance_A: 1.0e-10
+
+  # 면내 cell의 넓이가 사실상 0이면 분수좌표를 만들 수 없어 비교를 거부합니다.
+  degenerate_area_tolerance_A2: 1.0e-12
+
+  # ── 면내 basis 재선택 (a↔b 교환, shear) ────────────────────────────────────
+  # 같은 2D 격자를 (a, b)로도 (a, a+b)로도 적을 수 있습니다. 두 표현을 같은 격자로
+  # 보려면 Gram 행렬을 원소별로 대는 대신 "정수 변환 N이 하나라도 있는가"를 물어야
+  # 합니다. Gauss 축약이 회전에 따라 b 대신 -b를 고르면 Gram의 비대각 부호가 뒤집혀
+  # 원소별 비교가 같은 격자를 다르다고 판정하기 때문입니다(실측 9/80).
+  #
+  # Gram은 길이의 **제곱**이므로 단위가 Å²입니다. 위 cell_tolerance_A(Å)와 뜻이 다르니
+  # 하나로 합치지 마십시오.
+  inplane_gram_tolerance_A2: 1.0e-6
+
+  # 축약된 basis 둘 사이의 정수 변환은 성분이 작다는 것이 보장됩니다. ±2면 2D 점군
+  # 전체(정사각 8개, 육방 12개)를 덮습니다.
+  inplane_transform_range: 2

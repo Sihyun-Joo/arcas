@@ -10,7 +10,7 @@ import numpy as np
 from ase import Atoms
 from ase.geometry import wrap_positions
 
-from arcas.adsorption.settings import SiteConfig
+from arcas.adsorption.adsorption_config import SiteConfig
 from arcas.structures import Slab
 
 

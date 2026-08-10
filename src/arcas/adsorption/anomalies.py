@@ -10,7 +10,7 @@ from ase import Atoms
 from ase.data import covalent_radii
 from ase.neighborlist import NeighborList, get_connectivity_matrix, natural_cutoffs
 
-from arcas.adsorption.settings import AdsorptionAnomalyConfig
+from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
 
 
 class AdsorptionAnomalyCode(IntEnum):

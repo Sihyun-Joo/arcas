@@ -8,16 +8,8 @@ from ase import Atoms
 from ase.build import fcc111, molecule
 from ase.data import covalent_radii
 
-from arcas.adsorbates import Adsorbate
-from arcas.adsorption import (
-    AdsorbateSlab,
-    NoCollisionCandidateError,
-    PlacementConfig,
-    Site,
-    assert_exact_provenance_rebuild,
-    place_adsorbate,
-    rebuild_from_provenance,
-)
+from arcas.adsorption import Adsorbate
+from arcas.adsorption import AdsorbateSlab, NoCollisionCandidateError, PlacementConfig, Site, assert_exact_provenance_rebuild, place_adsorbate, rebuild_from_provenance
 from arcas.structures import Slab
 
 

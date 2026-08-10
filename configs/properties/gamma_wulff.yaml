@@ -1,0 +1,71 @@
+schema_version: 1
+
+gamma:
+  # gamma = (E_slab - N_slab * E_bulk_per_atom) / (n_surfaces * area)
+  #
+  # ARCAS 가 저장하는 gamma 의 단위는 예외 없이 J/m^2 이므로 컬럼 이름에 단위를 붙이지
+  # 않습니다(`gamma`). eV/A^2 는 위 식의 중간 결과로만 잠깐 나타났다가 아래 상수로 즉시
+  # 변환되며, 저장되지 않습니다.
+  surfaces_per_slab: 2
+
+  # 1 eV / 1 A^2 = 1.602176634e-19 J / 1e-20 m^2 = 16.02176634 J/m^2 (나눠떨어지는 정확값)
+  # 2019 SI 재정의로 elementary charge 가 정의값이 되어 이 수치에는 측정 불확도가 없습니다.
+  #
+  # 주의: `ase.units` 로 대체하지 마십시오. ASE 는 CODATA 2014 값을 쓰므로
+  #       16.021766208 이 되어 8번째 자리부터 달라집니다.
+  eV_A2_to_J_m2: 16.02176634
+
+wulff:
+  # legacy gamma_all과 같은 max-index-2 Miller 후보 집합입니다.
+  max_miller_index: 2
+  miller_equivalence_tolerance: 1.0e-8
+
+  # 같은 Miller 에서 대표는 γ 가 가장 작은 termination 이며, 음수도 그대로 대표가 됩니다.
+  # 대표를 걸러내는 최소 γ 문턱값은 없습니다. γ < 0 이면 개별 값을 지우는 대신 그 Bulk 의
+  # Wulff 를 만들지 않습니다(fail_reason=negative_gamma). 이유는 arcas.properties.wulff
+  # 모듈 docstring 을 참고하십시오.
+  #
+  # 아래 값은 물리 문턱값이 아니라 수치 판정용입니다.
+  #
+  # 저장되는 gamma / gah_termination / gah_miller / gamma_above_hull 에는 허용오차를
+  # 적용하지 않고 원값 그대로 씁니다. 허용오차는 그 값으로 "판정"할 때만 개입합니다.
+  # 그래야 나중에 기준을 바꿔도 원본을 다시 계산하지 않고 판정만 다시 할 수 있습니다.
+  #
+  #   tie_tolerance_J_m2      동률 termination 판정 (is_best_termination, provenance 목록)
+  #   on_wulff_tolerance_J_m2 이 표면이 Wulff 위에 있는가 판정 (is_surface_on_wulff)
+  #   나머지                  WulffShape 기하가 정상인지 확인하는 사후검사
+  #
+  # 1.0e-4 는 legacy DB_v5 가 쓰던 값과 같습니다. 실측 근거:
+  #   - is_best_termination=True 인 행의 |gamma - gamma_min| 최대값이 9.98e-5 로,
+  #     legacy 도 이미 1e-4 동률 허용오차를 쓰고 있었습니다.
+  #   - gamma_above_hull 의 0 ~ 1e-4 구간 7.4% 는 볼록껍질 계산의 부동소수점 잡음이며,
+  #     1e-4 로 판정하면 legacy is_surface_on_wulff 와 불일치가 0.09% 로 최소가 됩니다.
+  tie_tolerance_J_m2: 1.0e-4
+  on_wulff_tolerance_J_m2: 1.0e-4
+  stable_area_fraction_tolerance: 1.0e-12
+  area_fraction_sum_min: 0.999
+  area_fraction_sum_max: 1.001
+
+  # R-trigonal conventional hexagonal cell을 primitive basis로 바꾸는 정책입니다.
+  r_trigonal_spacegroups: [146, 148, 155, 160, 161, 166, 167]
+  rhombohedral_length_tolerance_A: 1.0e-4
+  conventional_to_primitive_matrix:
+    - [-0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
+    - [0.6666666666666666, 0.3333333333333333, 0.3333333333333333]
+    - [-0.3333333333333333, -0.6666666666666666, 0.3333333333333333]
+
+# bulk 안정성(energy above hull) 판정 문턱값입니다.
+#
+# hull reference 는 LeMat-Bulk 의 PBE(+U) DFT 이므로, 평가할 구조도 PBE 를 학습한 SevenNet
+# mpa modal(= ARCAS `pbe` method)로 계산해야 합니다. RPBE 를 학습한 oc20 modal 을 쓰면
+# hull 과 눈금이 어긋납니다.
+#
+# 실측(LeMat bulk 250개, 2026-08-06): E_mpa/atom - E_DFT/atom 의 표준편차가 0.0106 eV/atom
+# 이므로, 아래 문턱값은 그보다 충분히 커야 판정이 의미를 가집니다.
+stability:
+  # e_above_hull 이 이 값 이하이면 안정하다고 본다 (eV/atom).
+  # 수치 잡음만 허용하는 값이며, 물리적으로는 hull 위에 정확히 놓인 상을 뜻한다.
+  stable_threshold_eV_atom: 1.0e-6
+
+  # 이 값 이하이면 준안정으로 본다 (eV/atom). 문헌에서 흔히 쓰는 0.1 eV/atom 을 기본으로 한다.
+  metastable_threshold_eV_atom: 0.1

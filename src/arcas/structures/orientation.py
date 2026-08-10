@@ -9,13 +9,16 @@ from functools import reduce
 from typing import TYPE_CHECKING
 
 import numpy as np
-from ase import Atoms
 from pymatgen.core import Lattice, Structure
 from pymatgen.io.ase import AseAtomsAdaptor
 
-from arcas.structures.builders import canonical_surface_frame_rotation, rotate_atoms
 from arcas.structures.bulk import Bulk
-from arcas.structures.identifiers import (
+from arcas.structures.canonicalize import (
+    canonical_surface_frame_rotation,
+    canonicalize_periodic_c_origin,
+    rotate_atoms,
+)
+from arcas.structures.structure_identifiers import (
     make_oriented_bulk_id,
     normalize_miller,
     with_atom_uids,
@@ -177,65 +180,6 @@ def build_oriented_bulk(
         metadata=metadata,
         structure_config=structure_cfg,
     )
-
-
-def canonicalize_periodic_c_origin(
-    atoms: Atoms,
-    *,
-    decimals: int | None = None,
-    config: "OrientationConfig | None" = None,
-) -> tuple[Atoms, float]:
-    """c 평행이동으로 periodic 구조의 원점을 결정론적으로 선택한다.
-
-    각 원자의 wrapped fractional c를 원점 후보로 사용한다. 후보마다 모든 원자의
-    상대 fractional 좌표 signature를 만든 뒤 사전식으로 가장 작은 것을 선택한다.
-    입력 원자 배열 순서는 바꾸지 않는다.
-    """
-
-    if config is None:
-        from arcas.structures.settings import OrientationConfig
-
-        config = OrientationConfig.from_yaml()
-    resolved_decimals = config.c_origin_decimals if decimals is None else int(decimals)
-    output = atoms.copy()
-    fractional = output.get_scaled_positions(wrap=True)
-    candidates = sorted(
-        {round(float(value), resolved_decimals) for value in fractional[:, 2]}
-    )
-    if not candidates:
-        raise ValueError("cannot canonicalize the origin of an empty structure")
-
-    best_signature: tuple | None = None
-    best_shift = 0.0
-    numbers = output.numbers
-    for shift in candidates:
-        shifted_c = np.mod(fractional[:, 2] - shift, 1.0)
-        endpoint_tolerance = 10 ** (-resolved_decimals)
-        shifted_c[
-            np.isclose(shifted_c, 1.0, atol=endpoint_tolerance, rtol=0.0)
-        ] = 0.0
-        signature = tuple(
-            sorted(
-                (
-                    int(numbers[index]),
-                    round(float(fractional[index, 0]), resolved_decimals),
-                    round(float(fractional[index, 1]), resolved_decimals),
-                    round(float(shifted_c[index]), resolved_decimals),
-                )
-                for index in range(len(output))
-            )
-        )
-        if best_signature is None or signature < best_signature:
-            best_signature = signature
-            best_shift = float(shift)
-
-    fractional[:, 2] = np.mod(fractional[:, 2] - best_shift, 1.0)
-    fractional[
-        np.isclose(fractional, 1.0, atol=endpoint_tolerance, rtol=0.0)
-    ] = 0.0
-    output.set_scaled_positions(fractional)
-    output.wrap()
-    return output, best_shift % 1.0
 
 
 def _surface_normal(
@@ -560,7 +504,7 @@ def _deduplicate_sites(structure: Structure, *, tolerance: float) -> Structure:
 
 
 if TYPE_CHECKING:
-    from arcas.structures.settings import (
+    from arcas.structures.structure_config import (
         OrientationConfig,
         StructureConfig,
     )

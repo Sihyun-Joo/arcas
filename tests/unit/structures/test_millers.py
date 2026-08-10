@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from ase.build import bulk as ase_bulk
 
-from arcas.analysis import AnalysisConfig
+from arcas.properties import PropertyConfig
 from arcas.structures import Bulk, enumerate_symmetrically_distinct_millers
 
 
 def test_cubic_miller_enumeration_is_deterministic_and_symmetry_reduced() -> None:
-    config = AnalysisConfig.from_yaml().wulff
+    config = PropertyConfig.from_yaml().wulff
     bulk = Bulk(
         ase_bulk("Cu", "fcc", a=3.6, cubic=True),
         bulk_id="cu",

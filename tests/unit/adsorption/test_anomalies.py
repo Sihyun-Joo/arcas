@@ -5,14 +5,7 @@ from dataclasses import replace
 import numpy as np
 from ase import Atoms
 
-from arcas.adsorption import (
-    AdsorptionAnomalyCode,
-    AdsorptionAnomalyConfig,
-    AdsorptionConfigurationResult,
-    assess_adsorption_anomaly,
-    evaluate_relaxed_adsorption_configuration,
-    select_best_adsorption_configuration,
-)
+from arcas.adsorption import AdsorptionAnomalyCode, AdsorptionAnomalyConfig, AdsorptionConfigurationResult, assess_adsorption_anomaly, evaluate_relaxed_adsorption_configuration, select_best_adsorption_configuration
 
 
 def _adslab(adsorbate: str = "OH") -> Atoms:

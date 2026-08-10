@@ -18,7 +18,7 @@ typed config 객체로 변환합니다.
 - `adsorption/placement.yaml`: covalent-radius 사이 간격, heuristic tilt, fsolve 수치 옵션,
   흡착 후 최소 잔여 vacuum
 - `adsorption/sampling.yaml`: random site 수와 site당 augmentation 수
-- `adsorption/validation.yaml`: 배치 후 거리·periodic-image 및 저장 전 exact rebuild 검사
+- `adsorption/adsorption_validation.yaml`: 배치 후 거리·periodic-image 및 저장 전 exact rebuild 검사
 
 계산 방법은 `methods/`에서 관리합니다.
 
@@ -39,7 +39,7 @@ Python에서는 실행 시작 시 `AdsorptionConfig.from_yaml()`을 한 번 호�
 호출합니다. 이후 `registry.get("rpbe-d3")`처럼 짧은 method ID로 읽기 전용
 `CalculationMethod`를 조회합니다. 사용자는 reference set을 별도로 고르지 않습니다.
 
-실제 계산에서는 `SimulationConfig.from_yaml()`도 시작 시 한 번만 호출하여 세 실행기에 공유합니다.
+실제 계산에서는 `CalculationConfig.from_yaml()`도 시작 시 한 번만 호출하여 세 실행기에 공유합니다.
 
 기본적으로 ARCAS는 저장소 루트의 `configs/`를 읽습니다. 다른 설정 디렉터리를 사용하려면
 환경변수 `ARCAS_CONFIG_ROOT`에 그 경로를 지정할 수 있습니다.

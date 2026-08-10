@@ -1,0 +1,28 @@
+schema_version: 1
+
+structure_validation:
+  # 길이가 사실상 0인 vector를 거부하는 수치 기준 (Angstrom)
+  zero_length_A: 1.0e-12
+
+  # 부피가 사실상 0인 cell을 거부하는 수치 기준 (Angstrom^3)
+  zero_volume_A3: 1.0e-12
+
+  # canonical a/b/c 방향과 endpoint를 검사할 때의 Cartesian 오차 (Angstrom)
+  canonical_frame_tolerance_A: 1.0e-8
+
+  # PrimitivePlane 천장(z = c_z)과 맨 위 원자 사이에 허용하는 빈 공간의 비율입니다.
+  #
+  # 예전 계약은 "맨 위 원자가 정확히 z = c_z 에 있을 것"이었습니다. 그것은 **원자층 위에서
+  # 자른다**는 전제에서 나온 계약이라, 두 층 사이 한가운데서 자르는 mid_gap 이 통과할 수
+  # 없었습니다(빈 공간이 최소 tol/2 = 0.005 Å 인데 허용오차가 1e-8 Å).
+  #
+  # 중점에서 자르면 천장 위 빈 공간은 언제나 "그 틈의 절반"이고, 틈은 최대 c_z 이므로
+  # 빈 공간은 c_z/2 를 넘을 수 없습니다. 그래서 0.5 가 물리적으로 정확한 상한입니다.
+  # 이보다 크면 자를 자리를 잘못 잡았다는 뜻입니다.
+  max_top_gap_fraction: 0.5
+
+  # 3D PBC를 고려했을 때 동일 위치 원자로 판정하는 거리 (Angstrom)
+  duplicate_atom_tolerance_A: 1.0e-6
+
+  # 정수 lattice transform 후보의 determinant가 0인지 확인하는 무차원 수치 오차
+  lattice_determinant_tolerance: 1.0e-8

@@ -129,7 +129,7 @@ gamma_slab = primitive_plane.build_slab("gamma")
 
 ```text
 adsorption: nz = ceil(min_thickness_A / c_z)
-gamma:      nz = ceil(min_thickness_A / |c|)
+gamma:      nz = ceil(min_thickness_A / c_z)   # 2026-08-06: legacy |c| 에서 변경
 final c = (0, 0, z_spread + vacuum_A)
 ```
 
@@ -199,3 +199,46 @@ builder_version
 ```
 
 `atom_index`는 현재 배열 위치이고 `atom_uid`는 구조 안에서 원자를 계속 추적하기 위한 identity다.
+
+## 8. 두 구조 비교하기
+
+`surfaces_equivalent(a, b)`는 원자 순서·면내 평행이동·진공 속 위치처럼 물리에 영향을 주지 않는
+표현 차이를 무시하고, 실제 표면 구성이 같은지 판정한다. 결정 근거는 `STRUCTURE_DECISIONS.md` §9.
+
+```python
+from arcas.structures import surfaces_equivalent
+
+result = surfaces_equivalent(slab_a, slab_b)
+
+result.material_equivalent   # 같은 표면인가 (진공 표현 무시)
+result.cell_equivalent       # 계산 cell(진공·PBC)까지 같은가
+result.identical             # 원자 순서까지 그대로인가
+result.reason                # 세 칸이 모두 참이면 None, 아니면 처음 막힌 지점
+```
+
+위 칸이 참이면 아래 칸도 반드시 참이다. **어느 칸을 볼지는 호출부가 명시적으로 고른다.**
+
+```python
+# γ 비교 — 위아래 뒤집기를 허용한다 (양면 평균이므로)
+surfaces_equivalent(a, b, allow_normal_reversal=True)
+
+# AdsorbateSlab 비교 — 흡착종 C 와 표면 C 를 tag 로 구분한다
+surfaces_equivalent(a, b, match_tags=True)
+```
+
+불일치 원인은 `reason` 하나로 분류된다.
+
+| `reason` | 뜻 |
+|---|---|
+| `atom_count` / `composition` | 원자 수 또는 원소 구성이 다르다 |
+| `cell` | 면내 격자가 다르다 (basis 재선택도 여기로 온다 — §9 결정 4) |
+| `thickness` | 물질부 두께가 다르다 |
+| `positions` | 원자를 서로 대응시킬 수 없다 |
+| `periodic_cell` | 같은 표면이지만 계산 cell(진공/PBC)이 다르다 |
+| `atom_order` | cell 까지 같으나 원자 순서가 다르다 |
+
+`result.permutation`은 `b`의 i번째 원자가 `a`의 몇 번째에 대응하는지 알려주므로, 두 구조 사이에서
+원자별 물성(force, tag, magmom)을 옮길 때 쓸 수 있다.
+
+치수만 필요하면 `surface_extents(structure)`가 물질부 두께·cell 높이·진공 두께를 준다. 기울어진
+cell에서도 `|c|`가 아니라 **법선 높이 `c_z`** 를 잰다.

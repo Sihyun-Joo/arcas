@@ -2,7 +2,7 @@
 
 이 문서는 사용자가 `rpbe` 또는 `rpbe-d3`를 골랐을 때 ARCAS가 어떤 설정과 흡착종 기준
 에너지를 사용하는지 설명한다. 실제 SevenNet/D3 calculator 생성과 세 기본 계산 실행은
-`arcas.simulations.CalculationExecutor`가 담당하며, 이 문서는 method와 reference 결합에 집중한다.
+`arcas.calculations.CalculationExecutor`가 담당하며, 이 문서는 method와 reference 결합에 집중한다.
 
 ## 1. 용어
 
@@ -33,11 +33,11 @@ modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
 ## 2. 사용 흐름
 
 ```python
-from arcas.adsorbates import (
+from arcas.adsorption import (
     AdsorbateReferenceEnergyRepository,
     AdsorbateRepository,
 )
-from arcas.calculators import CalculationMethodRegistry
+from arcas.calculations import CalculationMethodRegistry
 
 # 실행 시작 시 각각 한 번만 읽고 계속 공유한다.
 methods = CalculationMethodRegistry.from_yaml()

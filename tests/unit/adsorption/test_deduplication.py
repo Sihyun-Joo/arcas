@@ -9,13 +9,8 @@ from ase.build import fcc111
 
 pytest.importorskip("dscribe")
 
-from arcas.adsorbates import Adsorbate
-from arcas.adsorption import (
-    AdsorptionConfig,
-    deduplicate_adsorbate_slabs,
-    sample_adsorbate_slabs,
-    sample_soap_distinct_adsorbate_slabs,
-)
+from arcas.adsorption import Adsorbate
+from arcas.adsorption import AdsorptionConfig, deduplicate_adsorbate_slabs, sample_adsorbate_slabs, sample_soap_distinct_adsorbate_slabs
 from arcas.structures import Slab
 
 

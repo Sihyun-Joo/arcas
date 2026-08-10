@@ -13,7 +13,7 @@ from typing import Sequence
 import numpy as np
 
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
-from arcas.adsorption.settings import SamplingConfig
+from arcas.adsorption.adsorption_config import SamplingConfig
 
 
 @dataclass(frozen=True, slots=True)

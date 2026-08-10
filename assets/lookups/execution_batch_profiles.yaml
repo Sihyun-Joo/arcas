@@ -138,3 +138,48 @@ profiles:
       - {max_natoms_inclusive: 200, value: 8}
       - {max_natoms_inclusive: 300, value: 6}
       - {max_natoms_inclusive: null, value: 4}
+
+  # --- bulk energy-above-hull 전용 pbe (SevenNet mpa modal) ---
+  #
+  # hull reference 가 PBE(+U) DFT 이므로 PBE 를 학습한 mpa modal 을 씁니다. modal 이 oc20 과
+  # 달라 별도 profile 이 필요합니다. rpbe 의 같은 task 값을 초기값으로 쓰되, mpa modal 에서
+  # 실제 OOM 실증을 하지 않았으므로 상태를 initial_unvalidated 로 구분합니다.
+  - profile_id: rtx6000ada_pbe_single_point_without_forces_v1
+    method_id: pbe
+    modal: mpa
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: initial_unvalidated
+    provenance: rpbe energy-only 값을 mpa modal 초기값으로 채택 (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  - profile_id: rtx6000ada_pbe_single_point_with_forces_v1
+    method_id: pbe
+    modal: mpa
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: rpbe force 경로 값을 mpa modal 초기값으로 채택 (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  - profile_id: rtx6000ada_pbe_relaxation_no_mps_v1
+    method_id: pbe
+    modal: mpa
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: false
+    validation_status: initial_unvalidated
+    provenance: rpbe relaxation(no MPS) 값을 mpa modal 초기값으로 채택 (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 100, value: 4}
+      - {max_natoms_inclusive: 200, value: 3}
+      - {max_natoms_inclusive: null, value: 2}

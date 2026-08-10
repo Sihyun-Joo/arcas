@@ -3,70 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+from ase import Atoms
 
-from arcas.structures.identifiers import make_surface_id, with_atom_uids
+from arcas.structures.structure_identifiers import make_surface_id, with_atom_uids
 from arcas.structures.oriented_bulk import OrientedBulk
 from arcas.structures.primitive_plane import PrimitivePlane
+from arcas.structures.structure_config import TerminationConfig
 
-
-@dataclass(frozen=True, slots=True)
-class TerminationConfig:
-    """termination 후보 병합과 정확한 중복 판정 설정."""
-
-    height_tolerance_A: float
-    grouping: str
-    ranking_decimals: int
-    equivalence_decimals: int
-    top_endpoint_tolerance_A: float
-
-    @classmethod
-    def from_yaml(cls, path: str | Path | None = None) -> "TerminationConfig":
-        """``configs/structures/termination.yaml``에서 설정을 읽는다."""
-
-        from arcas.config import default_config_path, load_yaml_mapping
-
-        source = (
-            default_config_path("structures/termination.yaml")
-            if path is None
-            else Path(path)
-        )
-        document = load_yaml_mapping(source)
-        values = document.get("termination")
-        if not isinstance(values, dict):
-            raise ValueError(f"YAML must contain a 'termination' mapping: {source}")
-        required = (
-            "height_tolerance_A",
-            "grouping",
-            "ranking_decimals",
-            "equivalence_decimals",
-            "top_endpoint_tolerance_A",
-        )
-        missing = [key for key in required if key not in values]
-        if missing:
-            raise ValueError(f"Missing termination config keys {missing}: {source}")
-        return cls(
-            height_tolerance_A=float(values["height_tolerance_A"]),
-            grouping=str(values["grouping"]),
-            ranking_decimals=int(values["ranking_decimals"]),
-            equivalence_decimals=int(values["equivalence_decimals"]),
-            top_endpoint_tolerance_A=float(values["top_endpoint_tolerance_A"]),
-        )
-
-    def __post_init__(self) -> None:
-        if self.height_tolerance_A < 0.0:
-            raise ValueError("height_tolerance_A cannot be negative")
-        if self.grouping != "greedy_from_top_representative":
-            raise ValueError(
-                "the current termination contract requires "
-                "grouping='greedy_from_top_representative'"
-            )
-        if min(self.ranking_decimals, self.equivalence_decimals) < 6:
-            raise ValueError("termination decimal settings must be at least 6")
-        if self.top_endpoint_tolerance_A <= 0.0:
-            raise ValueError("top_endpoint_tolerance_A must be positive")
+if TYPE_CHECKING:
+    from arcas.structures.structure_config import EquivalenceConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,107 +87,171 @@ def build_terminations(
     oriented_bulk: OrientedBulk,
     *,
     config: TerminationConfig | None = None,
+    equivalence_config: "EquivalenceConfig | None" = None,
 ) -> TerminationGenerationResult:
-    """희소 t_idx 규칙으로 PrimitivePlane들을 생성한다.
+    """설정된 scan 규칙으로 자를 위치를 정하고, 물리적으로 다른 것만 남긴다.
 
-    같은 후보군의 ``t_idx``는 가장 위 원자의 ``candidate_rank``다. 병합으로
-    사라진 순위와 exact duplicate는 ``candidates`` audit에 각각 다른 이유로 남는다.
+    입력값
+    ------
+    oriented_bulk
+        자를 대상. 정준 frame이어야 한다.
+    config
+        ``scan`` 규칙과 tolerance. ``None``이면 ``oriented_bulk``의 설정을 쓴다.
+    equivalence_config
+        중복 판정 허용오차. ``None``이면 기본 YAML을 읽는다.
+
+    기능
+    ----
+    ```text
+    1. 원자 높이를 모은다                     rank_termination_atoms
+    2. 규칙이 자를 위치를 정한다               termination_strategies.resolve_scan(cfg.scan)
+    3. 위치마다 잘라 PrimitivePlane 후보를 만든다
+    4. 물리적으로 같은 후보를 묶는다           equivalence.surfaces_equivalent
+    5. 남은 것에 1부터 조밀한 t_idx를 붙인다
+    ```
+
+    **중복 판정은 보수적으로 한다** — 위아래 뒤집기도, 면내 거울도 허용하지 않는다. 잘못
+    병합하면 반대 면을 영원히 못 보지만, 잘못 갈라 두면 나중에 합칠 수 있기 때문이다.
+    γ는 두 면을 평균하므로 뒤집힌 쌍을 병합해도 되지만, 그 병합은 γ를 계산하는 쪽
+    (:mod:`arcas.properties.gamma` 경로)에서 하고 구조 생성 단계에서는 하지 않는다.
+
+    ``t_idx``가 조밀한 순번인 이유 (2026-08-08 변경)
+    ----------------------------------------------
+    예전에는 "가장 위 원자의 ``candidate_rank``"라는 희소 번호를 썼다. 그것은 **원자층 위에서
+    자른다**는 전제에서만 뜻이 있는 번호다. 중점 cut은 절단이 원자 위가 아니므로, 자른 위치를
+    오름차순으로 센 **조밀한 순번**을 쓴다. 병합으로 사라진 후보의 원자 rank는
+    ``metadata['candidate_group_ranks']``에 그대로 남는다.
+
+    반환값
+    ------
+    :class:`TerminationGenerationResult`.
     """
 
+    from arcas.structures.equivalence import deduplicate_surfaces
+    from arcas.structures.structure_config import EquivalenceConfig
+    from arcas.structures.termination_strategies import resolve_scan
+
     cfg = config or oriented_bulk.structure_config.termination
+    equivalence = equivalence_config or EquivalenceConfig.from_yaml()
+    scan = resolve_scan(cfg.scan)
+
+    base = oriented_bulk.to_atoms(copy=False)
+    c_z = float(np.asarray(base.cell.array, dtype=float)[2, 2])
     ranked = rank_termination_atoms(oriented_bulk, config=cfg)
-    groups: list[list[_RankedAtom]] = []
-    for candidate in ranked:
-        if (
-            groups
-            and groups[-1][0].normal_height_A - candidate.normal_height_A
-            <= cfg.height_tolerance_A
-        ):
-            groups[-1].append(candidate)
-        else:
-            groups.append([candidate])
+    heights = np.array([item.normal_height_A for item in ranked], dtype=float)
+    shifts = scan(
+        heights,
+        c_z,
+        cfg.active_scan_tolerance_A,
+        decimals=cfg.height_decimals,
+    )
+
+    cuts = [_cut_atoms(oriented_bulk, shift, config=cfg) for shift in shifts]
+
+    # 물리적으로 같은 절단끼리 묶는다. 한 OrientedBulk 의 절단들은 cell 이 전부 같으므로
+    # deduplicate_surfaces 가 정준화와 면내 변환 탐색을 묶음당 한 번만 한다.
+    representatives, owner = deduplicate_surfaces(
+        cuts,
+        allow_normal_reversal=False,
+        allow_inplane_mirror=False,
+        config=equivalence,
+        validation_config=oriented_bulk.structure_config.validation,
+    )
+
+    ordinal_of = {kept: number for number, kept in enumerate(representatives, start=1)}
 
     primitive_planes: list[PrimitivePlane] = []
     audits: list[TerminationCandidateAudit] = []
-    seen_structures: dict[tuple, int] = {}
-    for group in groups:
-        representative = group[0]
-        t_idx = representative.candidate_rank
-        candidate_ranks = tuple(candidate.candidate_rank for candidate in group)
-        source_atom_uids = tuple(
-            candidate.atom_uid for candidate in group if candidate.atom_uid is not None
-        )
-        primitive = _build_primitive_plane(
-            oriented_bulk,
-            representative,
-            candidate_ranks=candidate_ranks,
-            source_atom_uids=source_atom_uids,
-            termination_ordinal=len(primitive_planes) + 1,
-            config=cfg,
-        )
-        structure_key = _primitive_plane_key(
-            primitive,
-            decimals=cfg.equivalence_decimals,
-        )
-        duplicate_of = seen_structures.get(structure_key)
-        if duplicate_of is None:
-            termination_ordinal = len(primitive_planes) + 1
-            seen_structures[structure_key] = t_idx
-            primitive_planes.append(primitive)
-            representative_status = "stored"
-            representative_skip_reason = None
-        else:
-            termination_ordinal = None
-            representative_status = "skipped"
-            representative_skip_reason = f"duplicate_structure:t{duplicate_of}"
-
-        for candidate in group:
-            is_representative = candidate.candidate_rank == t_idx
-            audits.append(
-                TerminationCandidateAudit(
-                    candidate_rank=candidate.candidate_rank,
-                    atom_index=candidate.atom_index,
-                    atom_uid=candidate.atom_uid,
-                    normal_height_A=candidate.normal_height_A,
-                    group_representative_rank=t_idx,
-                    shift=representative.fractional_c,
-                    status=(representative_status if is_representative else "skipped"),
-                    t_idx=(t_idx if is_representative and duplicate_of is None else None),
-                    termination_ordinal=(
-                        termination_ordinal
-                        if is_representative and duplicate_of is None
-                        else None
+    for index, shift in enumerate(shifts):
+        group = _atoms_at_top(ranked, shift=shift, c_z=c_z, config=cfg)
+        top = group[0]
+        stored = owner[index] == index
+        t_idx = ordinal_of[index] if stored else None
+        if stored:
+            primitive_planes.append(
+                _finish_plane(
+                    oriented_bulk,
+                    cuts[index],
+                    shift=shift,
+                    t_idx=t_idx,
+                    candidate_ranks=tuple(item.candidate_rank for item in group),
+                    source_atom_uids=tuple(
+                        item.atom_uid for item in group if item.atom_uid is not None
                     ),
-                    skip_reason=(
-                        representative_skip_reason
-                        if is_representative
-                        else "merged_height"
-                    ),
+                    termination_ordinal=t_idx,
+                    config=cfg,
                 )
             )
+        audits.append(
+            TerminationCandidateAudit(
+                candidate_rank=top.candidate_rank,
+                atom_index=top.atom_index,
+                atom_uid=top.atom_uid,
+                normal_height_A=top.normal_height_A,
+                group_representative_rank=top.candidate_rank,
+                shift=float(shift),
+                status="stored" if stored else "skipped",
+                t_idx=t_idx,
+                termination_ordinal=t_idx,
+                skip_reason=(
+                    None
+                    if stored
+                    else f"duplicate_structure:"
+                    f"{cfg.surface_id_token}{ordinal_of[owner[index]]}"
+                ),
+            )
+        )
 
     return TerminationGenerationResult(tuple(primitive_planes), tuple(audits))
 
 
-def _build_primitive_plane(
-    oriented_bulk: OrientedBulk,
-    representative: _RankedAtom,
+def _atoms_at_top(
+    ranked: tuple[_RankedAtom, ...],
     *,
-    candidate_ranks: tuple[int, ...],
-    source_atom_uids: tuple[str, ...],
-    termination_ordinal: int,
+    shift: float,
+    c_z: float,
     config: TerminationConfig,
-) -> PrimitivePlane:
+) -> tuple[_RankedAtom, ...]:
+    """이 절단에서 **맨 위 표면에 오는** 원자들을 위에서부터 돌려준다.
+
+    자른 뒤 ``frac_c`` 가 가장 큰 원자가 새 천장이다. 그 원자와 ``height_tolerance_A`` 안에
+    있는 원자들이 같은 표면 층이다. 두 scan 규칙 모두에서 잘 정의된다 — 중점 cut 은 절단이
+    원자 위가 아닐 뿐, "절단 바로 아래 원자" 는 언제나 있다.
+    """
+
+    depth = np.array(
+        [(item.normal_height_A / c_z - shift) % 1.0 for item in ranked], dtype=float
+    )
+    order = np.argsort(-depth)
+    top_depth = float(depth[order[0]])
+    keep = [
+        ranked[int(index)]
+        for index in order
+        if (top_depth - float(depth[index])) * c_z <= config.height_tolerance_A
+    ]
+    return tuple(keep)
+
+
+def _cut_atoms(
+    oriented_bulk: OrientedBulk,
+    shift: float,
+    *,
+    config: TerminationConfig,
+) -> Atoms:
+    """``shift`` 에서 잘라 PrimitivePlane 모양 ``Atoms`` 를 만든다 (ID 는 아직 안 붙인다)."""
+
     atoms = oriented_bulk.to_atoms()
     fractional = atoms.get_scaled_positions(wrap=True)
     original_heights = atoms.positions[:, 2].copy()
-    fractional[:, 2] = np.mod(fractional[:, 2] - representative.fractional_c, 1.0)
+    fractional[:, 2] = np.mod(fractional[:, 2] - float(shift), 1.0)
 
-    # 0.2 Å 그룹 전체를 평평하게 만들지 않는다. 대표 원자와 수치적으로 같은
-    # 실제 top height에 있는 원자만 명시적 upper endpoint frac_c=1로 둔다.
+    # 절단면 **위에 정확히 놓인** 원자만 upper endpoint frac_c=1 로 둔다. 원자층 cut 에서는
+    # 그 층이 여기 걸리고, 중점 cut 에서는 아무도 안 걸린다(절단이 원자 위가 아니므로).
+    # 0.2 Å 그룹 전체를 평평하게 만들지는 않는다.
+    cut_height = float(shift) * float(np.asarray(atoms.cell.array, dtype=float)[2, 2])
     same_top = np.isclose(
         original_heights,
-        representative.normal_height_A,
+        cut_height,
         atol=config.top_endpoint_tolerance_A,
         rtol=0.0,
     )
@@ -257,12 +269,28 @@ def _build_primitive_plane(
                 del atoms.arrays["working_bulk_site_uid"]
             atoms.new_array("working_bulk_site_uid", old_parent)
         atoms.new_array("parent_atom_uid", np.asarray(parent_uids).copy())
+    return atoms
+
+
+def _finish_plane(
+    oriented_bulk: OrientedBulk,
+    atoms: Atoms,
+    *,
+    shift: float,
+    t_idx: int,
+    candidate_ranks: tuple[int, ...],
+    source_atom_uids: tuple[str, ...],
+    termination_ordinal: int,
+    config: TerminationConfig,
+) -> PrimitivePlane:
+    """잘린 ``Atoms`` 에 ID 와 provenance 를 붙여 :class:`PrimitivePlane` 으로 만든다."""
 
     surface_id = (
         make_surface_id(
             oriented_bulk.bulk_id,
             oriented_bulk.miller,
-            representative.candidate_rank,
+            t_idx,
+            token=config.surface_id_token,
         )
         if oriented_bulk.bulk_id is not None
         else None
@@ -276,13 +304,15 @@ def _build_primitive_plane(
 
     metadata = {
         "termination_ordinal": termination_ordinal,
-        "candidate_rank": representative.candidate_rank,
+        "candidate_rank": candidate_ranks[0] if candidate_ranks else None,
         "candidate_group_ranks": candidate_ranks,
         "source_atom_uids": source_atom_uids,
+        "termination_scan": config.scan,
+        "termination_scan_tolerance_A": config.active_scan_tolerance_A,
         "termination_height_tolerance_A": config.height_tolerance_A,
         "termination_grouping": config.grouping,
         "top_convention": "frac_c_isclose_1_wrap_false",
-        "builder_version": "termination_v1",
+        "builder_version": "termination_v2_scan",
     }
     return PrimitivePlane(
         atoms,
@@ -290,39 +320,8 @@ def _build_primitive_plane(
         bulk_id=oriented_bulk.bulk_id,
         oriented_bulk_id=oriented_bulk.oriented_bulk_id,
         miller=oriented_bulk.miller,
-        t_idx=representative.candidate_rank,
-        shift=representative.fractional_c,
+        t_idx=t_idx,
+        shift=float(shift),
         metadata=metadata,
         structure_config=oriented_bulk.structure_config,
     )
-
-
-def _primitive_plane_key(
-    primitive_plane: PrimitivePlane,
-    *,
-    decimals: int,
-) -> tuple:
-    atoms = primitive_plane.to_atoms(copy=False)
-    fractional = atoms.get_scaled_positions(wrap=False)
-    # surface cell 안의 전역 a/b 평행이동은 같은 termination이다. 각 원자를
-    # in-plane 원점 후보로 옮겨 본 signature 중 사전식 최소값을 사용한다.
-    signatures: list[tuple] = []
-    for anchor in range(len(atoms)):
-        shift_a = float(fractional[anchor, 0])
-        shift_b = float(fractional[anchor, 1])
-        signatures.append(
-            tuple(
-                sorted(
-                    (
-                        int(atoms.numbers[index]),
-                        round((float(fractional[index, 0]) - shift_a) % 1.0, decimals),
-                        round((float(fractional[index, 1]) - shift_b) % 1.0, decimals),
-                        round(float(fractional[index, 2]), decimals),
-                    )
-                    for index in range(len(atoms))
-                )
-            )
-        )
-    sites = min(signatures)
-    cell = tuple(np.round(atoms.cell.array, decimals=decimals).ravel())
-    return cell, sites

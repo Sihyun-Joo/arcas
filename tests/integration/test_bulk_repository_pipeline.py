@@ -25,7 +25,7 @@ def test_ase_repository_to_tagged_slabs(tmp_path) -> None:
     gamma = primitive_plane.build_slab("gamma")
 
     assert bulk.metadata["source_row_id"] == 1
-    assert primitive_plane.surface_id == "cu_h1k1l1_t1"
+    assert primitive_plane.surface_id == "cu_h1k1l1_c1"
     for slab in (adsorption, gamma):
         tags = slab.to_atoms(copy=False).get_tags()
         positions_z = slab.to_atoms(copy=False).positions[:, 2]

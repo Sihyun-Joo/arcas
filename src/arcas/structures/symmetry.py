@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 
 from pymatgen.core import Structure
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+
+from arcas.structures.structure_config import BulkConfig
 
 
 def make_spacegroup_analyzer(
     structure: Structure,
     *,
-    config: "BulkConfig | None" = None,
+    config: BulkConfig | None = None,
 ) -> SpacegroupAnalyzer:
     """공통 YAML tolerance가 적용된 Pymatgen 분석기를 만든다.
 
@@ -31,15 +32,9 @@ def make_spacegroup_analyzer(
     이 함수를 거치게 하면 Pymatgen의 숨은 기본 각도 tolerance가 경로마다 섞이지 않는다.
     """
 
-    from arcas.structures.bulk import BulkConfig
-
     cfg = config or BulkConfig.from_yaml()
     return SpacegroupAnalyzer(
         structure,
         symprec=float(cfg.symprec_A),
         angle_tolerance=float(cfg.angle_tolerance_deg),
     )
-
-
-if TYPE_CHECKING:
-    from arcas.structures.bulk import BulkConfig

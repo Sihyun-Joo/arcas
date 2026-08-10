@@ -24,9 +24,11 @@ gamma_relaxation:
   run_number: 1
 
 adsorption_energy:
-  # rank 2/3은 corrugated surface의 일부 random site가 global slab top보다 낮아
-  # 현재 AdsorbateSlab geometry gate를 통과하지 못했습니다. 요청한 32개를 임의로
-  # 줄이지 않고 모두 계산하기 위해 CPU preflight를 통과한 첫 두 rank를 고정합니다.
+  # rank 2/3을 뺀 것은 corrugated surface의 일부 random site가 global slab top보다 낮아
+  # 당시 AdsorbateSlab global top gate를 통과하지 못했기 때문입니다. 그 gate는 legacy
+  # production에 없는 조건이어서 2026-08-06에 삭제했으므로 지금은 rank 2/3도 통과합니다.
+  # 그럼에도 [1, 4]를 유지하는 이유는 기존 reference-smoke-v1 REPORT와 같은 표본으로
+  # 회귀를 비교하기 위해서입니다. 표본을 늘리려면 새 campaign_id로 분리하십시오.
   surface_sample_ranks: [1, 4]
   adsorbate_smiles: ["*H", "*O", "*OH", "*OOH"]
   heuristic_sites_per_pair: 2

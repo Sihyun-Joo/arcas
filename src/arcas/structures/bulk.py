@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from enum import Enum
-from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
@@ -12,8 +11,8 @@ from ase import Atoms
 from pymatgen.io.ase import AseAtomsAdaptor
 
 from arcas.structures.base import AtomicStructure
-from arcas.structures.identifiers import with_atom_uids
-from arcas.structures.settings import StructureConfig
+from arcas.structures.structure_identifiers import with_atom_uids
+from arcas.structures.structure_config import BulkConfig, StructureConfig
 from arcas.structures.symmetry import make_spacegroup_analyzer
 
 
@@ -31,60 +30,6 @@ class Standardization(str, Enum):
     INPUT = "input"
     SPGLIB_PRIMITIVE = "spglib_primitive"
     SPGLIB_CONVENTIONAL = "spglib_conventional"
-
-
-@dataclass(frozen=True, slots=True)
-class BulkConfig:
-    """Bulk validation과 symmetry 분석에 사용하는 설정.
-
-    ``symprec_A``는 Cartesian 길이(Å), ``angle_tolerance_deg``는 격자각(degree)의
-    허용 오차다. 두 값은 모든 ARCAS space-group 판정에 함께 전달된다.
-    """
-
-    symprec_A: float
-    angle_tolerance_deg: float
-    allow_missing_bulk_id_in_memory: bool
-    require_bulk_id_on_persist: bool
-    invalid_pbc: str
-
-    @classmethod
-    def from_yaml(cls, path: str | Path | None = None) -> "BulkConfig":
-        """``configs/structures/bulk.yaml``에서 설정을 읽는다."""
-
-        from arcas.config import default_config_path, load_yaml_mapping
-
-        source = default_config_path("structures/bulk.yaml") if path is None else Path(path)
-        document = load_yaml_mapping(source)
-        values = document.get("bulk")
-        if not isinstance(values, dict):
-            raise ValueError(f"YAML must contain a 'bulk' mapping: {source}")
-        required = (
-            "symprec_A",
-            "angle_tolerance_deg",
-            "allow_missing_bulk_id_in_memory",
-            "require_bulk_id_on_persist",
-            "invalid_pbc",
-        )
-        missing = [key for key in required if key not in values]
-        if missing:
-            raise ValueError(f"Missing bulk config keys {missing}: {source}")
-        return cls(
-            symprec_A=float(values["symprec_A"]),
-            angle_tolerance_deg=float(values["angle_tolerance_deg"]),
-            allow_missing_bulk_id_in_memory=bool(
-                values["allow_missing_bulk_id_in_memory"]
-            ),
-            require_bulk_id_on_persist=bool(values["require_bulk_id_on_persist"]),
-            invalid_pbc=str(values["invalid_pbc"]),
-        )
-
-    def __post_init__(self) -> None:
-        if self.symprec_A <= 0.0:
-            raise ValueError("symprec_A must be positive")
-        if self.angle_tolerance_deg <= 0.0:
-            raise ValueError("angle_tolerance_deg must be positive")
-        if self.invalid_pbc != "raise":
-            raise ValueError("the current Bulk contract only supports invalid_pbc='raise'")
 
 
 class Bulk(AtomicStructure):

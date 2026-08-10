@@ -10,7 +10,7 @@ from ase import Atoms
 from ase.data import covalent_radii
 from scipy.optimize import fsolve
 
-from arcas.adsorption.settings import PlacementConfig
+from arcas.adsorption.adsorption_config import PlacementConfig
 
 
 class NoCollisionCandidateError(ValueError):

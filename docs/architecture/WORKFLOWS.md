@@ -1,0 +1,355 @@
+# Workflow 계층과 property 저장
+
+이 문서는 `src/arcas/workflows`와 `src/arcas/storage/property_repository.py`의 책임 경계, 계산 순서와
+NaN 처리 규칙을 정리한다.
+
+## 1. 계층과 두 방향의 무지
+
+```text
+scripts/       얇은 CLI. argparse + workflow 호출.            ← 물리 없음
+   ↓
+workflows/     "무엇을 어떤 순서로"                            ← 물리 공식 모름
+   ↓                     ↓
+calculations/         properties/
+"어떻게 계산"         "결과 → 물성"                            ← 실행 방식 모름
+   ↓                     ↓
+   └────→ storage/ ←────┘
+```
+
+두 가지 무지가 계층을 지킨다.
+
+- workflow는 γ 공식이나 anomaly 판정식을 직접 쓰지 않는다. `properties`/`adsorption`을 호출만
+  한다.
+- `properties`는 GPU, batch 크기, OOM 재시도를 모른다. 숫자 in, 숫자 out인 순수 함수다.
+
+### 기계적으로 강제하는 장치
+
+`run_wulff`의 시그니처에는 `executor`가 **없다**. Wulff는 계산이 아니라 γ 결과에 대한 후속
+분석이므로, 계산 계층에 의존하면 계층이 뒤집힌다. 인자가 없으면 계산하고 싶어도 물리적으로
+할 수 없다. 이 계약은 `tests/unit/workflows/test_workflow_layering.py`가
+`inspect.signature`로 고정한다.
+
+γ가 없는 termination을 만나면 직접 계산하러 가지 않고 **무엇이 부족한지 보고**한다.
+
+```python
+missing = property_repository.missing_gamma(expected_surface_ids)
+# on_missing_gamma="error"  → 중단하고 surface_energy 를 먼저 돌리라고 알려준다
+# on_missing_gamma="skip"   → 있는 것만으로 구성한다
+# on_missing_gamma="report" → Wulff 를 만들지 않고 부족 목록만 돌려준다
+```
+
+## 2. 용도 → 실행기 대응
+
+기본 실행기는 세 개뿐이다(`docs/architecture/CALCULATION_EXECUTION.md`).
+
+| workflow | 사용하는 실행기 | 이유 |
+|---|---|---|
+| `surface_energy` | `relax=False` → `single_point_without_forces`<br>`relax=True` → `relaxation` | relaxation 없으면 force 불필요 |
+| `wulff` | **없음** | γ property만 소비 |
+| `adsorption` | `single_point_without_forces` 또는 clean-slab `relaxation` 1회 + 배치마다 `relaxation` | mobility에 따라 다름 |
+| `energy_above_hull` | `single_point_without_forces` 또는 `relaxation` | **`pbe` method 전용** |
+| `relaxation` | `relaxation` | 범용 |
+
+## 3. `surface_energy` — bulk 하나에서 `gamma_all` 만들기
+
+```text
+Bulk
+ → 대칭적으로 서로 다른 Miller 열거      enumerate_symmetrically_distinct_millers
+ → Miller마다 OrientedBulk                Bulk.orient
+ → OrientedBulk마다 모든 termination      build_terminations
+ → termination마다 gamma Slab             PrimitivePlane.build_slab(GAMMA)   # c_z 기준
+ → Bulk 1회 + Slab 전부 single-point      CalculationExecutor
+ → γ 계산                                 properties.calculate_surface_energy
+ → surface_energy stage 저장              PropertyRepository
+ → 같은 Miller 안에서 순위                → surface_ranking stage 저장
+```
+
+```python
+result = run_surface_energy(
+    bulk,
+    executor=executor,
+    property_repository=repository,
+    part_name="b0001",
+)
+repository.export_gamma_all("gamma_all.parquet")
+```
+
+한 Miller의 실패가 나머지 Miller를 막지 않는다. 실패는 `result.failures`에 남는다.
+
+> ⚠️ `write_ranking=True`(기본값)는 그 Bulk의 **모든** termination을 한 번에 계산할 때만
+> 옳다. Miller를 나눠서 부분 실행할 때는 `write_ranking=False`로 두고, 전체가 모인 뒤
+> `build_surface_ranking_rows`로 다시 계산한다. 그러지 않으면 나중에 termination이 추가될 때
+> `is_best_termination`이 달라진다.
+
+## 4. `adsorption` — legacy 체인을 그대로 옮긴 end-to-end
+
+legacy `evaluate_adsorption_on_slab`(`04_ASE_relax/adslab/adsorption_energy.py`)의 순서를
+그대로 따른다.
+
+```text
+Slab + Adsorbate + (n_heuristic, n_random)
+ → heuristic / random Delaunay site 탐색
+ → binding-atom placement + 20도 cone 회전
+ → SOAP dedup 으로 configuration 선별
+ → clean Slab 기준값 1회 계산, 전체에서 재사용
+ → configuration마다 relaxation
+ → anomaly code 0-4 판정
+ → anomaly 제외 후 최저 E_ads 선택
+ → adsorption stage 저장 (long)
+```
+
+### legacy와 같은 점
+
+- `E_slab`은 **relaxation 없는 single-point**다. 기존 DB의 `E_ads`가 그 값으로 만들어졌다.
+- `E_slab`과 `E_adsorbate`는 slab/adsorbate마다 **한 번만** 구해 모든 configuration이
+  재사용한다. `CleanSlabReference`가 이 재사용 단위다.
+- best는 anomaly code 1-4를 제외한 것 중 `E_ads` 최솟값이며, 후보가 없으면 anomaly 구조를
+  대신 고르지 않고 `None`이다.
+- clean Slab `[T,T,T]` / AdsorbateSlab `[T,T,F]`인 혼합 PBC를 유지한다. paired audit에서 이
+  혼합 계약의 `E_ads` 편향은 32개 구조 평균 약 **0.049 eV**였고, 기존 결과 재현을 위해
+  의도적으로 보존한다. 저장 시 `pbc_convention` 컬럼에 사실대로 기록한다.
+
+### mobility 두 갈래 (2026-08-06 추가)
+
+```text
+adsorbate_only         tag=2 만 이동. legacy 기본값.
+                       clean slab: single-point,  배치: 원본 Slab 위
+surface_and_adsorbate  tag=1,2 이동.
+                       clean slab: surface_only relaxation 먼저,
+                       배치: relaxed slab 위
+```
+
+`surface_and_adsorbate`에서 clean slab을 먼저 완화하는 이유는 두 가지다. 첫째,
+`E_ads = E_adslab − E_slab − E_ref`의 두 항이 같은 자유도로 완화되어야 표면 완화 에너지가
+`E_ads`에 섞이지 않는다. 둘째, 완화되지 않은 표면에 흡착종을 올리면 첫 step에서 표면이 크게
+움직여 배치 geometry가 무의미해진다.
+
+mobility가 다른 `CleanSlabReference`를 넘기면 오류를 낸다. `E_slab`이 조용히 틀리는 것을 막는
+장치다.
+
+### ARCAS가 더한 것
+
+- clean slab을 relaxation한 경우 그 최종 구조를 anomaly code 4(surface reconstruction)의
+  reference로도 사용한다. legacy에는 code 4 자체가 없었다.
+
+```python
+clean = prepare_clean_slab_reference(slab, executor=executor)   # slab 당 1회
+for label, adsorbate in adsorbates.items():
+    result = run_adsorption(
+        slab, adsorbate,
+        executor=executor, n_heuristic=5, n_random=5,
+        base_seed=2026, adsorbate_label=label, clean_slab=clean,
+    )
+```
+
+## 5. `energy_above_hull` — bulk 안정성
+
+```text
+Bulk
+ → PBE 눈금으로 total energy 계산       calculations (pbe method = SevenNet mpa modal)
+ → 그 화학계의 모든 부분계 기준 상 조회  storage.hull_reference
+ → convex hull 구성과 EAH 계산           properties.stability
+ → bulk_stability stage 저장             storage.property_repository
+```
+
+### 왜 `pbe` method 여야 하는가
+
+hull reference(`assets/databases/bulk/hull_reference_lemat.parquet`, LeMat-Bulk 199만 상)는
+**PBE(+U) DFT** 에너지다. hull과 평가할 구조가 같은 이론 수준이어야 하므로 SevenNet도 PBE를
+학습한 `mpa` modal을 써야 한다. RPBE를 학습한 `oc20` modal(= `rpbe`/`rpbe-d3`)을 쓰면 눈금이
+어긋나 EAH가 통째로 틀린다.
+
+`run_energy_above_hull`은 executor의 functional이 `pbe`가 아니면 **즉시 오류**를 낸다. 계산은
+되지만 결과가 조용히 틀리는 것이 가장 위험하기 때문이다.
+
+### 검증된 정확도 (2026-08-06)
+
+| 항목 | 결과 |
+|---|---|
+| `E_mpa/atom − E_LeMAT-DFT/atom` (250 bulk) | 평균 **+0.0012**, 표준편차 **0.0106** eV/atom |
+| 참조표만으로 hull 재구성 → 저장된 EAH 재현 | **20/20 오차 0.00e+00** |
+| workflow end-to-end EAH vs LeMAT DFT (12 bulk, GPU) | 평균 +0.0040, 중앙값 \|Δ\| **0.0062**, 최대 0.0335 eV/atom |
+
+즉 SevenNet `mpa`는 LeMat DFT를 약 10 meV/atom 수준으로 재현하며, 이 산포가 EAH 불확실성의
+하한이다. `configs/properties/gamma_wulff.yaml`의 `stability` 문턱값은 이보다 충분히 커야 한다.
+
+### hull 구성 방법
+
+A-B-C 삼원계의 hull은 부분계 **전부**를 필요로 한다.
+
+```text
+{A}, {B}, {C}, {A,B}, {A,C}, {B,C}, {A,B,C}
+```
+
+`HullReferenceRepository`가 199만 행을 `hull_system` → 행 목록으로 한 번만 색인하므로, 조회는
+부분계 이름을 만들어 dictionary를 찾는 것으로 끝난다. **실행 시작 시 한 번만 만들어 재사용한다.**
+
+단원소 기준 상이 없는 원소가 있으면 hull이 정의되지 않으므로 그 bulk는 실패로 기록한다
+(`missing_elemental_references`). 참조표는 55개 원소의 단원소 상을 모두 갖고 있다.
+
+```python
+hull = HullReferenceRepository()        # 실행당 1회 (약 23초, 199만 행)
+results, failures = run_energy_above_hull(
+    bulks, executor=CalculationExecutor("pbe"), hull_reference=hull,
+    property_repository=repository, part_name="b0001",
+)
+```
+
+## 6. property 저장 — stage 분리 + 조회 시 합성
+
+`property_stability`의 컬럼은 한 번에 채울 수 없다. 다음 **의존 사슬**이 있다.
+
+```text
+L0  구조만 있으면 채워짐        surface_id, bulk_id, miller, area_A2
+L1  bulk single-point 1회       E_bulk_per_atom_eV
+L2  slab single-point (면마다)  E_slab_eV
+L3  L1+L2 산술                  gamma
+L4  같은 (bulk, miller) 집계    gamma_min_in_miller, is_best_termination
+L5  같은 bulk 전체 Wulff        wulff_ok, gamma_hull, is_miller_on_wulff, ...
+```
+
+L4와 L5가 **집계**라는 것이 핵심이다. surface 하나만 계산해서는 절대 채울 수 없다.
+
+### L4와 L5의 대표 termination은 같은 규칙으로 고른다
+
+한 Miller에서 "대표 termination"을 고르는 일이 L4와 L5 두 곳에 나온다. 두 곳이 다르게 고르면
+DB가 같은 질문에 두 가지로 답하므로, 규칙은
+`arcas.properties.wulff.representative_order_key` **한 곳에만** 둔다.
+
+```text
+대표 = (γ, t_idx, surface_id) 가 가장 작은 termination      음수 γ 도 그대로 대표가 된다
+```
+
+| | 음수 γ 처리 |
+|---|---|
+| L4 `gamma_min_in_miller` / `is_best_termination` | 음수를 **그대로** 담는다 |
+| L5 Wulff | γ<0이 하나라도 있으면 `wulff_ok=False`, `fail_reason="negative_gamma"` |
+
+`is_best_termination`은 γ 차이가 `tie_tolerance_J_m2`(1e-4) 안이면 **동률을 모두 True**로 둔다.
+그 안에서는 물리적으로 구분되지 않는 값이므로, 하나만 골라 True로 두면 어느 것이 뽑히는지가
+부동소수점 순서에 좌우된다.
+
+### hull 거리는 두 항으로 나눠 저장한다
+
+```text
+gah_termination  = gamma - gamma_min_in_miller                      ≥ 0
+gah_miller       = max(0, gamma_min_in_miller - gamma_hull_neighbors)  ≥ 0
+gamma_above_hull = gah_termination + gah_miller                     ≥ 0
+```
+
+| 항 | 뜻 | 0이 되는 때 |
+|---|---|---|
+| `gah_termination` | 같은 Miller 안에서 최선 termination보다 얼마나 손해인가 | best termination일 때 |
+| `gah_miller` | 이 Miller가 Wulff에 나타나려면 γ가 얼마나 더 내려가야 하나 | 이미 나타나고 있을 때 |
+
+`gamma_hull_neighbors`는 **이 Miller를 빼고** 나머지 면들만으로 Wulff를 다시 지었을 때 그
+다면체가 이 방향으로 뻗은 거리다. Wulff에 나타나지 않는 면은 빼도 다면체가 변하지 않으므로
+전체 hull과 같고, 그래서 `unstable_gamma_hull_neighbors`를 따로 저장하지 않는다.
+
+`gamma_above_hull = 0`은 **"이 Miller가 Wulff에 있고, 그 안에서 최선 termination"** 이라는 뜻으로,
+`is_surface_on_wulff`와 같은 판정이다.
+
+세 값은 **허용오차 없이 원값 그대로** 저장한다. 허용오차는 `is_surface_on_wulff`를 판정할 때만
+쓴다(`on_wulff_tolerance_J_m2`, 1e-4). 그래야 나중에 기준을 바꿔도 원본을 다시 계산하지 않고
+판정만 다시 하면 된다.
+
+> 이 분해는 legacy를 바꾸는 것이 아니라 **쪼개는 것**이다. legacy `property_stability`
+> 2,612,714행으로 검산한 결과 `gah_termination + gah_miller`가 legacy `gamma_above_hull`과
+> **99.9994 %** 일치했다(최대차 1.6e-3).
+
+### `wulff_ok=False`일 때 무엇을 남기는가
+
+| 컬럼 | 출처 | 값 |
+|---|---|---|
+| `gamma_min_in_miller`, `is_best_termination`, `gah_termination` | L4 | **채운다** |
+| `fail_reason`, `is_negative_gamma_in_bulk` | L5 | **채운다** |
+| `gamma_hull_in_miller`, `is_miller_on_wulff`, `wulff_area_ratio_in_miller`, `gah_miller`, `gamma_above_hull`, `is_surface_on_wulff` | L5 | `null` |
+
+`is_miller_on_wulff`를 `False`로 채우면 안 된다. `False`는 *"Wulff를 만들었고 이 면은 거기 없었다"*
+는 뜻이라 *"Wulff 자체가 없다"* 와 다르다. 섞으면 집계가 조용히 틀린다.
+
+**최소 γ 문턱값은 없다.** 예전에는 γ를 삭제한 뒤 남은 값에 하한 0.01을 걸었는데, 그러면
+γ=−0.1은 삭제되어 통과하고 γ=+0.005는 실패하는 역전이 생긴다. 실측(LeMat 269,808 bulk)에서
+음수 γ를 가진 bulk의 **79.35 %가 저차원(0/1/2D)** 결합망이었고(대조군 7.11 %, odds ratio
+50.2), γ가 가장 낮은 면이 곧 Wulff shape를 지배하는 면이다. 따라서 그 면을 지우고 만든 shape는
+근사가 아니라 다른 문제의 답이다. 값은 남기고 Wulff 구성만 거부한다.
+
+Wulff를 만들 수 없는 Bulk도 `bulk_wulff`에 `wulff_ok=False` row로 남긴다. 실패를 저장하지
+않으면 "아직 계산하지 않은 Bulk"와 "계산했지만 Wulff가 성립하지 않는 Bulk"를 구분할 수 없다.
+
+```text
+no_finite_gamma      유한한 γ 가 하나도 없다
+negative_gamma       γ < 0 인 면이 있다 (저차원 결정일 가능성)
+zero_gamma           γ == 0 인 면이 있다 (WulffShape 가 NaN 정점을 만든다)
+prim_hkl_collision   R-trigonal 변환에서 Miller 가 겹쳤다
+post_guard_failed    면적합·부피 사후검사 실패
+wulff_error:<Type>   pymatgen 예외
+```
+
+### 왜 wide 한 장이 아니라 stage 분리인가
+
+260만 행 wide 테이블을 여러 shard가 부분 갱신하면 lost update가 난다. stage마다 독립된
+append-only dataset에 쓰면 병렬 쓰기가 안전하고, 이미 계산한 것을 재계산하지 않는다.
+
+```text
+<property_root>/
+├── surface_energy/    part-*.parquet   L1~L3   key = surface_id     (legacy gamma_all)
+├── surface_ranking/   part-*.parquet   L4      key = surface_id
+├── bulk_stability/    part-*.parquet   독립    key = bulk_id        (legacy eah_eV_atom)
+├── bulk_wulff/        part-*.parquet   L5      key = bulk_id        (legacy bulk_wulff)
+└── adsorption/        part-*.parquet   독립    key = configuration_id  ← long
+```
+
+`bulk_stability`와 `adsorption`은 surface 사슬과 **독립**이다. 앞 단계를 기다리지 않고 따로
+채울 수 있다.
+
+### NaN 처리 — 별도 로직이 없다
+
+`build_stability_table()`이 `surface_energy`를 기준으로 left join하므로, 아직 계산하지 않은
+stage의 컬럼은 join miss가 되어 자동으로 `null`이 된다. 채우기 로직이 필요 없다는 것이 이
+구조의 이점이다.
+
+```python
+table = repository.build_stability_table()   # 없는 stage 컬럼은 전부 null
+repository.missing_stages()                  # {"surface_ranking": 12034, "bulk_stability": 340}
+# → 여기 나오는 stage만 다시 실행하면 채워진다
+```
+
+### adsorption만 long인 이유
+
+legacy `property_adsorption.parquet`은 흡착종 4종 × 7필드 = **28컬럼**이라 흡착종이 하나 늘
+때마다 컬럼이 7개 늘어난다. 저장은 "한 행 = 한 configuration"인 long으로 하고, legacy 형태가
+필요할 때만 변환한다. 나머지 세 stage는 컬럼이 고정이라 좁은 wide가 자연스럽다.
+
+```python
+repository.build_adsorption_table(["H", "O", "OH", "OOH"])
+# → E_ads_best_H, E_ads_H(list), converged_H(list), anomaly_H(list),
+#   n_valid_H, is_best_H(list), source_H(list), ... 흡착종마다 7컬럼
+```
+
+### legacy 형식 내보내기
+
+```python
+repository.export_gamma_all(path)      # legacy gamma_all.parquet
+repository.export_bulk_wulff(path)     # legacy bulk_wulff.parquet
+repository.export_stability(path)      # legacy property_stability.parquet
+repository.export_adsorption(path)     # legacy property_adsorption.parquet (wide)
+```
+
+legacy에 있으나 ARCAS 계산으로 만들 수 없는 `eah_eV_atom`(Materials Project energy above
+hull)은 외부 입력이므로 여기서 만들지 않는다.
+
+## 7. 검증 범위
+
+`tests/unit/workflows/test_workflow_layering.py`가 GPU 없이 다음을 고정한다.
+
+- `run_wulff` 시그니처에 `executor`/`backend`/`method`가 없을 것
+- γ가 없을 때 계산하지 않고 부족 목록을 보고할 것
+- bulk 하나 → 전 Miller×termination → γ → Wulff → stability join이 이어질 것
+- Miller마다 best termination이 정확히 하나일 것
+- clean slab 에너지를 모든 configuration이 재사용할 것
+- `E_ads = E_adslab - E_slab - E_ref`가 그대로 성립할 것
+- best가 anomaly code 1-4를 제외할 것
+
+실제 LeMAT bulk 1개(`Ga2Rh10Zr4`)로 19 Miller × termination = 248면이 실패 0으로 통과하는
+것을 확인했다. 실제 SevenNet 수치는 GPU 실증 단계에서 별도로 검증한다.

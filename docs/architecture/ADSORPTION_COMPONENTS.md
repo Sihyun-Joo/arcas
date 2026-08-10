@@ -23,7 +23,7 @@
 ```python
 import numpy as np
 
-from arcas.adsorbates import AdsorbateRepository
+from arcas.adsorption import AdsorbateRepository
 from arcas.adsorption import AdsorptionConfig, find_random_sites, place_adsorbate
 
 config = AdsorptionConfig.from_yaml()  # 실행 시작 시 한 번만 읽는다.
@@ -49,14 +49,14 @@ adsorbate_slab = place_adsorbate(
 src/arcas/
 ├── structures/
 │   ├── tagging.py                  # Slab tag=0/1, surface side 판정
-│   └── validation.py               # normal, vacuum, PBC, periodic-image 검사
+│   └── structure_validation.py     # normal, vacuum, PBC, periodic-image 검사
 │
-├── adsorbates/
+
 │   ├── adsorbate.py                # Adsorbate 구조, SMILES, binding atom
 │   ├── repository.py               # assets의 adsorbate DB 조회 및 변환
 │   └── reference_energies.py       # method 호환성 검사와 원소 조성별 E_ref 합산
 │
-├── calculators/
+├── calculations/
 │   └── registry.py                 # method ID → 계산·reference 설정 조회
 │
 ├── adsorption/
@@ -64,14 +64,14 @@ src/arcas/
 │   ├── sites.py                    # ontop/bridge/hollow 및 Delaunay random site
 │   ├── placement.py                # binding atom/COM 배치, 회전, 높이 이동
 │   ├── collision.py                # covalent radius 기반 overlap 회피
-│   ├── settings.py                 # immutable site/placement YAML 설정
+│   ├── adsorption_config.py        # immutable site/placement YAML 설정
 │   ├── sampling.py                 # 여러 후보, child seed, 개별 성공/실패
-│   └── validation.py               # clearance, periodic image, exact rebuild
+│   └── adsorption_validation.py    # clearance, periodic image, exact rebuild
 │
 ├── workflows/
 │   └── adsorption.py               # placement → simulation → result orchestration
 │
-└── analysis/
+└── properties/
     └── adsorption.py               # anomaly, E_ads, valid minimum 선택
 ```
 
@@ -81,8 +81,8 @@ src/arcas/
 
 | 기존 기능 | ARCAS 위치 | 처리 방침 |
 |---|---|---|
-| Adsorbate 구조, SMILES, binding index | `adsorbates/adsorbate.py` | 명시적 필수값과 검증 추가 |
-| pickle/ID/SMILES 조회 | `adsorbates/repository.py` | legacy pickle reader와 새 schema 분리 |
+| Adsorbate 구조, SMILES, binding index | `adsorption/adsorbate.py` | 명시적 필수값과 검증 추가 |
+| pickle/ID/SMILES 조회 | `storage/adsorbate_repository.py` | legacy pickle reader와 새 schema 분리 |
 | Pymatgen ontop/bridge/hollow | `adsorption/sites.py` | site source/type metadata 기록 |
 | Delaunay random site | `adsorption/sites.py` | xy PBC와 seed를 명시적으로 처리 |
 | binding atom 또는 COM 배치 | `adsorption/placement.py` | mode를 enum/config로 표현 |
@@ -90,10 +90,10 @@ src/arcas/
 | covalent radius collision 회피 | `adsorption/collision.py` | solver 실패와 fallback을 숨기지 않음 |
 | site/angle/z-offset provenance | `AdsorbateSlab` metadata | configuration마다 완전하게 저장 |
 | SOAP configuration dedup | `adsorption/sampling.py` | 후속 기능; 선택 dependency, threshold 기록 |
-| dissociation/desorption/intercalation | `analysis/adsorption.py` | simulation과 독립적인 순수 분석 함수 |
-| 최저 유효 adsorption energy | `analysis/adsorption.py` | raw config 결과와 derived property 분리 |
-| surface normal/vacuum/PBC 검증 | `structures/validation.py` | 모든 Slab에 공통 적용 |
-| adsorbate periodic image 검사 | `adsorption/validation.py` | adsorption configuration에만 적용 |
+| dissociation/desorption/intercalation | `properties/adsorption_energy.py` | simulation과 독립적인 순수 분석 함수 |
+| 최저 유효 adsorption energy | `properties/adsorption_energy.py` | raw config 결과와 derived property 분리 |
+| surface normal/vacuum/PBC 검증 | `structures/structure_validation.py` | 모든 Slab에 공통 적용 |
+| adsorbate periodic image 검사 | `adsorption/adsorption_validation.py` | adsorption configuration에만 적용 |
 
 ## 4. tag와 mobility
 
@@ -147,9 +147,15 @@ AdsorbateSlabConfig(...) 생성
 - legacy와 같이 surface 원자를 면내 3x3로 타일링하고 중앙 cell을 포함하는 삼각형만 사용한다.
 - 각 삼각형에서 같은 수를 표집하는 legacy 분포를 유지하며, 난수는 전달받은
   `numpy.random.Generator`만 사용한다.
-- 흡착종은 완전한 3차원 random rotation 후 center of mass를 site에 맞춘다.
-- 이 mode는 binding atom을 사용하지 않으므로 provenance에 `binding_idx=None`,
-  `placement_anchor="center_of_mass"`를 기록한다.
+- 흡착종은 binding atom을 site에 맞추고, 법선 기준 `heuristic_tilt_cone_deg`(기본 20°) cone
+  안에서만 기울인다. z 회전은 `[0, 360)` 균일, cone 표집은 legacy와 같이
+  `cos(theta) ~ U(cos(cone), 1)`이다. heuristic mode와 완전히 같은 회전 규칙이다.
+- 따라서 provenance에 `placement_anchor="binding_atom"`과 선택된 `binding_idx`를 기록한다.
+- legacy `adslab_v1`에는 center of mass anchor와 완전 3차원 random rotation을 쓰는
+  `mode="random"`이 있지만, production campaign(`04_ASE_relax/adslab/adsorption_energy.py`)은
+  `heuristic`과 `random_site_heuristic_placement`만 사용했다. 즉 COM anchor는 실제 DB 생성에
+  쓰인 적이 없으므로 ARCAS도 구현하지 않는다. 기존 ARCAS 시험 manifest를 재생성할 때만
+  `placement_anchor="center_of_mass"`를 읽어들인다.
 
 ### Collision과 제외한 legacy 확장
 

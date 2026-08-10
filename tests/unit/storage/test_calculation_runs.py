@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-from arcas.calculators import CalculationMethodRegistry
-from arcas.simulations import (
+from arcas.calculations import CalculationMethodRegistry
+from arcas.calculations import (
     CalculationPurpose,
     CalculationTask,
     RelaxationResult,
     RunStatus,
-    SimulationConfig,
+    CalculationConfig,
     SinglePointResult,
     TrajectoryFrame,
     make_calculation_id,
@@ -22,8 +22,8 @@ from arcas.storage import CalculationRunRepository
 from arcas.structures.base import AtomicStructure
 
 
-def _config() -> SimulationConfig:
-    config = SimulationConfig.from_yaml()
+def _config() -> CalculationConfig:
+    config = CalculationConfig.from_yaml()
     return replace(
         config,
         execution=replace(

@@ -1,0 +1,383 @@
+"""흡착 site 탐색과 단일 배치가 공유하는 읽기 전용 YAML 설정."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+
+def _yaml_section(path: Path, section: str) -> Mapping[str, Any]:
+    """YAML 하나를 읽고 요청한 최상위 section만 반환한다.
+
+    입력값은 YAML 경로와 section 이름이고, 출력은 해당 section의 mapping입니다.
+    section이 없거나 dictionary가 아니면 잘못된 설정을 조용히 사용하지 않고
+    ``ValueError``를 냅니다.
+    """
+
+    from arcas.config import load_yaml_mapping
+
+    document = load_yaml_mapping(path)
+    values = document.get(section)
+    if not isinstance(values, dict):
+        raise ValueError(f"YAML must contain a {section!r} mapping: {path}")
+    return values
+
+
+@dataclass(frozen=True, slots=True)
+class SiteConfig:
+    """Site 탐색 알고리즘의 수치 옵션.
+
+    모든 값은 ``configs/adsorption/sites.yaml``에서 읽으며 객체 생성 후 바꿀 수
+    없습니다. 거리 tolerance의 단위는 Å, ``wrap_epsilon_frac``은 무차원입니다.
+    """
+
+    random_oversampling_factor: float
+    inplane_vector_tolerance_A: float
+    coordinate_match_tolerance_A: float
+    wrap_epsilon_frac: float
+    central_cell_tolerance_A: float
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "SiteConfig":
+        """YAML을 한 번 읽어 immutable site 설정을 반환한다.
+
+        ``path=None``이면 ARCAS 기본 ``configs/adsorption/sites.yaml``을 읽습니다.
+        사용자 경로를 넘기면 같은 schema의 다른 설정을 사용할 수 있습니다.
+        """
+
+        from arcas.config import default_config_path
+
+        source = default_config_path("adsorption/sites.yaml") if path is None else Path(path)
+        values = _yaml_section(source, "sites")
+        return cls(
+            random_oversampling_factor=float(values["random_oversampling_factor"]),
+            inplane_vector_tolerance_A=float(values["inplane_vector_tolerance_A"]),
+            coordinate_match_tolerance_A=float(values["coordinate_match_tolerance_A"]),
+            wrap_epsilon_frac=float(values["wrap_epsilon_frac"]),
+            central_cell_tolerance_A=float(values["central_cell_tolerance_A"]),
+        )
+
+    def __post_init__(self) -> None:
+        """표집 배수와 모든 tolerance가 양수인지 자동 검사한다."""
+
+        if self.random_oversampling_factor <= 0.0:
+            raise ValueError("random_oversampling_factor must be positive")
+        tolerances = (
+            self.inplane_vector_tolerance_A,
+            self.coordinate_match_tolerance_A,
+            self.wrap_epsilon_frac,
+            self.central_cell_tolerance_A,
+        )
+        if min(tolerances) <= 0.0:
+            raise ValueError("site tolerances must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementConfig:
+    """흡착종 한 개를 site 한 곳에 배치할 때 사용하는 설정."""
+
+    interstitial_gap_A: float
+    min_vacuum_after_adsorption_A: float
+    heuristic_tilt_cone_deg: float
+    normal_magnitude_tolerance_A2: float
+    unit_vector_tolerance: float
+    fsolve_initial_guess_multiplier: float
+    fsolve_xtol: float
+    fsolve_max_evaluations: int
+    geometry_tolerance_A: float
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "PlacementConfig":
+        """YAML을 한 번 읽어 immutable placement 설정을 반환한다.
+
+        입력 ``path``를 생략하면 기본 placement YAML을 사용합니다. 반환 객체를
+        여러 site 배치에 반복해서 전달하면 각 함수가 YAML을 다시 읽지 않습니다.
+        """
+
+        from arcas.config import default_config_path
+
+        source = (
+            default_config_path("adsorption/placement.yaml")
+            if path is None
+            else Path(path)
+        )
+        values = _yaml_section(source, "placement")
+        return cls(
+            interstitial_gap_A=float(values["interstitial_gap_A"]),
+            min_vacuum_after_adsorption_A=float(
+                values["min_vacuum_after_adsorption_A"]
+            ),
+            heuristic_tilt_cone_deg=float(values["heuristic_tilt_cone_deg"]),
+            normal_magnitude_tolerance_A2=float(
+                values["normal_magnitude_tolerance_A2"]
+            ),
+            unit_vector_tolerance=float(values["unit_vector_tolerance"]),
+            fsolve_initial_guess_multiplier=float(
+                values["fsolve_initial_guess_multiplier"]
+            ),
+            fsolve_xtol=float(values["fsolve_xtol"]),
+            fsolve_max_evaluations=int(values["fsolve_max_evaluations"]),
+            geometry_tolerance_A=float(values["geometry_tolerance_A"]),
+        )
+
+    def __post_init__(self) -> None:
+        """거리·수치 옵션과 각도 범위를 자동 검사한다."""
+
+        if self.interstitial_gap_A < 0.0:
+            raise ValueError("interstitial_gap_A cannot be negative")
+        positive = (
+            self.min_vacuum_after_adsorption_A,
+            self.normal_magnitude_tolerance_A2,
+            self.unit_vector_tolerance,
+            self.fsolve_initial_guess_multiplier,
+            self.fsolve_xtol,
+            self.geometry_tolerance_A,
+        )
+        if min(positive) <= 0.0:
+            raise ValueError("placement lengths and solver settings must be positive")
+        if not 0.0 <= self.heuristic_tilt_cone_deg <= 180.0:
+            raise ValueError("heuristic_tilt_cone_deg must be between 0 and 180")
+        if self.fsolve_max_evaluations < 1:
+            raise ValueError("fsolve_max_evaluations must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class SamplingConfig:
+    """여러 site와 augmentation을 순회하는 상위 sampling 설정."""
+
+    num_random_sites: int
+    num_augmentations_per_site: int
+    soap_cosine_distance_threshold: float
+    soap_cutoff_A: float
+    soap_radial_basis_size: int
+    soap_max_angular_degree: int
+    soap_random_pool_factor: int
+    soap_max_random_pool_tries: int
+    soap_vector_norm_epsilon: float
+    soap_allow_count_fallback: bool
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "SamplingConfig":
+        """sampling YAML을 한 번 읽어 immutable 설정을 반환한다."""
+
+        from arcas.config import default_config_path
+
+        source = (
+            default_config_path("adsorption/sampling.yaml")
+            if path is None
+            else Path(path)
+        )
+        values = _yaml_section(source, "sampling")
+        return cls(
+            num_random_sites=int(values["num_random_sites"]),
+            num_augmentations_per_site=int(values["num_augmentations_per_site"]),
+            soap_cosine_distance_threshold=float(
+                values["soap_cosine_distance_threshold"]
+            ),
+            soap_cutoff_A=float(values["soap_cutoff_A"]),
+            soap_radial_basis_size=int(values["soap_radial_basis_size"]),
+            soap_max_angular_degree=int(values["soap_max_angular_degree"]),
+            soap_random_pool_factor=int(values["soap_random_pool_factor"]),
+            soap_max_random_pool_tries=int(values["soap_max_random_pool_tries"]),
+            soap_vector_norm_epsilon=float(values["soap_vector_norm_epsilon"]),
+            soap_allow_count_fallback=bool(values["soap_allow_count_fallback"]),
+        )
+
+    def __post_init__(self) -> None:
+        """site 수와 augmentation 수가 모두 양의 정수인지 검사한다."""
+
+        if self.num_random_sites < 1:
+            raise ValueError("num_random_sites must be positive")
+        if self.num_augmentations_per_site < 1:
+            raise ValueError("num_augmentations_per_site must be positive")
+        if self.soap_cosine_distance_threshold < 0.0:
+            raise ValueError("SOAP cosine distance threshold cannot be negative")
+        if self.soap_cutoff_A <= 0.0 or self.soap_vector_norm_epsilon <= 0.0:
+            raise ValueError("SOAP cutoff and vector epsilon must be positive")
+        if self.soap_radial_basis_size < 1 or self.soap_max_angular_degree < 0:
+            raise ValueError("SOAP basis sizes must be non-negative and non-empty")
+        if self.soap_random_pool_factor < 1 or self.soap_max_random_pool_tries < 1:
+            raise ValueError("SOAP random-pool controls must be positive integers")
+
+
+@dataclass(frozen=True, slots=True)
+class AdsorptionValidationConfig:
+    """배치 후 geometry 및 저장 전 재생성 검증 설정."""
+
+    clearance_tolerance_A: float
+    periodic_image_tolerance_A: float
+    verify_exact_rebuild_before_persist: bool
+
+    @classmethod
+    def from_yaml(
+        cls,
+        path: str | Path | None = None,
+    ) -> "AdsorptionValidationConfig":
+        """validation YAML을 한 번 읽어 immutable 설정을 반환한다."""
+
+        from arcas.config import default_config_path
+
+        source = (
+            default_config_path("adsorption/adsorption_validation.yaml")
+            if path is None
+            else Path(path)
+        )
+        values = _yaml_section(source, "adsorption_validation")
+        return cls(
+            clearance_tolerance_A=float(values["clearance_tolerance_A"]),
+            periodic_image_tolerance_A=float(
+                values["periodic_image_tolerance_A"]
+            ),
+            verify_exact_rebuild_before_persist=bool(
+                values["verify_exact_rebuild_before_persist"]
+            ),
+        )
+
+    def __post_init__(self) -> None:
+        """두 Cartesian tolerance가 양수인지 검사한다."""
+
+        if min(
+            self.clearance_tolerance_A,
+            self.periodic_image_tolerance_A,
+        ) <= 0.0:
+            raise ValueError("adsorption validation tolerances must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class AdsorptionAnomalyConfig:
+    """흡착 relaxation 뒤의 anomaly 판정에 쓰는 읽기 전용 설정.
+
+    앞의 네 값은 legacy production DB의 code 1–3을 재현합니다. 뒤의 두 값은
+    fairchem의 surface reconstruction(code 4) 연결성 판정을 명시적으로 고정합니다.
+    길이 단위는 Å이고 ``*_multiplier``는 무차원입니다.
+    """
+
+    initial_bond_cutoff_multiplier: float
+    dissociation_break_multiplier: float
+    desorption_height_A: float
+    intercalation_depth_A: float
+    surface_reconstruction_cutoff_multiplier: float
+    neighborlist_skin_A: float
+
+    @classmethod
+    def from_yaml(
+        cls,
+        path: str | Path | None = None,
+    ) -> "AdsorptionAnomalyConfig":
+        """anomaly YAML을 한 번 읽어 immutable 설정을 반환한다.
+
+        ``path=None``이면 ``configs/adsorption/anomalies.yaml``을 사용합니다. 실행
+        시작 시 한 번 만든 객체를 모든 configuration 판정에 반복해서 전달합니다.
+        """
+
+        from arcas.config import default_config_path
+
+        source = (
+            default_config_path("adsorption/anomalies.yaml")
+            if path is None
+            else Path(path)
+        )
+        values = _yaml_section(source, "anomalies")
+        return cls(
+            initial_bond_cutoff_multiplier=float(
+                values["initial_bond_cutoff_multiplier"]
+            ),
+            dissociation_break_multiplier=float(
+                values["dissociation_break_multiplier"]
+            ),
+            desorption_height_A=float(values["desorption_height_A"]),
+            intercalation_depth_A=float(values["intercalation_depth_A"]),
+            surface_reconstruction_cutoff_multiplier=float(
+                values["surface_reconstruction_cutoff_multiplier"]
+            ),
+            neighborlist_skin_A=float(values["neighborlist_skin_A"]),
+        )
+
+    def __post_init__(self) -> None:
+        """거리와 multiplier가 물리적으로 사용할 수 있는 범위인지 검사한다."""
+
+        positive = (
+            self.initial_bond_cutoff_multiplier,
+            self.dissociation_break_multiplier,
+            self.desorption_height_A,
+            self.intercalation_depth_A,
+            self.surface_reconstruction_cutoff_multiplier,
+        )
+        if min(positive) <= 0.0:
+            raise ValueError("adsorption anomaly thresholds must be positive")
+        if self.neighborlist_skin_A < 0.0:
+            raise ValueError("neighborlist_skin_A cannot be negative")
+
+
+@dataclass(frozen=True, slots=True)
+class AdsorptionConfig:
+    """실행 시작 시 한 번 읽어 전체 adsorption 파이프라인에 전달할 설정."""
+
+    sites: SiteConfig
+    placement: PlacementConfig
+    sampling: SamplingConfig
+    validation: AdsorptionValidationConfig
+    anomalies: AdsorptionAnomalyConfig
+
+    @classmethod
+    def from_yaml(cls, root: str | Path | None = None) -> "AdsorptionConfig":
+        """``configs`` 루트에서 adsorption YAML들을 각각 한 번 읽는다.
+
+        입력 ``root``는 ``adsorption/``을 포함하는 설정 루트입니다. 출력은 중첩된
+        frozen dataclass라 실행 도중 값이 우연히 바뀌지 않습니다.
+        """
+
+        from arcas.config import config_root
+
+        base = config_root() if root is None else Path(root)
+        adsorption = base / "adsorption"
+        return cls(
+            sites=SiteConfig.from_yaml(adsorption / "sites.yaml"),
+            placement=PlacementConfig.from_yaml(adsorption / "placement.yaml"),
+            sampling=SamplingConfig.from_yaml(adsorption / "sampling.yaml"),
+            validation=AdsorptionValidationConfig.from_yaml(
+                adsorption / "adsorption_validation.yaml"
+            ),
+            anomalies=AdsorptionAnomalyConfig.from_yaml(
+                adsorption / "anomalies.yaml"
+            ),
+        )
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "AdsorptionConfig":
+        """manifest의 config snapshot에서 같은 immutable 설정을 복원한다.
+
+        schema v2 manifest에는 anomaly와 SOAP 선택값이 없었습니다. 두 값은 당시 구조
+        좌표 생성에는 관여하지 않았으므로, 오래된 구조를 재생성할 때만 현재 기본값을
+        채워 읽습니다. 새 manifest는 모든 section을 그대로 저장합니다.
+        """
+
+        required = {"sites", "placement", "sampling", "validation"}
+        missing = sorted(required.difference(values))
+        if missing:
+            raise ValueError(f"adsorption config snapshot is missing sections: {missing}")
+        from dataclasses import asdict
+
+        defaults = cls.from_yaml()
+        sampling_values = {
+            **asdict(defaults.sampling),
+            **dict(values["sampling"]),
+        }
+        anomaly_values = dict(
+            values.get("anomalies", asdict(defaults.anomalies))
+        )
+        return cls(
+            sites=SiteConfig(**dict(values["sites"])),
+            placement=PlacementConfig(**dict(values["placement"])),
+            sampling=SamplingConfig(**sampling_values),
+            validation=AdsorptionValidationConfig(**dict(values["validation"])),
+            anomalies=AdsorptionAnomalyConfig(**anomaly_values),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Parquet metadata에 저장 가능한 plain dictionary snapshot을 반환한다."""
+
+        from dataclasses import asdict
+
+        return asdict(self)

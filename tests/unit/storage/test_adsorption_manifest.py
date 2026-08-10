@@ -7,14 +7,8 @@ import pytest
 from ase import Atoms
 from ase.build import fcc111
 
-from arcas.adsorbates import Adsorbate
-from arcas.adsorption import (
-    AdsorptionConfig,
-    SamplingResult,
-    SamplingStatus,
-    Site,
-    sample_adsorbate_slabs,
-)
+from arcas.adsorption import Adsorbate
+from arcas.adsorption import AdsorptionConfig, SamplingResult, SamplingStatus, Site, sample_adsorbate_slabs
 from arcas.storage import AdsorptionManifestRepository
 from arcas.structures import Slab
 

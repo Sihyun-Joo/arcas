@@ -47,16 +47,25 @@ def test_adsorption_repeat_uses_normal_c_height(primitive_plane: PrimitivePlane)
     assert adsorption_repeat(primitive_plane.to_atoms(), config) == (2, 2, 4)
 
 
-def test_gamma_repeat_uses_legacy_c_vector_length(
+def test_gamma_repeat_uses_surface_normal_height_not_c_length(
     primitive_plane: PrimitivePlane,
 ) -> None:
+    """gamma도 adsorption과 같이 법선 높이 ``c_z``를 쓴다(2026-08-06 결정).
+
+    legacy ``slab_gamma_v4``는 ``|c|``를 썼지만, 기울어진 c에서 ``|c| > c_z``라
+    목표 두께보다 얇은 slab이 만들어진다. 물리적으로 옳은 ``c_z``로 바꿨으므로
+    이 케이스에서 legacy(2회)와 ARCAS(4회)의 반복 수가 의도적으로 다르다.
+    """
+
     config = SlabBuildConfig(min_ab_A=8.0, min_thickness_A=10.0, vacuum_A=15.0)
     atoms = primitive_plane.to_atoms()
     cell = atoms.cell.array.copy()
     cell[2] = [4.0, 0.0, 3.0]  # |c|=5 Å이지만 surface-normal 높이는 3 Å다.
     atoms.set_cell(cell, scale_atoms=False)
 
-    assert gamma_repeat(atoms, config) == (1, 1, 2)
+    assert gamma_repeat(atoms, config) == (1, 1, 4)  # ceil(10/3) = 4, legacy는 ceil(10/5)=2
+    # 같은 cell에서 adsorption의 z 반복과 정확히 같아야 한다.
+    assert gamma_repeat(atoms, config)[2] == adsorption_repeat(atoms, config)[2]
 
 
 @pytest.mark.parametrize("purpose", [SlabPurpose.ADSORPTION, SlabPurpose.GAMMA])

@@ -8,7 +8,7 @@ from typing import Iterator
 
 import numpy as np
 
-from arcas.adsorbates import Adsorbate
+from arcas.adsorption.adsorbate import Adsorbate
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
 from arcas.adsorption.collision import (
     CollisionSolverError,
@@ -16,9 +16,9 @@ from arcas.adsorption.collision import (
 )
 from arcas.adsorption.deduplication import deduplicate_adsorbate_slabs
 from arcas.adsorption.placement import place_adsorbate
-from arcas.adsorption.settings import AdsorptionConfig
+from arcas.adsorption.adsorption_config import AdsorptionConfig
 from arcas.adsorption.sites import Site, find_heuristic_sites, find_random_sites
-from arcas.adsorption.validation import validate_adsorbate_slab_geometry
+from arcas.adsorption.adsorption_validation import validate_adsorbate_slab_geometry
 from arcas.structures import Slab, SlabPurpose
 
 
@@ -216,7 +216,7 @@ def sample_adsorbate_slabs(
     if slab.purpose is not SlabPurpose.ADSORPTION:
         raise ValueError("adsorption sampling requires Slab purpose='adsorption'")
     if not isinstance(adsorbate, Adsorbate):
-        raise TypeError("adsorbate must be arcas.adsorbates.Adsorbate")
+        raise TypeError("adsorbate must be arcas.adsorption.Adsorbate")
     cfg = config or AdsorptionConfig.from_yaml()
     if not isinstance(base_seed, (int, np.integer)) or int(base_seed) < 0:
         raise ValueError("base_seed must be a non-negative integer")

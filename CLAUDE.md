@@ -1,0 +1,284 @@
+# CLAUDE.md
+
+이 파일은 `18_ARCAS_package`에서 작업할 때 Claude Code가 따라야 할 지침이다.
+상위 `/home/users/sihyun/CLAUDE.md`(워크스페이스 전역)보다 이 파일이 우선한다.
+
+---
+
+## 0. 코드 대원칙 — 예외 없음
+
+```
+[0] 처음 보는 사람이 알아볼 수 있을 정도로 기능 구현 설명 등 각주 필수.
+[1] 물리적 상수 하드코딩 금지. tolerance 같은 값도.
+    config 에 yaml 형식으로 따로 빼두고 수정 가능하게끔 할 것.
+[2] 같은 기능 함수 중복 작성 금지.
+    디렉토리 구조와 코드 hierarchy 에 맞게끔 함수, 클래스 작성.
+[3] 기존 adslab 혹은 사용했던 코드를 존중하나(로직 최대한 따라감),
+    불필요한 모드들은 과감히 지우기. 필요하다고 판단되면 그때 추가.
+    최대한 심플하고 컴팩트해야 함.
+[4] 우리가 정의한 용어에 혼동됨 방지.
+[5] conda env = "multi" 활용. python 버전 다름 이슈 방지. 
+    필요한 패키지 있으면 여기에 깔아도 됨.
+```
+
+**[0] 각주는 한국어로, "무엇을 하는가"가 아니라 "왜 이렇게 하는가"를 쓴다.**
+docstring 형식은 기존 모듈을 그대로 따른다 — `입력값` / `기능` / `반환값` / `오류` / `주의` 절.
+
+---
+
+## 1. 협업 규칙
+
+- **응답은 한국어.**
+- **혼자 결정하지 않는다.** 여러 계보에서 가져올 수 있는 선택지가 있거나 새 결정이
+  필요하면 진행하지 말고 끊고 상의한다. 특히 물리 정책·스키마·계층 구조 변경.
+- **측정하고 말한다.** "아마", "대체로" 대신 실제 데이터로 세어서 숫자로 보고한다.
+  legacy DB가 옆에 있으므로 대조 가능한 주장은 반드시 대조한다.
+- **`docs/AI_HANDOFF_AND_DESIGN_REVIEW.md`는 사용자가 직접 고친다.**
+  AI는 비판적으로 검토한 뒤 "수용할 것"과 "따르지 말아야 할 것"을 보고만 한다.
+- 기존 파일을 크게 바꾸기 전에 사본을 확보하거나 git 상태를 확인한다.
+
+### 건드리면 안 되는 것
+
+| 대상 | 이유 |
+|---|---|
+| `/home/users/sihyun/03_GEN/17_DB_reconsturction/**` | legacy 아카이브. 읽기 전용 |
+| `assets/models/sevennet/*.pth` (~296 MB) | 대용량 자산. 이동·삭제 금지 |
+| `assets/databases/**` | bulk/adsorbate ASE DB |
+
+---
+
+## 2. 환경과 명령
+
+```bash
+cd /home/users/sihyun/03_GEN/18_ARCAS_package
+
+.venv/bin/python -m pytest tests -q          # 전체 (현재 183 passed, GPU 불필요)
+.venv/bin/python -m pytest tests/unit/properties -q
+```
+
+**`.venv/bin/python`을 쓴다.** 다른 conda 환경에는 `arcas`가 설치돼 있지 않다.
+(`multi` 환경에는 pyarrow/pandas가 있어 legacy parquet 조회용으로만 쓸 수 있다.)
+
+빌드 단계·린터·포매터는 없다. `pyproject.toml`의 선택 의존성:
+`test`, `soap`(dscribe), `gpu`(torch/sevenn).
+
+`scripts/validation_with_legacy/*.py`는 수백만 행을 훑거나 GPU를 쓴다.
+**요청 없이 실행하지 않는다.**
+
+---
+
+## 3. 계층 — 테스트가 강제한다
+
+```
+config        ← 모두가 import 하는 leaf. 아무것도 import 하지 않는다
+structures    → config
+properties    → config, structures
+calculations  → config, structures
+adsorption    → config, properties, structures
+storage       → adsorption, calculations, config, properties, structures
+workflows     → adsorption, calculations, properties, storage, structures
+```
+
+`tests/unit/structures/test_layering.py`가 규칙 5개를 자동 검사한다.
+
+```
+1. 패키지 사이 양방향 의존 금지
+2. structure_config 는 leaf 모듈
+3. 모듈 양방향은 ALLOWED_FACADE_PAIRS 에 등록된 facade 3쌍만
+4. 파일명 중복 금지 + 모듈이 패키지 이름을 가리지 않기
+5. 재수출 우회 import 금지 (심볼은 정의한 모듈에서 직접 import)
+```
+
+허용된 facade 3쌍 — 구조 객체의 메서드가 변환 모듈을 지연 import 하는 경우다.
+
+```
+builders      ↔ primitive_plane    PrimitivePlane.build_slab()
+bulk          ↔ orientation        Bulk.orient()
+oriented_bulk ↔ terminations       OrientedBulk.build_terminations()
+```
+
+### 양방향 무지(two-directional ignorance)
+
+- `workflows`는 **물리 공식을 모른다.** 무엇을 어떤 순서로 계산할지만 정한다.
+  γ 공식은 `properties.gamma`에만, E_ads는 `properties.adsorption_energy`에만,
+  hull 거리 정의는 `properties.wulff`에만 있다.
+- `properties`는 **GPU·batch·OOM을 모른다.** `run_wulff` 시그니처에 `executor`가
+  없는 것이 주석이 아니라 강제 수단이다.
+- `storage`는 물리 정의를 직접 쓰지 않고 `properties`에 위임한다.
+
+---
+
+## 4. 디렉터리 역할
+
+```
+src/arcas/
+├── config/        패키지 동봉 파일을 찾고(loader) 식별한다(checksums). leaf
+├── structures/    Bulk → OrientedBulk → PrimitivePlane → Slab   깨끗한 표면 사슬만
+├── adsorption/    Adsorbate, AdsorbateSlab, site 탐색·배치·sampling·dedup·이상 판정
+├── properties/    γ, E_ads, Wulff, hull 거리, EAH       ← 물리 공식은 전부 여기
+├── calculations/  method registry, SevenNet, 세 실행기, batch profile, trajectory
+├── storage/       ASE DB 읽기, Parquet part dataset, property stage, 기준 데이터 repository
+└── workflows/     end-to-end 오케스트레이션만
+```
+
+패키지는 **7개**다. 늘리기 전에 기존 것에 들어갈 자리가 정말 없는지 먼저 확인한다.
+
+| 디렉터리 | 내용 |
+|---|---|
+| `configs/` | 모든 상수·tolerance의 YAML. 대원칙 [1]의 실체 |
+| `assets/` | 모델 가중치, ASE DB, lookup 표 |
+| `docs/` | 설계 결정과 구조 문서 |
+| `scripts/validation_with_legacy/` | legacy DB 대조 (일회성) |
+| `tests/` | unit + integration |
+
+---
+
+## 5. 이름 규칙 — 파일명이 패키지 전체에서 유일해야 한다
+
+같은 이름의 파일이 여러 패키지에 있으면 `settings.py`가 넷이 되어 어느 것인지 알 수 없다.
+그래서 **접두사를 붙여 전역 유일**하게 한다.
+
+| 접미사 | 뜻 | 예 |
+|---|---|---|
+| `*_config.py` | typed config dataclass | `structure_config.py`, `property_config.py` |
+| `*_repository.py` | 저장소 접근 | `bulk_repository.py`, `property_repository.py` |
+| `*_run.py` | workflow 진입점 | `wulff_run.py`, `adsorption_run.py` |
+| `*_identifiers.py` | ID 생성 규칙 | `structure_identifiers.py` |
+| `*_results.py` | 결과 dataclass | `calculation_results.py` |
+
+**클래스 이름에는 접두사를 붙이지 않는다** (`SlabBuildConfig`은 그대로).
+개념의 주인인 모듈은 접두사 없이 둔다 (`structures/bulk.py`, `properties/wulff.py`).
+
+---
+
+## 6. 도메인 규약 — 혼동 방지 (대원칙 [4])
+
+### 단위
+
+**저장하는 γ의 단위는 예외 없이 J/m²다.** 그래서 컬럼·필드 이름에 단위를 붙이지 않고
+`gamma`라고만 쓴다. eV/Å²는 `properties/gamma.py` 안의 중간 계산에만 나타났다 사라진다.
+변환 상수 `eV_A2_to_J_m2 = 16.02176634`는 SI 2019 정의값이다.
+**`ase.units`로 대체하지 말 것** — CODATA 2014 값이라 8번째 자리부터 다르다.
+
+### 구조 계보와 ID
+
+```
+Bulk → OrientedBulk(= bulk + miller) → PrimitivePlane(= + termination) → Slab
+surface_id = bulk_id + miller + t_idx     t_idx 는 1 부터 시작 (legacy term_idx 는 0 부터)
+```
+
+### property stage — 한 번에 채울 수 없다
+
+```
+L0 구조만 있으면          surface_id, bulk_id, miller, area_A2
+L1 bulk single-point      E_bulk_per_atom_eV
+L2 slab single-point      E_slab_eV
+L3 L1+L2 산술             gamma
+L4 (bulk,miller) 집계     gamma_min_in_miller, is_best_termination
+L5 bulk 전체 Wulff        wulff_ok, gamma_hull, ...
+```
+
+stage 마다 독립된 **append-only Parquet part dataset**에 쓰고 조회할 때 join 한다.
+안 채운 stage는 join miss로 자동 null이 된다. `PROPERTY_SCHEMA_VERSION`을 바꾸면
+기존 part를 못 읽으므로 스키마 변경 시 반드시 올린다.
+
+### γ 와 Wulff 정책
+
+- 대표 termination 선택 규칙은 `properties.wulff.representative_order_key` **한 곳에만** 있다.
+  L4와 L5가 반드시 같은 답을 내야 하기 때문이다.
+- **음수 γ를 지우지 않는다.** 값은 남기고 그 bulk의 Wulff 구성만 거부한다
+  (`wulff_ok=False`, `fail_reason="negative_gamma"`). 최소 γ 문턱값은 없다.
+- **저장은 원값, 판정에만 허용오차.** `gah_termination`/`gah_miller`/`gamma_above_hull`은
+  반올림 없이 저장하고, `is_surface_on_wulff`·`is_best_termination` 같은 boolean을 만들 때만
+  `on_wulff_tolerance_J_m2`·`tie_tolerance_J_m2`(각 1e-4)를 쓴다.
+- Wulff 실패는 예외가 아니라 **row**로 남긴다. 그래야 "아직 계산 안 함"과
+  "계산했지만 성립 안 함"이 구분된다.
+
+### 계산 실행기 세 가지
+
+```
+single_point_without_forces   force 불필요 (γ 생산 경로)
+single_point_with_forces
+relaxation                    ASE BFGS
+```
+
+modal 주의: SevenNet omni의 `mpa` = PBE, `oc20` = RPBE.
+hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈금이 맞는다.
+
+---
+
+## 7. 문서 지도
+
+| 문서 | 언제 읽나 |
+|---|---|
+| `docs/PROJECT_GUIDE.md` | 전체 목표·용어·미결 사항. **구현 전 필독** |
+| `docs/STRUCTURE_DECISIONS.md` | 구조 생성 결정과 그 근거 |
+| `docs/architecture/STRUCTURE_PIPELINE.md` | Bulk→Slab 파이프라인 |
+| `docs/architecture/WORKFLOWS.md` | workflow 계층, property stage, γ/Wulff 정책 |
+| `docs/architecture/ADSORPTION_COMPONENTS.md` | 흡착 구성요소 |
+| `docs/architecture/CALCULATION_EXECUTION.md` | 실행기와 batch |
+| `docs/decisions/` | legacy 호환·termination 계보 |
+
+**결정을 내렸으면 해당 문서에 근거와 함께 기록한다.** 코드만 바꾸고 끝내지 않는다.
+
+---
+
+## 8. 작업 체크리스트
+
+새 코드를 넣기 전에:
+
+- [ ] 같은 일을 하는 함수가 이미 있는가 (`grep`으로 확인) — 대원칙 [2]
+- [ ] 상수·tolerance를 코드에 박지 않고 `configs/*.yaml`에 뺐는가 — 대원칙 [1]
+- [ ] 한국어 docstring에 **왜**를 적었는가 — 대원칙 [0]
+- [ ] 파일명이 패키지 전체에서 유일한가
+- [ ] 계층 방향을 지켰는가 (`pytest tests/unit/structures/test_layering.py`)
+- [ ] 새 동작을 고정하는 테스트를 추가했는가
+- [ ] legacy와 대조 가능한 변경이면 실제로 대조했는가
+
+---
+
+## `unstable_gamma_hull_neighbors` 추가 (2026-08-10)
+
+`bulk_wulff` stage 에 열 하나를 더했다. **legacy v5 는 30열, 이제 31열이다** (사용자 승인).
+
+### 왜
+
+Wulff 에 **나타나지 않는** 면은 그 면을 빼도 다면체가 변하지 않으므로, 이웃만으로 만든 hull
+이 전체 hull 과 같다. **계산으로 확인된 항등식**이다(legacy off-wulff 332,447건 최대 차이 0.0,
+우리 export 18,693,990행에서도 0.0). 그래서 예전에는 저장하지 않고 `flatten_by_miller` 가
+그때그때 만들어 썼다.
+
+그런데 그러면 **stage 를 직접 읽는 소비자는 그 열이 비어 보여** 항등식을 스스로 알아야 한다.
+채워 두면 stable/unstable 을 나누지 않고 한 열만 읽으면 된다.
+
+### 고친 곳 넷
+
+```text
+properties/wulff.py  성공 경로(~630)   else: 로 unstable_gamma_hull 을 복사
+properties/wulff.py  실패 경로(~415)   빈 list 로 채움 (null 이 아니라 [])
+properties/wulff.py  flatten_by_miller  저장된 열을 읽되, 없으면 항등식으로 되돌림
+storage/property_repository.py          _bulk_wulff_schema 에 열 추가
++ 주석 2곳(:190 :278) 갱신 — "저장하지 않아도 된다" → "복사로 채운다"
+```
+
+⚠️ **`neighbor_hulls` 는 stable 인덱스에만 채워져 있다** (`np.flatnonzero(stable)` 루프).
+unstable 까지 진짜로 구하려면 면마다 `WulffShape` 를 다시 지어야 해서 비싸다 — 그 루프가
+`--step wulff` 47.5분의 대부분이다. **복사로 채우는 것이 옳고 비용이 0 이다.**
+
+### 검증
+
+```text
+186 tests 통과 (회귀 없음)
+새 열 == unstable_gamma_hull  ✅   실패 경로 → []  ✅   flatten_by_miller 가 읽음 ✅
+기존 산출물 재생성 불필요 — 값이 안 바뀌므로. 열만 채우면 된다 (2분 패치)
+```
+
+### `write_stage` 는 스키마 변경에 관대하다
+
+```python
+prepared = [{**{name: None for name in schema.names}, ..., **dict(row)}]
+unexpected = set(prepared[0]) - set(schema.names)   # 모르는 열만 오류
+```
+
+없는 열은 `None` 으로 채우고 **모르는 열만** 거부한다. 그래서 스키마에 열을 더해도 그 열을
+안 주는 기존 writer 가 안 깨진다 — 대신 `null` 이 되므로 위 ①② 를 같이 해야 `[]` 가 된다.

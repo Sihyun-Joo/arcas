@@ -20,9 +20,9 @@ export ARCAS_CONFIG_ROOT="${PROJECT_ROOT}/configs"
 
 if [[ "${MODE}" == "adsorb" ]]; then
     SHARD=${SLURM_ARRAY_TASK_ID:?adsorb mode requires a Slurm array task ID}
-    exec "${PYTHON_BIN}" "${PROJECT_ROOT}/scripts/validation/run_reference_campaign.py" \
+    exec "${PYTHON_BIN}" "${PROJECT_ROOT}/scripts/validation_with_legacy/compare_reference_campaign.py" \
         --campaign "${CAMPAIGN_CONFIG}" adsorb --shard "${SHARD}"
 fi
 
-exec "${PYTHON_BIN}" "${PROJECT_ROOT}/scripts/validation/run_reference_campaign.py" \
+exec "${PYTHON_BIN}" "${PROJECT_ROOT}/scripts/validation_with_legacy/compare_reference_campaign.py" \
     --campaign "${CAMPAIGN_CONFIG}" "${MODE}"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import MappingProxyType
+
 import numpy as np
 import pytest
 from ase import Atoms
@@ -7,7 +9,8 @@ from ase.build import bulk as ase_bulk
 from pymatgen.core import Lattice, Structure
 
 from arcas.structures import Bulk, OrientedBulk, StructureConfig, TerminationConfig
-from arcas.structures.orientation import _reduce_inplane, canonicalize_periodic_c_origin
+from arcas.structures.canonicalize import canonicalize_periodic_c_origin
+from arcas.structures.orientation import _reduce_inplane
 
 
 def _manual_oriented_bulk() -> OrientedBulk:
@@ -96,22 +99,73 @@ def test_inplane_reduction_allows_negative_determinant_and_preserves_normal() ->
     assert np.dot(np.cross(matrix[0], matrix[1]), original_normal) > 0.0
 
 
-def test_sparse_t_idx_preserves_merged_atom_rank() -> None:
-    result = _manual_oriented_bulk().build_terminations(
-        TerminationConfig(
-            height_tolerance_A=0.2,
-            grouping="greedy_from_top_representative",
-            ranking_decimals=12,
-            equivalence_decimals=10,
-            top_endpoint_tolerance_A=1.0e-8,
-        )
+def _layer_top_config(token: str = "t") -> TerminationConfig:
+    """legacy 계보(원자층 cut) 설정. 재현 대조에만 쓴다."""
+
+    return TerminationConfig(
+        height_tolerance_A=0.2,
+        grouping="greedy_from_top_representative",
+        ranking_decimals=12,
+        equivalence_decimals=10,
+        top_endpoint_tolerance_A=1.0e-8,
+        scan="layer_top",
+        scan_tolerance_A=MappingProxyType({"layer_top": 0.2, "mid_gap": 0.01}),
+        height_decimals=9,
+        surface_id_token=token,
     )
 
-    assert [plane.t_idx for plane in result.primitive_planes] == [1, 2, 3, 5]
-    rank_four = next(item for item in result.candidates if item.candidate_rank == 4)
-    assert rank_four.group_representative_rank == 3
-    assert rank_four.skip_reason == "merged_height"
+
+def _mid_gap_config() -> TerminationConfig:
+    """채택된 계보(간격 중점 cut) 설정."""
+
+    return TerminationConfig(
+        height_tolerance_A=0.2,
+        grouping="greedy_from_top_representative",
+        ranking_decimals=12,
+        equivalence_decimals=10,
+        top_endpoint_tolerance_A=1.0e-8,
+        scan="mid_gap",
+        scan_tolerance_A=MappingProxyType({"layer_top": 0.2, "mid_gap": 0.01}),
+        height_decimals=9,
+        surface_id_token="c",
+    )
+
+
+def test_t_idx_is_dense_and_top_layer_ranks_survive_in_metadata() -> None:
+    """``t_idx`` 는 자른 위치 순서대로 1부터 조밀하게 붙는다 (2026-08-08 변경).
+
+    예전에는 "가장 위 원자의 candidate_rank" 라는 희소 번호였다. 그것은 원자층 위에서
+    자른다는 전제에서만 뜻이 있는 번호라, 중점 cut 에서는 쓸 수 없다. 병합된 원자의 rank 는
+    ``metadata['candidate_group_ranks']`` 에 그대로 남는다.
+    """
+
+    result = _manual_oriented_bulk().build_terminations(_layer_top_config())
+
+    assert [plane.t_idx for plane in result.primitive_planes] == [1, 2, 3, 4]
+    assert [round(plane.shift, 6) for plane in result.primitive_planes] == [
+        0.5,
+        0.7,
+        0.8,
+        0.9,
+    ]
+    # 0.2 Å 안에 있는 rank 4 는 rank 3 절단의 표면 층에 함께 들어간다.
     assert result.primitive_planes[2].metadata["candidate_group_ranks"] == (3, 4)
+    assert result.primitive_planes[0].metadata["termination_scan"] == "layer_top"
+
+
+def test_scan_rule_changes_where_the_cut_lands() -> None:
+    """중점 cut 은 원자층 cut 과 **다른 위치**에서 자른다 — 규칙이 실제로 갈아끼워진다."""
+
+    oriented = _manual_oriented_bulk()
+    layer = oriented.build_terminations(_layer_top_config())
+    mid = oriented.build_terminations(_mid_gap_config())
+
+    layer_shifts = {round(plane.shift, 6) for plane in layer.primitive_planes}
+    mid_shifts = {round(plane.shift, 6) for plane in mid.primitive_planes}
+    assert layer_shifts.isdisjoint(mid_shifts)
+    assert all(
+        plane.metadata["termination_scan"] == "mid_gap" for plane in mid.primitive_planes
+    )
 
 
 def test_exact_equivalent_shift_is_audited_not_stored_twice() -> None:
@@ -123,4 +177,5 @@ def test_exact_equivalent_shift_is_audited_not_stored_twice() -> None:
     result = copper.orient((0, 0, 1)).build_terminations()
 
     assert [plane.t_idx for plane in result.primitive_planes] == [1]
-    assert result.candidates[1].skip_reason == "duplicate_structure:t1"
+    assert result.primitive_planes[0].surface_id == "cu_h0k0l1_c1"
+    assert result.candidates[1].skip_reason == "duplicate_structure:c1"

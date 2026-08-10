@@ -20,8 +20,8 @@
 - PrimitivePlane은 x/y PBC만 켜고, vacuum은 가지지 않는다.
 - adsorption Slab은 x/y/z tiling과 vacuum을 적용한다.
 - gamma Slab은 x/y tiling 없이 z tiling과 vacuum을 적용한다.
-- adsorption/gamma 모두 최소 두께 반복 수는 `|c|`가 아니라 surface-normal Cartesian
-  height인 `c_z`로 계산한다.
+- adsorption/gamma Slab 모두 최소 두께 반복 수를 surface-normal Cartesian height인 `c_z`로
+  계산한다. legacy gamma의 `|c|` 기준은 2026-08-06에 폐기했다.
 - 최종 Slab의 c는 두 purpose 모두 `(0, 0, z_spread + vacuum_A)`인 순수 +z 벡터다.
 - 부모 구조로의 기본 역방향 기능은 provenance를 이용한 원본 조회다.
 
@@ -542,25 +542,41 @@ vasp_inverse_atom_order: POSCAR 결과를 내부 순서로 되돌리는 mapping
 
 ## 7. Slab 두께와 최종 c 벡터 — 확정
 
-ARCAS의 adsorption/gamma slab은 모두 다음 규칙을 사용한다.
+ARCAS는 두 purpose에 **같은** 두께 기준을 사용한다.
 
 ```text
-nz = ceil(min_thickness_A / c_z)
-final c = (0, 0, z_spread + vacuum_A)
+adsorption: nz = ceil(min_thickness_A / c_z)
+gamma:      nz = ceil(min_thickness_A / c_z)
+final c   = (0, 0, z_spread + vacuum_A)        # 두 purpose 공통
 ```
 
 여기서 `c_z`는 OrientedBulk/PrimitivePlane의 c 벡터를 surface normal에 투영한 Cartesian 높이다.
-기울어진 c에서 `|c|`는 실제 표면 법선 두께보다 크므로, `|c|`로 반복 수를 정하면 목표 10 Å보다
-얇은 slab이 만들어질 수 있다.
+slab의 실제 두께가 바로 이 값이므로 물리적으로 옳은 기준이다.
+
+`|c|`에서 `c_z`로 바꾼 이유 (2026-08-06 결정)
+-------------------------------------------
 
 DB_v5 계보는 하나의 규칙만 사용하지 않았다.
 
 - `slab_adsorption_v5/v6`: `c_z` 기준. v6는 최종 c도 순수 +z로 재구축했다.
-- `slab_gamma_v4`: 생산 호환을 위해 legacy `|c|` 기준을 유지했다.
+- `slab_gamma_v4`: primitive c vector 길이 `|c|` 기준.
+
+실측으로 두 계보를 각각 확인했다. `slab_gamma_v4.db` 표본 300/300이 `ceil(10/|c|)`,
+`slab_adsorption_v6.db` 표본 250/250이 `ceil(10/c_z)`와 일치한다.
+
+그러나 c가 기울어진 cell에서는 `|c| > c_z`이므로, `|c|`로 반복 수를 정하면 목표
+`min_thickness_A`보다 **얇은** slab이 만들어진다. 사용자가 물리적으로 옳은 `c_z`를 두 purpose에
+모두 적용하기로 결정했다.
+
+### 결과: legacy와 의도적으로 달라진다
 
 기존 CPU audit 문서에는 3,000개 표본 중 376개(12.5%)에서 `|c|`와 `c_z`가 다른 반복 수와 원자
-수를 만들었다고 기록되어 있다. 따라서 gamma 에너지가 항상 같다고 볼 수 없다. 다만 이번 검토에서는
-GPU 계산이나 새 energy 비교 실험을 하지 않았으므로 gamma 값 차이의 수치 분포는 확인하지 않았다.
+수를 만들었다고 기록되어 있다. 그만큼의 구조에서 gamma 값이 legacy와 달라지므로, ARCAS gamma는
+`slab_gamma_v4.db`와 byte 호환을 목표로 하지 않는다.
+
+`|c|` 기준으로 계산한 `reference-smoke-v1`의 gamma 50개 표본 최대 절대오차 1.89e-05 J/m²는
+**규칙 변경 전** 결과다. `c_z`로 바꾼 뒤에는 legacy와 직접 비교할 수 없으므로 새 기준선을
+만들어야 한다.
 
 ## 8. 권장 합의 순서
 
@@ -574,3 +590,149 @@ GPU 계산이나 새 energy 비교 실험을 하지 않았으므로 gamma 값 �
 6. S1~S5: surface tag 정의와 mobility 분리
 7. 대표 regression fixture 선정
 8. 구현 시작
+
+## 9. 두 구조가 같은지 판정하기 — 확정 및 구현 (2026-08-06)
+
+### 배경: 같은 로직이 네 곳에 흩어져 있었다
+
+| 위치 | 방법 | 문제 |
+|---|---|---|
+| `scripts/validation_with_legacy/compare_dbv5_slabs.py` | 정준화 + Hungarian | **물리 로직이 `scripts/`에 있었다** |
+| `structures/terminations.py` | 반올림 키 | 경계값에 취약 |
+| `structures/transforms.py` `round_trip_error` | `max(abs(Δ))` | 원자 순서가 바뀌면 무조건 실패 |
+| (legacy) `17_DB_reconsturction/04_DB_v4/.../fingerprints.py` | 정준화 + Hungarian | 동결 |
+
+가장 성숙한 구현이 패키지 밖에 있었다. `src/arcas/structures/equivalence.py`로 끌어올려
+`surfaces_equivalent()` 하나로 합쳤다.
+
+### 결정 1: fingerprint 열은 만들지 않는다
+
+legacy의 `slab_gamma_fingerprint` / `slab_adsorption_fingerprint`는 265만 개 표면을 물리적
+동치류로 묶은 토큰이다. 재현하지 않기로 했다. 근거는 두 가지다.
+
+- **절약이 작다.** 265만 행 전수 측정 결과 고유 gamma fingerprint 88.12%, 고유 adsorption
+  fingerprint 93.26%. 각각 1.13배, 1.07배 절약에 그친다.
+- **legacy 토큰은 재현 불가능하다.** 토큰이 기하가 아니라 *대표로 뽑힌 구조의 이름*을 해싱하므로,
+  어떤 구조 집합을 함께 클러스터링했는지에 따라 값이 달라진다. bulk 10개만 돌리면 전수를 돌렸을
+  때와 다른 값이 나온다.
+
+대신 **A와 B 두 구조를 받아 동등한지 판정하는 pairwise 함수**를 두기로 했다. 클러스터링이
+아니므로 O(N²) 비용 문제가 없고, 검증·legacy 대조라는 실제 용도에 정확히 맞는다.
+
+### 결정 2: 판정 결과는 사다리 세 칸으로 돌려준다
+
+"같은가?"는 질문이 하나가 아니다. 진공만 15 Å과 20 Å으로 다른 두 slab은 **같은 표면이지만 다른
+계산 cell**이다.
+
+```text
+identical             원자 순서까지 그대로다              ← 재현 계산 검증
+    ↑
+cell_equivalent       계산 cell(진공·PBC 포함)도 같다     ← 계산 결과를 재사용해도 되는가
+    ↑
+material_equivalent   물질부가 같다, 진공 표현은 무시     ← 같은 표면인가
+```
+
+위 칸이 참이면 아래 칸도 반드시 참이도록 구조적으로 보장한다. 어느 칸을 볼지는 호출부가
+명시적으로 고른다 — 일부러 `__bool__`을 정의하지 않았다.
+
+### 결정 3: 위아래 뒤집기는 기본 금지
+
+무시하는 연산은 넷이다: 원자 순서 재배열, 면내 평행이동, 법선 평행이동, 법선축 C2 회전. 넷 다
+**proper rotation**이라 어떤 표면에서도 물리적으로 같은 것을 준다.
+
+위아래 뒤집기(z → −z)는 **improper**이므로 카이랄 표면에서 거울상을 만든다. γ는 대칭 slab의 양면
+평균이고 거울상의 에너지가 같으므로 무방하지만, 흡착은 "어느 면이 천장인가"가 곧 결과다. 따라서
+**기본값은 금지**이고 γ 비교에서만 `allow_normal_reversal=True`로 켠다.
+
+### 결정 4: 면내 basis 재선택은 지원하지 않는다
+
+같은 격자를 `(a, b)`로도 `(a, a+b)`로도 표현할 수 있다. 이 경우를 `reason='cell'`로 **명시적으로
+보고**하고 다르다고 판정한다. 2D Minkowski 축약을 넣으면 해결되지만, 실제로 걸리는 사례가 나오기
+전에는 쓰이지 않는 코드가 늘어날 뿐이다.
+
+### 결정 5: `terminations.py`는 건드리지 않는다
+
+termination 중복 판정을 이 함수로 바꾸면 **`t_idx` 배정이 달라질 수 있다.** `t_idx`는
+`surface_id = {bulk_id}_{hkl}_t{t_idx}`에 들어가므로, 판정이 조금이라도 달라지면 저장된 모든 ID가
+어긋난다. 개선하더라도 영향 범위를 먼저 측정한 뒤 별건으로 처리한다.
+
+### 용어 — 비슷한 도구 셋을 구분한다
+
+| 도구 | 묻는 질문 | 방법 |
+|---|---|---|
+| `storage.atoms_fingerprint` | **바이트가 같은가** | SHA-256 |
+| `structures.surfaces_equivalent` | **물리적으로 같은 표면인가** | 정준화 + 원자 대응 |
+| `adsorption.deduplication` | **흡착 배치가 비슷한가** | SOAP 유사도 |
+
+### 검증
+
+리팩터 전후 판정이 같은지 legacy DB 실제 구조로 대조했다.
+
+```text
+구조쌍 300개 × 5가지 변형 = 1,500회 판정
+  불리언 판정 불일치       0 / 1,500  (사다리 세 칸 전부)
+  mapping_error 최대 차이  3.16e-15 Å  (기계 정밀도)
+  cell/두께/진공 최대 차이 0.00e+00
+```
+
+새로 추가한 `difference_reason` column이 불일치 원인을 한 열로 분류한다. DB_v5 표본 300개에서
+
+```text
+adsorption :  완전 일치 300
+gamma      :  periodic_cell 185  (legacy의 기울어진 vacuum c)
+              완전 일치      76
+              atom_count     39  (|c| → c_z 규칙 변경)
+```
+
+gamma repeat가 바뀐 39건의 `difference_reason`이 **전부 `atom_count`** 로 나와, 그 차이가 규칙
+변경 때문임이 한 열로 확인된다.
+
+## 10. 이름 충돌 제거와 중복 구현 통합 — 확정 및 구현 (2026-08-07)
+
+### 이름 규칙: 파일명 = 그 파일의 대표 공개 이름 (snake_case)
+
+선례는 `structure_validation.py` / `adsorption_validation.py`다. 같은 규칙을 패키지 전체로 넓혀
+모듈 18개를 개명했다. **클래스 이름은 하나도 바꾸지 않았다.**
+
+| 패키지 | 규칙 | 결과 |
+|---|---|---|
+| `structures/` | 개념명 + `structure_*` | `structure_config.py`, `structure_identifiers.py`, `structure_validation.py` |
+| `storage/` | `*_repository.py` | bulk, structure, calculation, property, hull_reference (5개) |
+| `workflows/` | `*_run.py` | adsorption, energy_above_hull, relaxation, surface_energy, wulff (5개) |
+| `adsorption/` `properties/` `calculations/` | `<패키지>_config.py` | `adsorption_config.py`, `property_config.py`, `calculation_config.py` |
+
+`structures/bulk.py`와 `properties/wulff.py`는 개념의 **원 소유자**이므로 유지했다.
+
+특히 위험했던 둘을 없앴다.
+
+```python
+from arcas.storage import structures   # ← 이제 존재하지 않는다
+from arcas import structures           #    같은 이름으로 다른 것을 가리켰다
+```
+
+부수 효과로 `settings.py` 파일에 `*Config` 클래스만 들어 있던 용어 불일치도 해소됐다.
+
+### 중복 구현 세 건을 통합
+
+| 대상 | 있던 문제 | 처리 |
+|---|---|---|
+| part dataset 쓰기 | `adsorption_manifest.py`가 `parquet_parts.py`를 무시하고 재구현. **정규식이 문자 단위로 동일**했고, 사본 쪽은 row 수만 검사해 schema round-trip 검증이 없었다 | `write_part` / `validate_part_name` / `part_paths`로 통합 |
+| 파일 SHA-256 | **7곳**에서 각자 구현. `calculations/registry.py`는 296 MB 모델을 `read_bytes()`로 통째 적재했다 | `config/checksums.py::file_sha256`로 통합(1 MiB씩 조각 읽기) |
+| Config 우회 import | 6곳이 재수출을 타고 정의처가 아닌 모듈에서 가져왔다 | 전부 `structure_config`에서 직접 |
+
+`calculation_repository.py`의 직접 `os.replace`는 **calculation + trajectory 2파일 트랜잭션**이라
+1파일용 `write_part`로 대체할 수 없다. 의도적으로 남겼다.
+
+### 계층 테스트가 5개 규칙을 강제한다
+
+문서로 적는 대신 `tests/unit/structures/test_layering.py`가 기계적으로 막는다.
+
+1. 패키지 사이 양방향 의존 금지
+2. `structure_config`는 leaf (모든 `*Config`가 거기 모임)
+3. 모듈 양방향은 허용 목록의 facade 쌍만
+4. **패키지 간 파일명 중복 금지 + 패키지 이름을 가리는 모듈 금지** (신규)
+5. **재수출 우회 import 금지 — 정의한 모듈에서 직접 가져올 것** (신규)
+
+규칙 5가 없어서 우회 import 6건이 통과했었다. 정의 *위치*만 검사하고 *import 경로*는 보지
+않았기 때문이다. 규칙 4·5를 넣은 뒤 facade 허용 목록의 유령 항목도 사라져, 남은 3쌍이 실제
+facade와 정확히 일치한다.

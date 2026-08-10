@@ -63,7 +63,7 @@ class Slab(AtomicStructure):
         """
 
         if structure_config is None:
-            from arcas.structures.settings import StructureConfig
+            from arcas.structures.structure_config import StructureConfig
 
             structure_config = StructureConfig.from_yaml()
         self.structure_config = structure_config
@@ -94,4 +94,4 @@ class Slab(AtomicStructure):
 
 
 if TYPE_CHECKING:
-    from arcas.structures.settings import StructureConfig
+    from arcas.structures.structure_config import StructureConfig

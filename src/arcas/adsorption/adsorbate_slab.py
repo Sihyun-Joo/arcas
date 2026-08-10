@@ -7,8 +7,8 @@ from typing import Any, Mapping, TYPE_CHECKING
 import numpy as np
 from ase import Atoms
 
-from arcas.adsorbates import Adsorbate
-from arcas.adsorption.settings import PlacementConfig
+from arcas.adsorption.adsorbate import Adsorbate
+from arcas.adsorption.adsorption_config import PlacementConfig
 from arcas.structures import Slab, SlabPurpose
 from arcas.structures.base import AtomicStructure
 
@@ -63,7 +63,7 @@ class AdsorbateSlab(AtomicStructure):
         if parent_slab.purpose is not SlabPurpose.ADSORPTION:
             raise ValueError("AdsorbateSlab requires a parent Slab with purpose='adsorption'")
         if not isinstance(adsorbate, Adsorbate):
-            raise TypeError("adsorbate must be arcas.adsorbates.Adsorbate")
+            raise TypeError("adsorbate must be arcas.adsorption.Adsorbate")
 
         self.parent_slab = parent_slab
         self.adsorbate = adsorbate
@@ -100,10 +100,13 @@ class AdsorbateSlab(AtomicStructure):
         return len(self.adsorbate)
 
     def validate(self) -> None:
-        """부모 보존, tag, 흡착종 높이와 z 잔여 vacuum을 검사한다.
+        """부모 보존, tag와 z 잔여 vacuum을 검사한다.
 
         입력과 출력은 없으며, 계약을 만족하면 그대로 종료합니다. 문제가 있으면 어떤
         계약이 깨졌는지 설명하는 ``ValueError``를 냅니다.
+
+        흡착종이 slab 최상단보다 위인지는 검사하지 않습니다. legacy production에 없는
+        조건이라 2026-08-06에 삭제했습니다.
         """
 
         super().validate()
@@ -140,12 +143,11 @@ class AdsorbateSlab(AtomicStructure):
         if not np.all(combined_tags[n_slab:] == 2):
             raise ValueError("every Adsorbate atom must have tag=2")
 
-        slab_top_z = float(parent.positions[:, 2].max())
-        adsorbate_min_z = float(self._atoms.positions[n_slab:, 2].min())
-        if adsorbate_min_z <= slab_top_z + config.geometry_tolerance_A:
-            raise ValueError(
-                "every Adsorbate atom must lie above the parent Slab top in Cartesian z"
-            )
+        # legacy production(`adslab_v1.AdsorbateSlabConfig.place_adsorbate_on_site`)은
+        # 흡착종이 slab 최상단보다 위에 있는지 검사하지 않는다. corrugated surface에서
+        # 낮은 tagged site에 정상적으로 배치된 구조까지 거부하게 되므로 ARCAS도 이
+        # global top gate를 두지 않는다. 실제 겹침은 아래 clearance/periodic-image
+        # 검사(`adsorption_validation.py`)가 covalent radius 기준으로 판정한다.
 
         z_min_all = float(self._atoms.positions[:, 2].min())
         z_max_all = float(self._atoms.positions[:, 2].max())

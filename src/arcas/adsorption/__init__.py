@@ -1,5 +1,6 @@
 """흡착 site 탐색, 단일 배치와 AdsorbateSlab 공개 API."""
 
+from arcas.adsorption.adsorbate import Adsorbate
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
 from arcas.adsorption.anomalies import (
     AdsorptionAnomalyCode,
@@ -29,7 +30,7 @@ from arcas.adsorption.sampling import (
     sample_adsorbate_slabs,
     sample_soap_distinct_adsorbate_slabs,
 )
-from arcas.adsorption.settings import (
+from arcas.adsorption.adsorption_config import (
     AdsorptionAnomalyConfig,
     AdsorptionConfig,
     AdsorptionValidationConfig,
@@ -37,13 +38,13 @@ from arcas.adsorption.settings import (
     SamplingConfig,
     SiteConfig,
 )
-from arcas.adsorption.results import (
+from arcas.adsorption.adsorption_results import (
     AdsorptionConfigurationResult,
     evaluate_relaxed_adsorption_configuration,
     select_best_adsorption_configuration,
 )
 from arcas.adsorption.sites import Site, find_heuristic_sites, find_random_sites
-from arcas.adsorption.validation import (
+from arcas.adsorption.adsorption_validation import (
     assert_exact_provenance_rebuild,
     minimum_adsorbate_periodic_image_margin,
     minimum_adsorbate_slab_clearance,
@@ -51,6 +52,7 @@ from arcas.adsorption.validation import (
 )
 
 __all__ = [
+    "Adsorbate",
     "AdsorbateSlab",
     "AdsorptionAnomalyCode",
     "AdsorptionAnomalyConfig",

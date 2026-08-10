@@ -15,7 +15,7 @@ Wulff construction이나 gamma처럼 force가 필요 없는 작업은
 ## 1. 가장 짧은 사용법
 
 ```python
-from arcas.simulations import CalculationExecutor
+from arcas.calculations import CalculationExecutor
 
 # 기본 YAML은 CUDA + RTX 6000 Ada profile을 사용한다.
 executor = CalculationExecutor("rpbe")
@@ -54,7 +54,7 @@ purpose가 아니라 `gamma` 결과를 사용하는 후속 분석이다.
 
 ## 2. 설정은 한 번만 읽는다
 
-`configs/simulations/execution.yaml`은 다음을 관리한다.
+`configs/calculations/execution.yaml`은 다음을 관리한다.
 
 - CPU/CUDA와 FlashTP 사용 여부
 - CPU 기능 시험용 batch 크기
@@ -63,7 +63,7 @@ purpose가 아니라 `gamma` 결과를 사용하는 후속 분석이다.
 - BFGS `fmax`, `max_steps`, `maxstep`, `alpha`
 - trajectory 저장 간격과 기본 mobility
 
-Python에서는 실행 시작 시 `SimulationConfig.from_yaml()`을 한 번 호출하고 같은 immutable 객체를
+Python에서는 실행 시작 시 `CalculationConfig.from_yaml()`을 한 번 호출하고 같은 immutable 객체를
 모든 계산에 전달한다. 함수마다 YAML을 다시 읽지 않는다.
 
 ## 3. 계산 방법과 calculator

@@ -7,15 +7,8 @@ from ase import Atoms
 from ase.build import fcc111
 
 import arcas.adsorption.sampling as sampling_module
-from arcas.adsorbates import Adsorbate
-from arcas.adsorption import (
-    AdsorptionConfig,
-    SamplingStatus,
-    Site,
-    derive_child_seed,
-    find_heuristic_sites,
-    sample_adsorbate_slabs,
-)
+from arcas.adsorption import Adsorbate
+from arcas.adsorption import AdsorptionConfig, SamplingStatus, Site, derive_child_seed, find_heuristic_sites, sample_adsorbate_slabs
 from arcas.structures import Slab
 
 

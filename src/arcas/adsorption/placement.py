@@ -8,10 +8,10 @@ from typing import Any
 import numpy as np
 from ase import Atoms
 
-from arcas.adsorbates import Adsorbate
+from arcas.adsorption.adsorbate import Adsorbate
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
 from arcas.adsorption.collision import solve_scaled_normal
-from arcas.adsorption.settings import PlacementConfig
+from arcas.adsorption.adsorption_config import PlacementConfig
 from arcas.adsorption.sites import Site
 from arcas.structures import Slab
 
@@ -306,7 +306,7 @@ def place_adsorbate(
     if not isinstance(slab, Slab):
         raise TypeError("slab must be arcas.structures.Slab")
     if not isinstance(adsorbate, Adsorbate):
-        raise TypeError("adsorbate must be arcas.adsorbates.Adsorbate")
+        raise TypeError("adsorbate must be arcas.adsorption.Adsorbate")
     if not isinstance(site, Site):
         raise TypeError("site must be arcas.adsorption.sites.Site")
     if not isinstance(rng, np.random.Generator):

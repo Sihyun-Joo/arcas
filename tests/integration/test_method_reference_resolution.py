@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from arcas.adsorbates import (
-    AdsorbateReferenceEnergyRepository,
-    AdsorbateRepository,
-)
-from arcas.calculators import CalculationMethodRegistry
+from arcas.storage import AdsorbateReferenceEnergyRepository, AdsorbateRepository
+from arcas.calculations import CalculationMethodRegistry
 
 
 def test_real_adsorbate_asset_uses_method_selected_reference_set() -> None:

@@ -8,7 +8,7 @@ import numpy as np
 from ase import Atoms
 
 from arcas.structures.base import AtomicStructure
-from arcas.structures.identifiers import normalize_miller
+from arcas.structures.structure_identifiers import normalize_miller
 
 
 class OrientedBulk(AtomicStructure):
@@ -58,7 +58,7 @@ class OrientedBulk(AtomicStructure):
         """
 
         if structure_config is None:
-            from arcas.structures.settings import StructureConfig
+            from arcas.structures.structure_config import StructureConfig
 
             structure_config = StructureConfig.from_yaml()
         self.structure_config = structure_config
@@ -132,8 +132,5 @@ class OrientedBulk(AtomicStructure):
 
 if TYPE_CHECKING:
     from arcas.structures.bulk import Bulk
-    from arcas.structures.terminations import (
-        TerminationConfig,
-        TerminationGenerationResult,
-    )
-    from arcas.structures.settings import StructureConfig
+    from arcas.structures.terminations import TerminationGenerationResult
+    from arcas.structures.structure_config import StructureConfig, TerminationConfig

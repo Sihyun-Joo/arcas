@@ -27,3 +27,25 @@ calculation_methods:
     d3_three_body: false
 
     adsorbate_reference_set_id: rpbe_d3bj_rhe_refs_v1
+
+  # bulk 안정성(energy above hull) 전용. 흡착 계산에는 쓰지 않는다.
+  #
+  # hull reference(`assets/databases/bulk/hull_reference_lemat.parquet`)는 LeMat-Bulk 의
+  # PBE(+U) DFT 에너지다. 같은 눈금에서 비교하려면 SevenNet 도 PBE 를 학습한 mpa modal 을
+  # 써야 하며, RPBE 를 학습한 oc20 modal 을 쓰면 hull 과 눈금이 어긋난다.
+  #
+  # 실측(LeMat bulk 250개, 2026-08-06):
+  #   E_mpa/atom - E_LeMAT-DFT/atom  평균 +0.0012 eV/atom, 표준편차 0.0106 eV/atom
+  # 이 산포가 EAH 의 불확실성 하한이다.
+  pbe:
+    functional: pbe
+    model_artifact_id: sevennet_omni
+    modal: mpa
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    # 흡착종 기준 에너지를 쓰지 않는 method 이므로 비워 둔다.
+    adsorbate_reference_set_id: null

@@ -1,0 +1,40 @@
+schema_version: 1
+
+# 계산 실행을 시작할 때 한 번 읽고 immutable CalculationConfig로 전달합니다.
+execution:
+  # CPU나 CUDA를 사용자가 명시합니다. CUDA를 요청했는데 사용할 수 없으면
+  # CPU로 조용히 바꾸지 않고 오류를 냅니다.
+  device: cuda
+  gpu_profile_id: rtx_6000_ada_48gb
+  flash_tp_enabled: true
+
+  # CPU는 GPU lookup table을 적용하지 않습니다. 작은 기능 시험용 기본값입니다.
+  cpu_batch_size: 1
+
+  # OOM이면 같은 원자수 bucket 안에서 batch만 절반으로 낮춰 다시 시도합니다.
+  # 정상 실행 경로에서는 gc.collect()를 호출하지 않습니다.
+  oom_retry_enabled: true
+  oom_batch_reduction_factor: 2
+  oom_min_batch_size: 1
+
+single_point:
+  without_forces_protocol_id: single-point-without-forces-v1
+  with_forces_protocol_id: single-point-with-forces-v1
+
+relaxation:
+  protocol_id: fixed-cell-bfgs-v1
+  optimizer: BFGS
+  fmax_eV_A: 0.03
+  max_steps: 100
+
+  # ASE BFGS의 legacy 기본값을 코드 안에 숨기지 않고 명시합니다.
+  maxstep_A: 0.2
+  alpha_eV_A2: 70.0
+
+  # 1이면 initial frame(step=0)과 매 optimizer step을 저장합니다.
+  # 더 큰 값을 쓰더라도 마지막 frame은 항상 저장합니다.
+  trajectory_interval: 1
+
+  # 개별 호출에서 mobility를 지정하지 않았을 때 적용할 정책입니다.
+  # adsorption relaxation은 보통 호출 시 adsorbate_only를 명시합니다.
+  default_mobility: all

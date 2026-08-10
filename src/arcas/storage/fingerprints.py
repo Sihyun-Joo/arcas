@@ -1,4 +1,16 @@
-"""재현에 필요한 ASE 원자 배열을 exact checksum으로 식별하는 공통 기능."""
+"""재현에 필요한 ASE 원자 배열을 exact checksum으로 식별하는 공통 기능.
+
+비슷한 이름의 도구 세 개 — 서로 다른 질문을 한다
+---------------------------------------------
+| 도구 | 묻는 질문 | 방법 |
+|---|---|---|
+| :func:`atoms_fingerprint` (이 모듈) | **바이트가 같은가** | SHA-256 checksum |
+| :func:`arcas.structures.surfaces_equivalent` | **물리적으로 같은 표면인가** | 정준화 + 원자 대응 |
+| :mod:`arcas.adsorption.deduplication` | **흡착 배치가 비슷한가** | SOAP 유사도 |
+
+이 모듈은 첫 칸이다. 원자 순서가 하나만 바뀌어도 다른 값이 나온다. "같은 구조인가"를 묻고
+싶다면 이걸 쓰면 안 되고 :func:`~arcas.structures.surfaces_equivalent`를 써야 한다.
+"""
 
 from __future__ import annotations
 

@@ -55,23 +55,28 @@ ASE DB / ASE Atoms
 ```text
 src/arcas/structures/base.py
 src/arcas/structures/bulk.py
-src/arcas/structures/identifiers.py
+src/arcas/structures/structure_identifiers.py
 src/arcas/structures/orientation.py
 src/arcas/structures/oriented_bulk.py
 src/arcas/structures/terminations.py
 src/arcas/structures/primitive_plane.py
 src/arcas/structures/slab.py
+src/arcas/structures/canonicalize.py
 src/arcas/structures/builders.py
+src/arcas/structures/structure_validation.py
+src/arcas/structures/transforms.py
 src/arcas/structures/tagging.py
 src/arcas/structures/symmetry.py
-src/arcas/storage/bulk.py
+src/arcas/storage/bulk_repository.py
 ```
 
 adsorption 경로는 최신 기준 파일
 `17_DB_reconsturction/08_Codes_for_Junho/Codes_for_generated_prim_plane_terminated/prim_plane_slab.py`
-의 canonical 생성 규칙을 바탕으로 한다. gamma는 legacy DB의 `|c|` 규칙을 복제하지 않고 새로
-확정한 `c_z` 두께와 순수 +z final c 규칙을 사용한다. 따라서 ARCAS gamma는 의도적으로
-`slab_gamma_v4.db`와 byte 호환을 목표로 하지 않는다.
+의 canonical 생성 규칙을 바탕으로 한다. adsorption과 gamma 모두 z 반복 수를 표면 법선 방향
+높이 `c_z`로 계산하고 최종 c는 순수 +z 벡터다. legacy `slab_gamma_v4.db`는 gamma에만 primitive
+c vector 길이 `|c|`를 썼으나, 기울어진 c에서 `|c| > c_z`라 목표 두께보다 얇은 slab이 만들어지므로
+2026-08-06에 물리적으로 옳은 `c_z`로 통일했다. 따라서 ARCAS gamma slab은 `slab_gamma_v4.db`와
+의도적으로 다르며, 과거 audit 기준 표본의 약 12.5%에서 반복 수와 원자 수가 달라진다.
 
 ## 2. 가장 중요한 협업 원칙
 
@@ -256,7 +261,7 @@ campaign
 │   ├── structures/                  # Slab 길이와 surface tagging
 │   ├── adsorption/                  # site/placement/sampling
 │   ├── methods/                     # method ID → model/dispersion/reference set
-│   ├── simulations/                 # relaxation과 mobility
+│   ├── calculations/                 # relaxation과 mobility
 │   ├── campaigns/                   # campaign별 고정 설정
 │   └── validation/                  # anomaly 및 품질 판정 기준
 │
@@ -280,7 +285,7 @@ campaign
 │   ├── data/                        # asset/dataset 변환용 얇은 entry
 │   ├── structures/                  # 구조 생성 entry
 │   ├── adsorption/                  # adsorption entry
-│   ├── simulations/                 # 계산 실행 entry
+│   ├── calculations/                 # 계산 실행 entry
 │   ├── validation/                  # 검증 entry
 │   └── slurm/
 │       ├── caimer/                  # caimer 환경의 얇은 제출 wrapper
@@ -297,36 +302,37 @@ campaign
 │       │   ├── oriented_bulk.py     # OrientedBulk 객체
 │       │   ├── primitive_plane.py   # PrimitivePlane 객체
 │       │   ├── slab.py              # Slab 객체와 purpose
-│       │   ├── identifiers.py       # 구조 ID 생성과 검증
-│       │   ├── canonicalize.py      # 좌표계 canonicalization
+│       │   ├── structure_identifiers.py  # 구조 ID 생성과 검증
+│       │   ├── canonicalize.py      # 좌표계 canonicalization (회전, c 원점 선택)
 │       │   ├── builders.py          # 단계별 전진 구조 변환
 │       │   ├── tagging.py           # bulk/surface/adsorbate 원자 역할
-│       │   ├── transforms.py        # 변환 기록 및 부모 구조 회수 보조
-│       │   └── validation.py        # 구조 불변조건 검증
+│       │   ├── transforms.py        # 역변환과 왕복 검증
+│       │   └── structure_validation.py  # 구조 불변조건 검증
 │       │
-│       ├── adsorbates/              # Adsorbate 객체와 자산 repository
+│                     # Adsorbate 객체와 자산 repository
 │       ├── adsorption/              # site, placement, collision, sampling
 │       │
 │       ├── storage/
-│       │   ├── schemas.py           # 저장 schema와 schema version
+│       │   ├── parquet_parts.py     # part-*.parquet 원자적 쓰기/읽기 공통 기능
 │       │   ├── structures.py        # 구조 저장/조회
-│       │   ├── calculations.py      # calculation/run 저장/조회
-│       │   ├── trajectories.py      # trajectory 저장/복원
-│       │   ├── properties.py        # 계산/파생 property 저장/조회
+│       │   ├── calculations.py      # calculation/run + trajectory 저장/조회
+│       │   ├── properties.py        # 계산/파생 property stage 저장/합성 조회
+│       │   ├── adsorption_manifest.py  # AdsorbateSlab 재생성 manifest
 │       │   └── migrations/          # legacy DB → ARCAS 변환
 │       │
-│       ├── calculators/
+│       ├── calculations/
 │       │   ├── registry.py          # method preset 해석
 │       │   ├── sevennet.py          # SevenNet adapter
 │       │   └── dispersion.py        # D3 등 dispersion adapter
 │       │
-│       ├── workflows/
+│       ├── workflows/               # "무엇을 어떤 순서로" (물리 공식은 모름)
 │       │   ├── relaxation.py        # 범용 relaxation orchestration
-│       │   ├── adsorption.py        # 흡착 구조/계산 workflow
-│       │   ├── surface_energy.py    # gamma workflow
-│       │   └── wulff.py             # Wulff workflow
+│       │   ├── adsorption.py        # 흡착 end-to-end workflow
+│       │   ├── surface_energy.py    # bulk → 전 Miller×termination → gamma
+│       │   ├── energy_above_hull.py # bulk 안정성 (pbe method 전용)
+│       │   └── wulff.py             # gamma property만 소비 (executor 인자 없음)
 │       │
-│       ├── analysis/                # 결과로부터 물성을 계산하는 순수 분석 로직
+│       ├── properties/                # 결과로부터 물성을 계산하는 순수 분석 로직
 │       ├── config/                  # YAML load, validation, typed config
 │       ├── provenance.py            # 계보와 버전 정보의 공통 모델
 │       ├── cli.py                   # 사용자 명령행 진입점
@@ -476,7 +482,9 @@ mp-103_h1k1l0_t2
 - z 방향으로 목표 slab 두께까지 tiling
 - z 방향 vacuum 추가
 - 내부/bulk 원자와 surface 원자 tag 부여
-- 반복 수는 `ceil(min_thickness_A / c_z)`로 계산
+- 반복 수는 `ceil(min_thickness_A / c_z)`로 계산한다. adsorption slab과 **같은** 기준이다.
+  legacy `slab_gamma_v4.db`는 `|c|`를 썼지만 실제 slab 두께는 법선 높이 `c_z`이므로
+  2026-08-06에 `c_z`로 통일했다.
 - 최종 c는 `(0, 0, z_spread + vacuum_A)`
 
 초기 legacy 규칙에는 다음 값이 사용된 이력이 있다.
@@ -722,19 +730,21 @@ campaign_name: lemat-rpbed3-adsorption-v1
 ## 12. Calculation method와 adsorbate reference
 
 사용자는 `method_id` 하나를 선택하고, `CalculationMethodRegistry`가 이에 묶인 모델, modal, D3 조건과
-adsorbate reference set을 조회한다. 현재 method는 `rpbe`, `rpbe-d3` 두 개만 등록한다. 실제
-calculator와 세 기본 실행기는 `arcas.calculators` 및 `arcas.simulations`에 구현되어 있다.
+adsorbate reference set을 조회한다. 현재 method는 `rpbe`, `rpbe-d3`, `pbe` 세 개를 등록한다. `pbe`는 hull reference가 PBE(+U)
+DFT이므로 PBE를 학습한 `mpa` modal을 쓰며, 흡착에 쓰지 않으므로 adsorbate reference set이 없다. 실제
+calculator와 세 기본 실행기는 `arcas.calculations` 및 `arcas.calculations`에 구현되어 있다.
 
 ```text
-rpbe     → SevenNet omni, OC20 modal, D3 없음
-rpbe-d3  → SevenNet omni, OC20 modal, D3(BJ)
+rpbe     → SevenNet omni, OC20 modal, D3 없음      (RPBE, 흡착/gamma)
+rpbe-d3  → SevenNet omni, OC20 modal, D3(BJ)        (RPBE, 흡착 production)
+pbe      → SevenNet omni, mpa  modal, D3 없음       (PBE, bulk energy-above-hull 전용)
 ```
 
 실제 registry는 `configs/methods/calculation_methods.yaml`에 있다. Python에서는 실행 시작 시 한 번
 읽고 같은 객체를 공유한다.
 
 ```python
-from arcas.calculators import CalculationMethodRegistry
+from arcas.calculations import CalculationMethodRegistry
 
 methods = CalculationMethodRegistry.from_yaml()
 method = methods.get("rpbe-d3")
@@ -865,8 +875,8 @@ trajectory의 최종 저장은 단일 초대형 파일보다 partitioned Parquet
 
 | 기존 위치 | 새 ARCAS 책임 |
 |---|---|
-| `01_structure` | `arcas.structures` + `arcas.storage.structures` |
-| `02_property` | `arcas.storage.properties` + `arcas.analysis` |
+| `01_structure` | `arcas.structures` + `arcas.storage.structure_repository` |
+| `02_property` | `arcas.storage.property_repository` + `arcas.properties` |
 | `03_trajectory` | `arcas.storage.trajectories` |
 | `04_etc/gamma_all.parquet` | surface-energy property dataset |
 | `04_etc/bulk_wulff.parquet` | Wulff analysis result |
@@ -986,7 +996,8 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 - space-group 판정의 길이/각도 tolerance 기본값은 각각 0.1 Å/0.1°이며 config에서 변경한다.
 - PrimitivePlane과 Slab은 purpose별로 1:1 대응한다. 즉 하나의 PrimitivePlane에는 adsorption
   Slab 하나와 gamma Slab 하나가 대응하며 `(surface_id, purpose)`가 unique하다.
-- adsorption의 z repeat는 `c_z`, gamma의 z repeat는 `|c|` 기준이며 최종 c는 순수 +z 벡터다.
+- adsorption과 gamma의 z repeat는 모두 법선 높이 `c_z` 기준이며 최종 c는 순수 +z 벡터다.
+  legacy gamma의 `|c|` 기준은 2026-08-06에 폐기했다.
 - surface tagging은 최종 Slab의 최상단 Cartesian z에서 2.5 Å 이내인 원자를 선택한다.
 - adsorption/gamma Slab 모두 top만 tag=1로 표시하고 원자 수 clamp를 적용하지 않는다.
 - tag는 구조의 원자 역할이고 mobility/selective dynamics는 simulation run의 설정이다.

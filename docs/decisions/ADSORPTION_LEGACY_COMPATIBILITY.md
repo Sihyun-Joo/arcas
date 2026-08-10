@@ -108,9 +108,12 @@ surface-normal 이동량을 `fsolve`로 풀고 가장 큰 해를 씁니다.
    이동량 하한을 0으로 두고, 흡착종 전체가 slab 최상단보다 위인지 별도 검사합니다.
    표본 2개가 이 차이였습니다.
 
-추가로 legacy와 좌표가 같아도 낮은 tagged site가 slab의 전역 최상단 아래인 4개는
-ARCAS top gate가 거부했습니다. 따라서 “site 좌표 탐색”은 legacy와 일치하지만
-“비정상 site에서도 구조를 억지로 반환하는가”는 의도적으로 다릅니다.
+추가로 legacy와 좌표가 같아도 낮은 tagged site가 slab의 전역 최상단 아래인 4개를
+당시 ARCAS global top gate가 거부했습니다. **이 gate는 2026-08-06에 삭제했습니다.**
+legacy `place_adsorbate_on_site`에는 흡착종 높이를 slab 최상단과 비교하는 검사가
+전혀 없고, corrugated surface에서 정상적으로 배치된 구조까지 거부했기 때문입니다.
+겹침 판정은 covalent radius 기반 clearance와 periodic-image 검사가 담당합니다.
+따라서 위 4개도 현재 코드에서는 legacy와 같은 구조를 반환합니다.
 
 ## 5. SOAP dedup 계층
 
