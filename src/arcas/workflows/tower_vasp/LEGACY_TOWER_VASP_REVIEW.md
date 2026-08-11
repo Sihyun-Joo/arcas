@@ -58,6 +58,8 @@ ARCAS 편입판의 운영 경계는 legacy 내부 class 경계가 아니라 **�
 
 이 값들은 ARCAS 코드 상수가 아니라 versioned VASP protocol YAML에 둔다. 실제 렌더링된
 INCAR/KPOINTS/POTCAR의 hash와 VASP version도 결과에 남겨야 한다.
+단, ARCAS는 handedness 교환을 VASP writer에서만 하지 않고 prepare의 comparison 복사본에 한 번
+적용해 SevenNet과 VASP가 같은 cell 표현을 보게 한다. source 구조 자체는 보존한다.
 
 ### 2.2 대량 실행의 안전장치
 
@@ -109,9 +111,8 @@ artifact directory로 복사한다.
 성공한 계산에서는 `WAVECAR`, `CHGCAR` 등 대용량 restart 파일과 raw work directory를
 삭제한다. 실패한 relaxation은 재시작을 위해 work directory와 restart 파일을 남길 수 있다.
 
-따라서 ARCAS 계획의 “입력 + OSZICAR + CONTCAR + 압축 OUTCAR 보존”은 legacy와 거의 같지만,
-**`vasprun.xml.gz`를 언급하지 않았다는 차이**가 있다. 1차 표본은 작으므로 이를 보존한 뒤
-YAML에서 끌 수 있게 만드는 편을 권장하지만, 최종 선택은 사용자 결정 사항이다.
+따라서 ARCAS도 R2 결정에 따라 `vasprun.xml.gz`를 기본 보존하고, 필요하면 YAML에서 끌 수 있게
+한다. 이 부분은 이제 legacy `compressed` 정책과 일치한다.
 
 Static SCF에서 VASP가 CONTCAR를 만들지 않으면 legacy는 POSCAR를 `CONTCAR`라는 이름으로
 복사한다. 이 경우 CONTCAR는 계산 후 새 구조가 아니라 **입력 구조의 사본**이다.
@@ -143,7 +144,8 @@ ARCAS parser는 마지막 전체 force vector를 저장해야 한다.
 
 Legacy는 원소별 stable sort를 하지만 원래 순서와 POSCAR 순서의 permutation을 결과에 남기지
 않는다. 따라서 VASP force를 ARCAS atom UID에 안전하게 되돌릴 수 없다. ARCAS는
-`sort_permutation`과 `inverse_permutation`을 task manifest에 저장하고 왕복 시험으로 고정한다.
+`poscar_to_arcas_atom_index`와 `arcas_to_poscar_atom_index`를 task manifest에 저장하고 왕복
+시험으로 고정한다.
 
 ### 4.4 책임이 한 class에 몰려 있다
 
@@ -216,7 +218,7 @@ campaign이다. 그래서 source frame에서 surface reconstruction(code 4)이 �
 | D3 | A | VASP와 SevenNet 비교용 복사본은 모두 TTT로 계산하고 원본 PBC는 provenance로 남긴다. |
 | D4 | 계산 후 anomaly 제외 + 종류별 audit | 모든 성공 계산의 raw pair는 저장한다. anomaly가 있는 점은 주 parity 통계에서만 제외하고 anomaly 종류별 audit table로 분리한다. |
 | D5 | OOH 대기 | OOH production 입력만 대기한다. 그 전에도 공통 코드·H/O/OH reader·fake 시험은 진행 가능하다. |
-| D6 | A | 경량 입력/출력과 압축 OUTCAR를 보존하고 WAVECAR/CHGCAR는 성공 시 삭제한다. `vasprun.xml.gz` 포함 여부만 남았다. |
+| D6 | A | 경량 입력/출력과 압축 OUTCAR를 보존하고 WAVECAR/CHGCAR는 성공 시 삭제한다. R2에 따라 `vasprun.xml.gz`도 기본 보존한다. |
 | D7 | A | legacy 누리온 설정을 초기값으로 옮기되 production 전에 queue/ACL을 다시 조회한다. |
 
 ## 8. D4 anomaly의 정확한 시점
@@ -248,4 +250,5 @@ R4의 50은 “VASP를 총 50번만 실행한다”는 뜻이 아니라 **주 pa
 42점으로 줄이지 않는다. 정상점 50개를 확보하고 anomaly는 별도의 audit 결과로 남긴다. R3는
 전체 source를 확인해도 정상점 50개를 만들 수 없는 예외 상황의 fallback이다.
 
-D1–D7과 R1–R4가 모두 확정됐으므로 현재 남은 major 설계 결정은 없다.
+D1–D7과 R1–R4로 물리적 큰 방향은 확정됐다. source filter, wheel bundle, `EDIFF=1e-4` 명시는
+2026-08-11에 모두 A로 확정됐으며 상세 계약은 `IMPLEMENTATION_PLAN.md` 29절에 있다.
