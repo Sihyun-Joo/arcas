@@ -338,6 +338,101 @@ unexpected = set(prepared[0]) - set(schema.names)   # 모르는 열만 오류
 
 ---
 
+## 정리 대기 — 감사에서 나온 것 (2026-08-13, **미승인**)
+
+> 대원칙 [0]에 따라 **사용자 허락 전에는 손대지 않는다.** 아래는 실측 결과이며,
+> 하나씩 승인받아 처리한다. 처리하면 이 절에서 지운다.
+
+### [ ] 1. `build/` 로컬 사본 삭제 — 위험 0, 즉시 가능
+
+```text
+build/lib/arcas/**   88 파일 · 1.1 MB   ← src 의 구버전 사본
+  build/lib/arcas/storage/dbv5_adsorption_trajectory_repository.py   ← src 에 없는 옛 이름
+  src/arcas/storage/adsorption_trajectory_repository.py              ← 현재 이름
+```
+
+`.gitignore`에 있어 **저장소는 깨끗하다**(추적 중인 쓰레기 0건). 문제는 로컬 검색이다 —
+`grep`·IDE 검색·코드리뷰 도구가 구버전을 소스로 착각한다. `__pycache__` 27개도 함께.
+
+```bash
+rm -rf build/ && find . -name __pycache__ -type d -not -path './.venv/*' -exec rm -rf {} +
+```
+
+재발 방지: 빌드는 `uv build --out-dir dist` 로만 한다 (`dist/`도 gitignore 됨).
+
+### [ ] 2. `energy_force_reference_pool.py` (596줄) — 배선 or 삭제
+
+`src`·`configs`·`scripts`·`tests`·`docs`·`pyproject` **어디에서도 참조 0건**이다.
+공개 심볼 5개가 전부 미사용이고 `main`이 있는 걸 보면 CLI로 만들었다 배선을 안 한 것 같다.
+
+```text
+ReferencePoolConfig  prepare_reference_pool  calculate_gpu_shard
+build_vasp_bundle    submit_gpu_shards
+```
+
+**쓸 것이면** `pyproject.toml`에 entry point를 걸고 `docs/architecture/WORKFLOWS.md`에 적는다.
+**안 쓸 것이면** 삭제한다. 대원칙 [5] "필요하다고 판단되면 그때 추가"에 정면으로 어긋난 상태다.
+
+### [ ] 3. 미참조 공개 심볼 19개 — 삭제 검토
+
+모듈 최상위 + `__all__` 미공개 + 소스·테스트·스크립트 어디서도 미참조인 것만 추렸다.
+(`CalculationBackend`는 `Protocol`이라 정상이므로 제외했다.)
+
+```text
+structures/equivalence.py:221,253,384   gauss_reduce_2d, inplane_isomorphisms, profiles_may_match
+structures/millers.py:16                reduce_integer_vector
+structures/structure_identifiers.py:113 stable_atom_order
+structures/termination_strategies.py:59 unique_heights
+structures/terminations.py:58           rank_termination_atoms
+structures/orientation.py:30            ReductionResult
+properties/stability.py:36              ReferencePhase
+calculations/batch_profiles.py:18       default_execution_profile_path
+calculations/sevennet.py:18             default_artifact_manifest_path
+workflows/tower_vasp/tower_vasp_pbs.py:83     cancel_nurion_job
+workflows/tower_vasp/tower_vasp_worker.py:30  TowerVaspWorkerError
++ energy_force_reference_pool.py 의 5개 (위 2번)
+```
+
+`equivalence.py`(959줄)의 3개는 legacy 로직을 옮기며 딸려온 헬퍼일 가능성이 높다.
+
+### [ ] 4. 빈 디렉터리 12개 삭제
+
+```text
+docs/schemas  tests/regression  tests/fixtures  examples  benchmarks
+scripts/structures  scripts/adsorption  scripts/simulations
+scripts/slurm/caimer  scripts/slurm/neuron
+resources/schemas  resources/templates
+```
+
+`PROJECT_GUIDE.md` §5의 목표 트리를 보고 미리 판 골격이다. 대원칙 [5]와 어긋난다.
+지우려면 §5를 "현황 + 앞으로 추가할 것"으로 먼저 갈라야 근거가 선다.
+
+### [ ] 5. docs 정리 — 4,646줄 → 약 3,400줄
+
+| 문서 | 줄 | 조치 |
+|---|---:|---|
+| `decisions/TERMINATION_LINEAGE.md` | 775 | **유지.** 손대지 말 것 — `shift` 혼동을 막는 유일한 문서 |
+| `architecture/*` 5개 | 1,173 | 유지 |
+| `decisions/ADSORPTION_LEGACY_COMPATIBILITY.md` | 134 | 유지 |
+| `PROJECT_GUIDE.md` | 1,062 | §5를 현황/목표로 분리 |
+| `STRUCTURE_DECISIONS.md` | 741 | 확정분 압축 후 `decisions/`로 이동. 미결은 `:32 :58 :456` 3곳뿐 |
+| `AI_HANDOFF_AND_DESIGN_REVIEW.md` | 761 | §2·§3·§5만 `decisions/DESIGN_PRINCIPLES.md`로, 원문은 `docs/archive/2026-08-06_AI_HANDOFF.md` |
+
+### [ ] 6. 큰 파일 2개 분해 검토
+
+```text
+workflows/tower_vasp/energy_force_run.py   968줄
+structures/equivalence.py                  959줄   ← 미참조 헬퍼 3개 포함
+```
+
+### [ ] 7. `FacetEnergy` 용어 정의 (대원칙 [6])
+
+`properties`의 `FacetEnergy`는 정의어 5개(Bulk/OrientedBulk/PrimitivePlane/Slab/AdsorbateSlab)에
+없다. Wulff 다면체의 면을 뜻하는 별개 개념이면 그대로 두되, **"Facet = miller 방향"**임을
+`docs/architecture/WORKFLOWS.md`나 `PROJECT_GUIDE.md` §6 용어에 한 줄 적는다.
+
+---
+
 ## TODO — 아직 안 한 것
 
 승인된 항목만 적는다. 근거 없이 떠오른 개선안은 여기 넣지 않는다.
