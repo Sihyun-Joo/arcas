@@ -192,12 +192,14 @@ DB_v5 trajectory root에는 현재 다음 소비자용 파일이 있다.
 - `traj_H.parquet`
 - `traj_O.parquet`
 - `traj_OH.parquet`
+- `traj_OOH.parquet`
 - 공통 `static_structure.parquet`
 
-`rowmap_OOH.parquet`, `lost_OOH.parquet`, OOH 변환 스크립트는 있으나 완성된
-`traj_OOH.parquet`는 아직 없다. 따라서 H/O/OH용 framework, sampling, VASP input/parser,
-fake campaign 시험은 먼저 만들 수 있지만 H/O/OH/OOH 네 종 production manifest 완성은 OOH
-파일을 받은 뒤 해야 한다.
+`traj_OOH.parquet`는 2026-08-11에 완성되었다. 57,168,515행/6,990 row-group이며 공통 필드와
+type은 H/O/OH와 동일하다. OOH에만 원본 `yet/residue/single` 출처를 나타내는 `campaign` 열이
+하나 더 있다. ARCAS에서는 Tower 실행 campaign과 혼동하지 않도록 이를
+`trajectory_campaign`으로 보존한다. 기본 energy-force 설정은 이제 H/O/OH/OOH 네 종을 모두
+사용한다.
 
 또한 이 archive의 한 trajectory row는 `surface_id × configuration`이고,
 `anomaly_raw`는 configuration 전체의 원본 판정이다. 임의로 고른 중간 frame 하나의 판정값은
@@ -213,11 +215,11 @@ campaign이다. 그래서 source frame에서 surface reconstruction(code 4)이 �
 
 | 항목 | 확정 내용 | 구현 해석 |
 |---|---|---|
-| D1 | A | 흡착종별 configuration을 먼저 균등 선택하고 각 configuration에서 frame 하나를 선택한다. 목표 데이터포인트 수는 YAML로 정한다. |
-| D2 | B | 1차 목표는 흡착종당 50 data point다. OOH까지 있으면 총 200점이며 나중에 YAML 값만 늘린다. |
+| D1 | A | 서로 다른 surface를 먼저 선택하고 그 surface의 configuration 하나와 실제 frame 하나를 차례로 선택한다. 목표 데이터포인트 수는 흡착종별 YAML mapping으로 정한다. |
+| D2 | B | 1차 목표는 H/O/OH/OOH 흡착종당 50 data point, 총 200점이며 나중에 YAML 값만 늘린다. |
 | D3 | A | VASP와 SevenNet 비교용 복사본은 모두 TTT로 계산하고 원본 PBC는 provenance로 남긴다. |
-| D4 | 계산 후 anomaly 제외 + 종류별 audit | 모든 성공 계산의 raw pair는 저장한다. anomaly가 있는 점은 주 parity 통계에서만 제외하고 anomaly 종류별 audit table로 분리한다. |
-| D5 | OOH 대기 | OOH production 입력만 대기한다. 그 전에도 공통 코드·H/O/OH reader·fake 시험은 진행 가능하다. |
+| D4 | 계산 전 anomaly 제외 | 현재 확정 정책은 anomaly를 SevenNet/VASP 입력에서 제외하고 정상 목표 수까지 자동 보충하는 것이다. 종류별 제외 수는 sampling audit에 기록한다. |
+| D5 | OOH 포함 | 검증된 `traj_OOH.parquet`를 H/O/OH와 같은 reader로 읽되 source campaign provenance를 보존한다. |
 | D6 | A | 경량 입력/출력과 압축 OUTCAR를 보존하고 WAVECAR/CHGCAR는 성공 시 삭제한다. R2에 따라 `vasprun.xml.gz`도 기본 보존한다. |
 | D7 | A | legacy 누리온 설정을 초기값으로 옮기되 production 전에 queue/ACL을 다시 조회한다. |
 
@@ -242,13 +244,12 @@ campaign이다. 그래서 source frame에서 surface reconstruction(code 4)이 �
 |---|---|---|
 | R1 | A | `NELM=200`을 1차 production protocol에 명시한다. |
 | R2 | A | Legacy `compressed`와 같이 `vasprun.xml.gz`를 보존하고 YAML에서 끌 수 있게 한다. |
-| R3 | A | 목표 50개보다 유효 구조가 적으면 가능한 구조를 모두 쓰고 shortfall와 원인을 manifest에 기록한다. |
-| R4 | A | 흡착종당 정상 parity point 50개를 확보한다. Anomaly는 campaign 전체에서 종류별 5개를 별도 audit로 추가 계산한다. 두 수는 YAML로 변경 가능하다. |
+| R3 | 갱신 | 모든 row-group을 소진해도 정상 목표가 부족하면 부분 결과를 쓰지 않고 오류로 중단한다. |
+| R4 | 갱신 | anomaly 별도 계산 quota는 두지 않고 종류별 제외 수만 sampling audit에 기록한다. |
 
-R4의 50은 “VASP를 총 50번만 실행한다”는 뜻이 아니라 **주 parity plot에 들어가는 정상점
-50개**라는 뜻이다. 예를 들어 어떤 흡착종에서 처음 고른 50개 중 anomaly가 8개라면 plot을
-42점으로 줄이지 않는다. 정상점 50개를 확보하고 anomaly는 별도의 audit 결과로 남긴다. R3는
-전체 source를 확인해도 정상점 50개를 만들 수 없는 예외 상황의 fallback이다.
+pilot의 50과 최종 campaign의 3,000은 모두 **계산에 들어가는 정상점 수**다. 예를 들어 후보 중
+anomaly가 8개 나오면 그 8개는 계산하지 않고 다음 고유 surface에서 정상 구조를 보충한다. 전체
+source를 소진해도 목표를 채우지 못하면 작은 campaign으로 조용히 계속하지 않는다.
 
 D1–D7과 R1–R4로 물리적 큰 방향은 확정됐다. source filter, wheel bundle, `EDIFF=1e-4` 명시는
 2026-08-11에 모두 A로 확정됐으며 상세 계약은 `IMPLEMENTATION_PLAN.md` 29절에 있다.

@@ -1,6 +1,11 @@
 # ARCAS Tower VASP 편입 계획
 
-> 상태: **설계 단계**. 이 문서는 구현 계획이며, 아직 아래 모듈과 YAML을 만들었다는 뜻이 아니다.
+> 상태: **1차 `energy_force` 구현 완료, 실제 누리온 preflight 전** (2026-08-11).
+> Phase 1–2와 Phase 3 핵심인 config/VASP 입출력, trajectory 선택 복원, 현재 서버 prepare,
+> file queue, worker/controller/PBS, finalize·metric·plot·bundle을 구현했다. CPU fake VASP 1건,
+> 동시 claim·lease/crash window와 finalize 회귀시험을 통과했다. 다중 worker+fake qsub의 전체
+> failure-injection 시험, 실제 누리온 binary/POTCAR/queue 1–2건 시험(Phase 4), production 제출은
+> 아직 하지 않았다.
 >
 > Legacy 기준: `/home/users/sihyun/03_GEN/15_Tower_vasp_v3/02_Package_v3`
 >
@@ -119,7 +124,7 @@ src/arcas/
 │
 ├── storage/
 │   ├── atomic_documents.py
-│   ├── dbv5_adsorption_trajectory_repository.py
+│   ├── adsorption_trajectory_repository.py
 │   └── vasp_validation_repository.py
 │
 └── properties/
@@ -358,29 +363,26 @@ force vector를 저장해야 한다. max force는 저장된 vector로부터 파�
 모든 난수는 YAML의 `base_seed`로 만든 `numpy.random.Generator` 하나에서만 나온다.
 `np.random` 전역 함수와 파일 순서에 의존한 sampling은 금지한다.
 
-권장 기본 단위는 다음과 같다.
+확정 sampling 단위는 다음과 같다.
 
-1. 흡착종별로 configuration을 균등 표본 추출한다.
-2. 선택된 configuration 안에서 frame 하나를 균등 표본 추출한다.
+1. 흡착종별로 아직 쓰지 않은 surface를 선택한다.
+2. 선택된 surface 안에서 configuration 하나를 균등 선택한다.
+3. 선택된 configuration의 실제 `n_frames` 범위에서 frame 하나를 균등 선택한다.
 
 전체 frame을 한꺼번에 놓고 sampling하면 trajectory가 긴 configuration이 과대표집되므로 피한다.
 선택된 source row, configuration, frame index, seed를 모두 manifest에 남긴다. archive에는 각
 저장 frame의 optimizer step이 없으므로 `frame_index`를 `step`이라고 잘못 부르지 않는다. 같은 입력과 seed면
 좌표가 bitwise 동일한 campaign을 다시 만들어야 한다.
 
-H/O/OH trajectory는 각각 수천만 행·수십 GB이므로 전체 frame 배열이나 가벼운 column 전수를
-pandas로 읽지 않는다. workflow가 Parquet metadata row 수에서 무작위 global row index를 만들고,
-repository가 해당 row-group과 선택된 row의 큰 좌표 column만 읽는다. 이 책임은
-`DbV5AdsorptionTrajectoryRepository` 한 곳에 둔다.
+H/O/OH/OOH trajectory는 각각 수천만 행·수십~수백 GB이므로 전체 frame 배열이나 가벼운 column
+전수를 pandas로 읽지 않는다. workflow가 row-group 전체 범위를 `ceil(sqrt(N))`개 구간으로
+나누고 각 구간에서 group 하나를 고른다. repository는 선택 group의 metadata와 큰 좌표 column을
+각각 한 번만 읽는다. 이 책임은
+`AdsorptionTrajectoryRepository` 한 곳에 둔다.
 
-Anomaly 구조는 정상 정확도 통계와 섞지 않는다. 정상 구조를 주 통계로 쓰고 anomaly 종류별
-audit 결과를 별도로 남긴다는 정책은 확정됐다.
-
-sampling 중 anomaly를 판정하는 이유는 정상 quota와 종류별 audit quota를 정확히 채우기 위해서다.
-이 판정을 근거로 **선택된 audit 구조의 계산을 생략하지 않는다**. 최종 선택된 normal/audit 구조는
-모두 SevenNet과 VASP를 계산하고 raw pair를 저장한 뒤, `selected_frame_anomaly`가 있는 점만 주
-parity metric의 분자·분모에서 제외한다. 1차 source trajectory는 slab 전체가 고정된 campaign이라
-surface reconstruction(code 4) 표본이 없을 수 있으며, 이를 억지로 채우지 않는다.
+Anomaly 구조는 sampling 단계에서 제외한다. screened/0-frame/anomaly 후보가 나오면 다음 고유
+surface로 자동 보충하여 `datapoints_per_adsorbate`의 정상 구조 목표를 정확히 채운다. 제외된 anomaly
+종류와 수는 sampling audit에 기록하지만 SevenNet/VASP task는 만들지 않는다.
 
 `energy_force`는 static SCF라 원자 좌표가 움직이지 않는다. 이 mode의 CONTCAR는 VASP가 쓰지
 않으면 POSCAR 사본으로 보존되므로 “계산 후 CONTCAR anomaly”는 새로운 물리 판정이 아니다.
@@ -416,7 +418,6 @@ campaign_root/
 └── reports/
     ├── energy_metrics.parquet
     ├── force_metrics.parquet
-    ├── energy_total_parity.png
     ├── energy_per_atom_parity.png
     ├── force_component_parity.png
     ├── anomaly_audit_parity.png
@@ -433,9 +434,9 @@ Queue JSONL에는 전체 원자 좌표나 force를 넣지 않는다. 작은 appe
 - adsorbate, `source_anomaly_raw`, `selected_frame_anomaly`, 주 통계 포함 여부
 - 원자 수, 원소 조성, tags, PBC
 - method/protocol/engine와 config hash
-- SevenNet total energy
-- VASP `E0`와 `F`
-- VASP `E0-F`
+- SevenNet raw total energy와 `energy/atom`
+- VASP raw `E0`, `F`와 `E0/atom`
+- validation용 `SevenNet/atom - VASP(E0)/atom`
 - SevenNet/VASP 전체 force vector
 - force의 원래 순서 복원 정보
 - VASP 수렴 상태와 오류 종류
@@ -443,6 +444,9 @@ Queue JSONL에는 전체 원자 좌표나 force를 넣지 않는다. 작은 appe
 - VASP binary version, SevenNet model artifact hash
 
 최종 지표는 최소한 다음을 계산한다.
+
+Energy validation 단위는 `eV/atom`, force validation 단위는 `eV/A`로 고정한다. 엔진이 반환한
+raw total energy(`eV`)는 재현·감사용 열일 뿐 metric이나 parity plot의 비교값으로 사용하지 않는다.
 
 - total energy error, energy/atom error의 MAE, RMSE, bias
 - force Cartesian component MAE/RMSE
@@ -600,11 +604,11 @@ Legacy test 59개는 이식의 출발점으로 참고하되, legacy module impor
 
 | 항목 | 결정 | 코드 계약 |
 |---|---|---|
-| D1 | A | 흡착종별 configuration을 먼저 균등 선택하고 각 configuration에서 frame 하나를 균등 선택한다. 목표 data point 수는 YAML로 변경할 수 있다. |
-| D2 | B | 1차 목표는 흡착종당 50점이다. OOH까지 준비되면 H/O/OH/OOH 총 200점이며 이후 YAML 숫자만 늘린다. |
+| D1 | A | 서로 다른 surface를 먼저 선택하고 그 surface의 configuration 하나, 실제 frame 하나를 차례로 균등 선택한다. 목표 수는 흡착종별 YAML mapping으로 정한다. |
+| D2 | B | pilot은 H/O/OH/OOH 흡착종당 50점, 최종 목표는 흡착종당 정상 3,000점이다. |
 | D3 | A | SevenNet 비교용 구조와 VASP는 TTT로 맞추고 원본 PBC를 provenance에 보존한다. |
-| D4 | 계산 후 filter | 성공한 계산은 모두 raw result로 저장한다. anomaly 구조는 주 parity 통계에서 제외하고 종류별 audit table로 분리한다. |
-| D5 | OOH 대기 | 완성된 OOH trajectory를 사용자에게 받은 뒤 4종 production manifest를 완성한다. 공통 코드와 H/O/OH 입력 시험은 그 전에 진행할 수 있다. |
+| D4 | 계산 전 제외 | anomaly 구조는 sampling audit에만 집계하고 SevenNet/VASP 입력에서 제외한다. 정상 목표 수까지 다른 surface로 자동 보충한다. |
+| D5 | OOH 포함 | 2026-08-11 완성·검증된 OOH trajectory를 포함해 4종 production manifest를 사용한다. |
 | D6 | A | 입력 파일, OSZICAR, CONTCAR, 압축 OUTCAR를 보존하고 성공 시 WAVECAR/CHGCAR를 삭제한다. |
 | D7 | A | legacy 누리온 설정을 초기값으로 옮기되 production 직전에 queue/ACL을 재조회한다. |
 
@@ -616,11 +620,11 @@ Legacy test 59개는 이식의 출발점으로 참고하되, legacy module impor
 |---|---|---|
 | R1 | A | 1차 production protocol에 `NELM=200`, legacy 유효 기본값과 같은 `EDIFF=1e-4`를 명시한다. |
 | R2 | A | `vasprun.xml.gz`를 기본 보존하며 YAML에서 비활성화할 수 있다. |
-| R3 | A | 목표 수보다 유효 구조가 적으면 가능한 것을 모두 사용하고 shortfall 수·원인을 manifest에 기록한다. |
-| R4 | A | 흡착종당 정상 parity point 50개를 확보하고, campaign 전체에서 anomaly 종류별 5개를 별도 audit 표본으로 추가 계산한다. 두 수는 YAML로 변경할 수 있다. |
+| R3 | 갱신 | 모든 row-group을 소진해도 정상 목표가 부족하면 부분 결과를 쓰지 않고 오류로 중단한다. |
+| R4 | 갱신 | anomaly 별도 SCF quota는 두지 않는다. 제외된 종류와 수만 sampling audit에 기록한다. |
 
-D1–D7, R1–R4와 29절 A/A/A까지 확정됐다. OOH trajectory 미완성은 4종 production bundle의
-외부 입력 blocker일 뿐 공통 코드 구현 blocker가 아니다. 자세한 legacy 근거는
+D1–D7, R1–R4와 29절 A/A/A까지 확정됐다. OOH trajectory도 준비되어 4종 production bundle의
+입력 blocker가 해소되었다. 자세한 legacy 근거는
 [`LEGACY_TOWER_VASP_REVIEW.md`](LEGACY_TOWER_VASP_REVIEW.md)에 있다.
 
 ## 19. 이미 확정된 사항
@@ -629,8 +633,8 @@ D1–D7, R1–R4와 29절 A/A/A까지 확정됐다. OOH trajectory 미완성은 
 - energy는 VASP `E0`를 주 비교값으로 사용하고 `F`도 함께 보존한다.
 - 사용자가 정하는 표본 수는 data point 수다. 준비 단계에서 실제 고유 SCF task 수도 별도로
   계산해 보여준다.
-- 1차 목표는 흡착종당 50점이며 YAML로 늘릴 수 있다.
-- anomaly 구조도 계산 결과는 보존하되 주 parity metric에서는 제외하고 종류별 audit로 분리한다.
+- pilot은 흡착종당 50점, 최종 목표는 정상 구조 흡착종당 3,000점이다.
+- anomaly 구조는 계산 전에 제외하고 종류별 제외 수를 sampling audit에 기록한다.
 - force는 max 값만이 아니라 모든 원자의 raw vector를 저장한다.
 - POSCAR 출력에서만 원소 정렬을 하며 ARCAS 구조 자체는 재정렬하지 않는다.
 - method는 `rpbe-d3`로 시작한다.
@@ -668,8 +672,8 @@ class는 다음 세 경우에만 만든다.
 | `EnergyForceReportConfig` | `workflows/tower_vasp/tower_vasp_config.py` | parity plot의 크기·표현값만 고정 |
 | `NurionConfig` | `workflows/tower_vasp/tower_vasp_config.py` | PBS·runtime·lease·artifact 정책을 고정 |
 | `TowerVaspConfig` | `workflows/tower_vasp/tower_vasp_config.py` | 위 설정과 기존 Calculation/anomaly 설정을 한 번만 읽어 연결 |
-| `ReconstructedAdsorptionFrame` | `storage/dbv5_adsorption_trajectory_repository.py` | initial/selected 구조와 source provenance를 함께 반환 |
-| `DbV5AdsorptionTrajectoryRepository` | 같은 파일 | 대용량 legacy Parquet 읽기와 frame 복원을 한 곳에 한정 |
+| `ReconstructedAdsorptionFrame` | `storage/adsorption_trajectory_repository.py` | initial/selected 구조와 source provenance를 함께 반환 |
+| `AdsorptionTrajectoryRepository` | 같은 파일 | 대용량 adsorption trajectory Parquet 읽기와 frame 복원을 한 곳에 한정 |
 | `VaspValidationRepository` | `storage/vasp_validation_repository.py` | 전송 bundle과 결과 Parquet schema·append-only 쓰기를 한 곳에 한정 |
 | `TowerVaspTaskReference` | `workflows/tower_vasp/tower_vasp_queue.py` | queue에 넣을 작은 참조 record의 필드를 고정 |
 | `TowerVaspFileQueue` | 같은 파일 | claim/lease/heartbeat/requeue라는 상태를 안전하게 관리 |
@@ -839,29 +843,36 @@ scan으로 마지막 force block과 종료 근거를 찾는다. 문자열에 `ED
 수렴 처리하지 않고, legacy parser의 positive marker와 `EDIFF was not reached` 부정 marker를
 회귀 fixture로 함께 고정한다.
 
-### 21.7 `storage/dbv5_adsorption_trajectory_repository.py`
+### 21.7 `storage/adsorption_trajectory_repository.py`
 
-#### `DbV5AdsorptionTrajectoryRepository`
+#### `AdsorptionTrajectoryRepository`
 
 생성자는 static structure Parquet, 흡착종별 trajectory Parquet, campaign tag sidecar 경로와
 명시적인 source PBC를 받는다. 이 값은 `energy_force.yaml`에서 오며 코드에 절대경로나
 `TTF`를 넣지 않는다. 실제 trajectory Parquet에는 PBC column이 없으므로 config에 이를 쓰지
 않으면 원본 PBC를 복원할 수 없다.
 
-주요 메소드는 다음 셋으로 제한한다.
+주요 sampling 메소드는 다음과 같다.
 
 ```text
 candidate_row_count(adsorbate) -> int
-read_candidate_rows(adsorbate, global_row_indices) -> candidate records
+candidate_row_group_count(adsorbate) -> int
+read_candidate_row_group_metadata(adsorbate, row_group_index) -> light records
+read_candidate_rows_from_group(adsorbate, row_group_index, local_indices) -> records
 reconstruct_frame(adsorbate, candidate, frame_index) -> ReconstructedAdsorptionFrame
 ```
 
-`read_candidate_rows`는 row-group별로 묶어 읽더라도 반환 순서를 호출자가 요청한 global index
-순서로 되돌린다. I/O 최적화가 seeded sampling 순서를 바꾸지 않게 한다.
+metadata 조회는 surface ID, frame 수, screening 여부만 읽고 큰 좌표 배열을 읽지 않는다.
+선택된 group의 전체 trajectory column chunk는 한 번만 읽고 필요한 local row를 요청 순서로
+반환한다. light/heavy column cache key를 분리하여 metadata table이 좌표 table인 것처럼 잘못
+재사용되지 않게 한다.
 
-실제 파일은 H 2,615만 행/25 GB, O 4,069만 행/43 GB, OH 3,560만 행/105 GB다. 따라서
-“가벼운 column만 전수 streaming scan”도 기본 경로로 쓰지 않는다. Parquet metadata의 전체
-row 수와 row-group offset으로 무작위 global row를 고른 뒤 **선택된 row-group만** 읽는다.
+실제 파일은 H 2,615만 행/25 GB, O 4,069만 행/43 GB, OH 3,560만 행/105 GB,
+OOH 5,717만 행/346 GB다. OOH는 공통 schema에 원본 `campaign` 열만 추가되어 있으며
+ARCAS에서는 Tower campaign과 구분되는 `trajectory_campaign`으로 보존한다. 따라서
+“가벼운 column만 전수 streaming scan”도 기본 경로로 쓰지 않는다. 목표가 `N`이면
+`K=ceil(sqrt(N))`개 구간으로 row-group 전체 범위를 나누고 각 구간에서 seeded random group
+하나를 고른 뒤 **선택된 row-group만** 읽는다.
 같은 row-group은 설정된 메모리 한도 안에서만 cache한다. 파일이 `surface_id`로 정렬되어 있다는
 통계도 시작 시 검사하고, static row는 `surface_id == ...` predicate로 row-group pruning한다.
 metadata의 예상 비압축 크기가 YAML 상한을 넘는 row-group은 읽기 전에 명확히 중단한다.
@@ -888,46 +899,44 @@ mobile frame의 f32 값은 그 값을 정확히 표현하는 f64로 올린다. H
 
 - initial `AtomicStructure`
 - selected `AtomicStructure`
-- adsorbate/source file/source row/configuration/frame index
+- adsorbate/source file/source row/trajectory campaign/configuration/frame index
 - surface ID와 원본 구조 ID
 - source PBC, tags, `tag_source`, atom UID 또는 원본 index
 - `source_anomaly_raw`, screening/failure provenance
 
-이 repository는 RNG, quota, anomaly, SevenNet, VASP를 모른다. workflow가 고른 global row
-index를 효율적으로 읽고 구조를 복원하는 것까지만 storage 책임이다.
+이 repository는 RNG, quota, anomaly, SevenNet, VASP를 모른다. workflow가 고른 row-group의
+metadata와 local row를 효율적으로 읽고 구조를 복원하는 것까지만 storage 책임이다.
 
 ### 21.8 `workflows/tower_vasp/energy_force_sampling.py`
 
-#### `select_energy_force_frames(repository, validation_config, anomaly_config, rng) -> tuple[ReconstructedAdsorptionFrame, ...]`
+#### `select_energy_force_frames(repository, validation_config, anomaly_config, rng) -> tuple[tuple[ReconstructedAdsorptionFrame, ...], dict]`
 
-- 흡착종별 configuration candidate를 중복 없이 결정론적으로 표본 추출한다.
-- configuration 하나에서 frame 하나를 균등 선택한다.
+- 흡착종 목표 `N`으로부터 `ceil(sqrt(N))` 초기 row-group 수를 자동 계산한다.
+- 전체 group 범위를 같은 수의 구간으로 나눠 각 구간에서 group 하나를 seeded random 선택한다.
+- 아직 쓰지 않은 surface, 그 surface의 configuration 하나, 실제 frame 하나를 차례로 선택한다.
 - initial/selected 구조를 기존 `assess_adsorption_anomaly`에 넣는다.
-- 흡착종당 정상 quota와 campaign 전체 anomaly code별 audit quota가 찰 때까지 검사한다.
-- 목표를 못 채우면 가능한 만큼 반환하고 shortfall 원인을 기록한다.
+- screened/0-frame/anomaly는 제외하고 정상 목표가 찰 때까지 같은 group 또는 추가 group에서 보충한다.
+- 모든 row-group을 소진해도 목표를 못 채우면 부분 결과를 반환하지 않고 오류를 낸다.
 
-수천만 행짜리 `np.arange(total_rows)`나 전체 permutation을 만들지 않는다. RNG로 작은 candidate
-batch의 global row index를 뽑고 이미 본 index만 set으로 거르는 rejection 방식으로 quota와 검사
-상한에 필요한 만큼만 메모리에 둔다.
+선택 frame tuple과 함께 실제 검사/제외/row-group/SCF 수를 담은 manifest summary를 반환한다.
+별도 sampling 결과 class를 늘리지 않고 선택 정본과 요약을 한 호출에서 고정한다.
 
-DB_v5 adapter에서 configuration identity는 `(adsorbate, surface_id, source, config_idx)`다. 한
+수천만 행짜리 `np.arange(total_rows)`나 전체 row permutation을 만들지 않는다. row-group index는
+수천 개 수준이므로 초기 stratified group과 부족 시 사용할 나머지 group 순서만 메모리에 둔다.
+
+DB_v5 adapter에서 configuration identity는
+`(adsorbate, surface_id, trajectory_campaign, source, config_idx)`다. H/O/OH의
+`trajectory_campaign`은 빈 문자열이고 OOH는 `yet/residue/single` 중 하나다. 한
 Parquet row가 configuration 하나라는 archive 계약을 schema 검사와 선택 row의 key 중복 검사로
 확인한다. `config_idx`만으로 heuristic/random을 합치지 않는다. archive 전체의 uniqueness를 매번
 1억 행 scan하여 증명하지는 않으며, 선택 표본에서 같은 identity가 다른 row로 나오면 즉시 source
 오류로 중단한다.
 
-`is_screened_out=True` 또는 `n_frames=0`인 row는 A 결정에 따라 normal/audit 양쪽에서 제외한다.
+`is_screened_out=True` 또는 `n_frames=0`인 row는 결과에서 제외한다.
 `is_fallback`과 `in_db_position=-1`은 계산 실패를 뜻하지 않으므로 자동 제외하지 않고 provenance로
-남긴다. 검사 횟수에는 YAML 상한을 둬 존재할 수 없는 희귀 anomaly를 찾느라 수천만 행을 끝없이
-읽지 않게 한다.
-manifest의 excluded count는 **이번 sampling에서 실제 검사한 candidate 중의 수**와 검사한 전체
-candidate 수를 함께 뜻한다. source 전체의 screened-out 비율처럼 보이게 이름 붙이지 않으며, 그
-전역 통계를 얻기 위해 1억 row를 추가 scan하지 않는다.
-
-한 frame에 anomaly code가 여러 개면 VASP task는 한 번만 만들고, 각 code의 audit membership에
-같은 `frame_id`를 연결한다. code별 quota는 **서로 다른 frame 수**로 센다. 현재 source처럼 slab
-원자가 모두 고정된 campaign은 code 4가 구조적으로 나올 수 없으므로 이를 미리 shortfall로
-기록하고 억지로 scan하지 않는다.
+남긴다. 고정 `maximum_candidate_checks`는 두지 않으며 목표를 채우거나 모든 group을 소진할 때까지
+진행한다. manifest에는 읽은 metadata 행, 실제 anomaly 판정을 수행한 frame, 제외 사유와 사용한
+row-group을 구분해 기록한다.
 
 anomaly는 **원본 trajectory PBC 계약**에서 먼저 판정한다. 그 뒤 SevenNet/VASP 비교용 복사본만
 TTT로 바꾼다. cell과 Cartesian positions는 그대로 둔다. `source_anomaly_raw`는 provenance일 뿐
@@ -945,10 +954,11 @@ trajectory에 별도 relaxed clean slab reference가 생기면 그때 입력 sch
 준비 workflow는 `numpy.random.PCG64` bit generator를 명시하고 NumPy version을 provenance에
 기록한다. `default_rng`의 미래 기본 algorithm이 바뀌어 표본이 조용히 달라지는 일을 피한다.
 
-#### `make_energy_force_frame_id(surface_id, adsorbate, source, config_idx, frame_index) -> str`
+#### `make_energy_force_frame_id(surface_id, adsorbate, source, config_idx, frame_index, trajectory_campaign="") -> str`
 
-workflow-specific frame ID를 한 곳에서 만든다. source row 번호나 optimizer step을 쓰지 않고 다섯
-의미 필드를 사람이 읽을 수 있게 조합한다. 같은 입력에서 중복 ID가 나오면 뒤에 임의 suffix를
+workflow-specific frame ID를 한 곳에서 만든다. source row 번호나 optimizer step을 쓰지 않고
+의미 필드를 사람이 읽을 수 있게 조합한다. OOH에는 `trajcamp-yet`처럼 source campaign을 넣고
+해당 열이 없는 H/O/OH ID는 기존 형태를 유지한다. 같은 입력에서 중복 ID가 나오면 뒤에 임의 suffix를
 붙이지 않고 source schema 위반으로 오류를 낸다.
 
 ### 21.9 `storage/atomic_documents.py`
@@ -1130,9 +1140,11 @@ calculate_force_error_summary(
 )
 ```
 
-첫 함수는 total error와 error/atom의 MAE, RMSE, bias를 계산한다. 둘째 함수는 Cartesian component,
-원자별 vector norm, 방향 cosine을 계산한다. force 방향은 양쪽 force norm이 YAML threshold보다
-큰 원자에 대해서만 정의한다.
+첫 함수는 엔진의 raw total energy를 원자 수로 나누고 `eV/atom` 오차의 MAE, RMSE, bias만
+계산한다. raw total energy는 재현·감사를 위해 결과 storage에 보존하지만 validation metric과
+parity plot에는 사용하지 않는다. 둘째 함수는 `eV/A` 단위의 Cartesian component, 원자별 vector
+norm, 방향 cosine을 계산한다. force 방향은 양쪽 force norm이 YAML threshold보다 큰 원자에
+대해서만 정의한다.
 
 흡착종별/tag별/원소별 grouping은 workflow가 mask를 만들어 같은 함수를 반복 호출한다. 수식을
 그룹마다 복사하지 않는다.
@@ -1143,8 +1155,9 @@ calculate_force_error_summary(
 
 #### `write_energy_force_parity_plots(pair_records, metric_summaries, output_directory, report_config) -> tuple[Path, ...]`
 
-최종 pair record를 받아 normal primary set의 total energy, energy/atom, force component parity plot을
-쓴다. anomaly audit은 주 plot과 섞지 않고 별도 그림으로 만든다. 이 함수는 VASP/SevenNet 계산,
+최종 pair record를 받아 normal primary set의 `eV/atom` energy와 `eV/A` force component parity
+plot을 쓴다. anomaly audit energy도 `eV/atom`으로 표시하며 주 plot과 섞지 않고 별도 그림으로
+만든다. 이 함수는 VASP/SevenNet 계산,
 Parquet 조회, metric 재계산을 하지 않으며 finalize가 전달한 pair와 summary만 시각화한다.
 energy point는 adsorbate를, force point는 tag를 구분해 표시하되 전체 metric과 그룹별 metric을
 혼동하지 않는다. anomaly 그림은 code membership이 겹칠 수 있음을 sidecar에 명시한다.
@@ -1270,7 +1283,7 @@ from arcas.workflows import (
 ```text
 prepare_energy_force_validation
  ├─ TowerVaspConfig.from_yaml_paths
- ├─ DbV5AdsorptionTrajectoryRepository
+ ├─ AdsorptionTrajectoryRepository
  ├─ select_energy_force_frames
  │   └─ adsorption.assess_adsorption_anomaly        [기존 함수 재사용]
  ├─ CalculationExecutor.single_point_with_forces   [기존 함수 재사용]
@@ -1385,7 +1398,6 @@ campaign/
 │   └── anomaly_audit/
 ├── artifacts/<task_path_key>/
 └── reports/
-    ├── energy_total_parity.png
     ├── energy_per_atom_parity.png
     ├── force_component_parity.png
     ├── anomaly_audit_parity.png
@@ -1510,13 +1522,9 @@ source:
   campaign_tags_path
   source_pbc
 sampling:
-  adsorbates
   base_seed
-  normal_points_per_adsorbate
-  anomaly_points_per_code_campaign
-  maximum_candidate_checks_per_adsorbate
+  datapoints_per_adsorbate: {H: N_H, O: N_O, OH: N_OH, OOH: N_OOH}
 reading:
-  candidate_batch_size
   maximum_cached_row_groups
   maximum_row_group_uncompressed_bytes
 comparison:
@@ -1532,26 +1540,29 @@ report:
   marker_size_pt2
   marker_alpha
   axis_padding_fraction
-  minimum_energy_axis_span_eV
+  minimum_energy_per_atom_axis_span_eV
   minimum_force_axis_span_eV_A
   maximum_force_plot_points_per_tag
 ```
 
-`configuration_uniform`, `frame_uniform`, configuration당 frame 1개처럼 아직 대안이 없는 정책은
-YAML option으로 만들지 않고 코드의 현재 계약으로 둔다. 다른 sampling이 실제로 필요해질 때
-option을 추가한다.
+row-group 수는 `ceil(sqrt(N))`, group quota는 정확히 N으로 합쳐지게 자동 계산한다. group 안에서는
+아직 쓰지 않은 surface를 균등 선택하고, 그 surface의 configuration 하나와 그 configuration의
+실제 `n_frames` 범위에서 frame 하나를 각각 균등 선택한다. 이 정책은 끌 수 있는 mode로 만들지
+않고 코드와 회귀시험의 현재 계약으로 둔다.
 전체/tag/원소/흡착종별 metric도 1차 결과 schema의 고정 계약이므로 on/off boolean을 만들지 않는다.
-`screened_out` 제외와 shortfall 허용도 A/R3 확정 계약이므로 항상 같은 값만 허용하는 boolean을
-YAML에 두지 않는다. B 동작이 실제로 필요해질 때 schema와 시험을 함께 추가한다.
+`screened_out`, 0-frame, anomaly 구조는 결과에서 제외하고 다음 고유 surface로 자동 보충한다.
+모든 row-group을 소진해도 흡착종별 정상 목표를 채우지 못하면 shortfall 결과를 쓰지 않고 오류로
+중단한다. 실제 SevenNet/VASP SCF 수는 `datapoints_per_adsorbate` 합과 정확히 같다.
 `source_pbc`는 legacy AdsorbateSlab lineage의 TTF를 명시하고 `comparison.pbc`는 확정된 TTT를
 명시한다. 둘은 서로 다른 의미이므로 하나의 `pbc` 변수로 재사용하지 않는다.
 초기 schema는 comparison TTT와 `rpbe-d3`/`oc20-rpbe-d3-static-v1` 조합만 허용한다. 값은
 manifest에 명시하기 위해 YAML에 두지만, 다른 문자열을 비슷한 설정으로 fallback하지 않는다.
 다른 PBC/method가 실제로 필요하면 새 protocol ID와 회귀 시험으로 지원 범위를 넓힌다.
 
-`trajectory_paths`는 `sampling.adsorbates`에 적힌 종만 필수다. OOH 파일이 아직 없을 때 H/O/OH
-pilot config가 정상 로드되어야 하고, 최종 H/O/OH/OOH campaign은 별도 campaign ID와 새 immutable
-bundle로 만든다. 이미 만들어진 bundle에 OOH row를 뒤늦게 append하지 않는다.
+`datapoints_per_adsorbate` mapping의 key가 사용자가 선택한 흡착종이다. `trajectory_paths`에는
+그 key가 모두 존재해야 하며, 현재 기본 설정은 H/O/OH/OOH를
+모두 요구하며 4종 전용 campaign ID와 새 immutable bundle을 만든다. 과거 H/O/OH pilot bundle에
+OOH row를 뒤늦게 append하지 않는다.
 
 그림 크기, DPI, marker 값은 물리 상수는 아니지만 출력 재현성과 사용자 조절 대상이므로 코드에
 숫자로 박지 않는다. 축 padding/최소 span과 tag별 force plot 최대 점 수도 같은 section에서 관리한다.
@@ -1578,11 +1589,13 @@ runtime:
 pbs:
   account, controller/worker job prefix, job name maximum length
 controller:
+  select, ncpus, mpiprocs, ompthreads, placement,
   queue candidates, per-user limits, reserve, walltime, polling, lease, resubmit margin,
   submission recovery grace/polling
 worker:
   lease, heartbeat, max attempts, tasks per worker,
-  minimum remaining walltime, initial task duration estimate, task timeout
+  minimum remaining walltime, initial task duration estimate, task timeout,
+  process polling interval, terminate 뒤 kill 전 grace
 queues:
   enabled, architecture, select, ncpus, mpiprocs, ompthreads,
   walltime, max active/running, placement
@@ -1732,14 +1745,13 @@ retry attempt는 기존 `make_run_id(task_id, attempt)`로 `run_id`를 만든다
 4. OH campaign tag sidecar 우선순위와 `tag_source`
 5. 선택 row-group 외에는 읽지 않는지 spy/mock 시험
 6. 같은 seed의 frame selection 완전 일치와 adsorbate 순서 독립성
-7. multi-code anomaly frame의 task dedup/audit membership
-8. 기존 anomaly 함수 호출과 normal/audit quota/검사 상한
+7. anomaly frame 제외와 다음 고유 surface 자동 보충
+8. 고정 검사 상한 없이 목표 충족 또는 전체 row-group 소진으로 끝나는지 확인
 9. TTT comparison copy와 YAML source PBC provenance
 10. 기존 CalculationExecutor로 SevenNet full force
 11. bundle atomic write/checksum과 tar path traversal 거부
 
-OOH 파일이 오기 전에는 H/O/OH까지만 통합 시험하고, OOH용 별도 임시 reader나 mock schema를
-만들지 않는다.
+OOH도 H/O/OH와 같은 repository로 통합 시험하며 별도 임시 reader를 만들지 않는다.
 
 ### Phase 3 — queue와 누리온 fake campaign
 
@@ -1774,8 +1786,7 @@ OOH 파일이 오기 전에는 H/O/OH까지만 통합 시험하고, OOH용 별�
 
 - 흡착종당 normal 50점
 - campaign 전체 anomaly code별 최대 5점
-- H/O/OH는 별도 pilot campaign으로 먼저 실행 가능
-- OOH trajectory가 완성되면 H/O/OH/OOH를 포함한 새 production campaign 생성
+- 과거 H/O/OH pilot과 별도로 H/O/OH/OOH를 포함한 새 production campaign 생성
 - normal primary parity와 anomaly audit를 분리해 보고
 
 ## 29. 사용자 확정 사항 A/A/A
@@ -1810,14 +1821,14 @@ OOH 파일이 오기 전에는 H/O/OH까지만 통합 시험하고, OOH용 별�
 | controller/finalize 결합 | `energy_force_run ↔ controller` import cycle 또는 generic controller의 mode 의존 | `energy_force_finalize.py`를 분리하고 launcher가 순서대로 호출 |
 | controller 정상 종료 의미 | self-resubmit도 exit 0이라 미완성 campaign을 finalize할 수 있음 | `complete`/`resubmitted` 반환을 구분하고 complete만 finalize |
 | qsub 성공/기록 전 crash | job은 존재하지만 submission 파일이 없어 controller를 중복 제출할 수 있음 | qstat + controller receipt로 복구하고 불명확하면 재제출 대신 ambiguous 중단 |
-| 가벼운 column 전수 scan | H/O/OH 합계 약 1억 행을 매번 읽음 | random global row index와 선택 row-group만 읽음 |
+| 가벼운 column 전수 scan | H/O/OH/OOH 약 1.6억 행을 매번 읽음 | stratified row-group-aware sampling으로 선택 group만 읽음 |
 | source full SHA256 | 174 GB를 식별용으로 다시 전수 read | source metadata + 선택 frame content hash, 외부 checksum이 있을 때만 추가 |
 | source PBC 부재 | Parquet에 PBC column이 없어 “원본 PBC”를 복원할 수 없음 | `source_pbc`를 YAML에 명시하고 comparison TTT와 분리 |
 | OH campaign tag 차이 | 11 slab/22 sidecar row의 anomaly/tag별 force grouping이 바뀜 | campaign tag sidecar 우선, `tag_source` 저장 |
 | 원자 단순 concatenate | static/mobile index가 suffix라는 우연에 의존 | 실제 `atom_index`와 `mobile_atom_index`로 full array 구성 |
 | VASP에서만 cell handedness 보정 | SevenNet과 VASP가 동등하지만 배열 표현이 다른 cell을 볼 수 있음 | prepare에서 보정한 comparison 복사본 하나를 두 engine이 공유 |
-| anomaly code 4 무한 탐색 | surface 고정 source에서 존재 불가능한 code 4를 계속 찾음 | source capability로 즉시 shortfall, candidate 검사 상한 |
-| multi-code anomaly 중복 SCF | 한 frame을 code별로 여러 번 VASP 계산 | task는 frame당 1개, audit membership만 다대다 |
+| anomaly 탐색으로 I/O 증가 | 제외된 anomaly를 대신할 정상 구조가 필요함 | 같은 group의 다음 고유 surface를 먼저 쓰고 부족할 때만 추가 group을 읽음 |
+| anomaly가 계산에 섞임 | 정상 parity 목표 수와 실제 SCF 모집단이 달라짐 | sampling에서 제외하고 종류별 count만 audit에 기록 |
 | RNG adsorbate 순서 의존 | OOH 추가 시 기존 H/O/OH 표본이 바뀔 수 있음 | adsorbate별 안정적 seed stream, Python `hash()` 금지 |
 | RNG algorithm 암묵값 | NumPy의 미래 기본 generator 변경 시 같은 seed 표본이 달라질 수 있음 | `PCG64`를 명시하고 NumPy version 기록 |
 | frame ID에서 source 누락 | heuristic/random의 같은 `config_idx`가 충돌할 수 있음 | `(surface, adsorbate, source, config, frame)` 다섯 필드 사용 |
@@ -1887,7 +1898,8 @@ KPOINT multiplier 40, force 방향 threshold, cell volume tolerance까지 YAML�
 - 보고서: `write_energy_force_parity_plots`
 - VASP: `write_vasp_single_point_inputs`, `run_vasp_single_point`,
   `parse_vasp_single_point`, `build_potcar_snapshot`, `make_right_handed_cell_copy`
-- source: `candidate_row_count`, `read_candidate_rows`, `reconstruct_frame`,
+- source: `candidate_row_group_count`, `read_candidate_row_group_metadata`,
+  `read_candidate_rows_from_group`, `reconstruct_frame`,
   `select_energy_force_frames`, `make_energy_force_frame_id`
 - filesystem key: 공통 `arcas.config.text_sha256`
 - atomic document: `write_atomic_yaml`
@@ -1950,7 +1962,7 @@ repository는 workflows를 모른다. 새 symbol은 정의한 module에서 직�
 3. PyArrow version별 predicate pruning 성능과 list column decoding memory
 4. SevenNet RPBE-D3와 VASP RPBE-D3(BJ)의 실제 한두 구조 energy/force scale
 5. controller qstat 조회와 qsub 사이의 queue-limit race
-6. 아직 완성되지 않은 OOH trajectory의 최종 schema
+6. OOH의 추가 `campaign` 열과 ARCAS `trajectory_campaign` provenance 회귀
 7. 표본 수가 수만 건으로 커졌을 때 task당 Parquet part의 Lustre metadata 비용
 8. 누리온 Lustre에서 directory `fsync`, atomic rename, lease heartbeat의 실제 관측 동작
 
@@ -1971,5 +1983,5 @@ production bug가 될 수 있다. 따라서 Phase 4 통과 전 50점 campaign �
 
 따라서 **설계 단계 기준으로는 구현을 시작해도 된다**. 다만 이는 무버그 보장이 아니다. Phase
 1–3의 fake/회귀 시험과 Phase 4의 누리온 실제 1–2건 검증을 통과해야 production-ready로 판정한다.
-현재 사용자가 추가로 결정해야 하는 major 설계 항목은 없으며, OOH trajectory 완성만 4종 최종
-campaign의 외부 입력으로 남아 있다.
+현재 사용자가 추가로 결정해야 하는 major 설계 항목은 없으며, 4종 최종 campaign 입력도 모두
+준비되어 있다.

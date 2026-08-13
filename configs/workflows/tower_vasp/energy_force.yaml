@@ -1,0 +1,47 @@
+schema_version: 2
+campaign_id: dbv5-h-o-oh-ooh-energy-force-rpbed3-v1
+
+source:
+  static_structure_path: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/static_structure.parquet
+  trajectory_paths:
+    H: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/traj_H.parquet
+    O: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/traj_O.parquet
+    OH: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/traj_OH.parquet
+    OOH: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/traj_OOH.parquet
+  campaign_tags_path: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/src/slab_tags_campaign.parquet
+  # Legacy AdsorbateSlab 계산 입력의 실제 PBC입니다. clean Slab의 TTT와 구분합니다.
+  source_pbc: [true, true, false]
+
+sampling:
+  base_seed: 20260811
+  # Mapping의 key가 이번 validation에서 사용할 흡착종입니다. 각 값만큼 정상 frame을
+  # 확보할 때까지 screened/0-frame/anomaly 후보를 제외하고 자동 보충합니다.
+  datapoints_per_adsorbate:
+    H: 50
+    O: 50
+    OH: 50
+    OOH: 50
+
+reading:
+  maximum_cached_row_groups: 2
+  maximum_row_group_uncompressed_bytes: 4294967296
+
+comparison:
+  sevennet_method_id: rpbe-d3
+  vasp_protocol_id: oc20-rpbe-d3-static-v1
+  # VASP와 SevenNet이 같은 periodic image를 보도록 비교 복사본만 TTT로 맞춥니다.
+  pbc: [true, true, true]
+
+metrics:
+  force_direction_min_norm_eV_A: 1.0e-6
+
+report:
+  figure_width_in: 7.0
+  figure_height_in: 7.0
+  dpi: 180
+  marker_size_pt2: 12.0
+  marker_alpha: 0.60
+  axis_padding_fraction: 0.05
+  minimum_energy_per_atom_axis_span_eV: 0.10
+  minimum_force_axis_span_eV_A: 0.20
+  maximum_force_plot_points_per_tag: 20000

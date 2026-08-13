@@ -2,6 +2,10 @@
 
 from arcas.properties.adsorption_energy import calculate_adsorption_energy
 from arcas.properties.gamma import SurfaceEnergy, calculate_surface_energy
+from arcas.properties.energy_force_metrics import (
+    calculate_energy_error_summary,
+    calculate_force_error_summary,
+)
 from arcas.properties.property_config import (
     PropertyConfig,
     GammaConfig,
@@ -47,6 +51,8 @@ __all__ = [
     "build_wulff_result",
     "calculate_adsorption_energy",
     "calculate_energy_above_hull",
+    "calculate_energy_error_summary",
+    "calculate_force_error_summary",
     "calculate_surface_energy",
     "flatten_by_miller",
     "is_surface_on_wulff",

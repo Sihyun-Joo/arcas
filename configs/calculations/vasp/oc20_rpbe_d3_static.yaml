@@ -1,0 +1,56 @@
+schema_version: 1
+protocol_id: oc20-rpbe-d3-static-v1
+method_id: rpbe-d3
+
+# SevenNet OC20 RPBE-D3(BJ)와 같은 계산 조건을 겨냥한 static VASP protocol입니다.
+# renderer는 아래에 실제로 적힌 tag만 INCAR에 씁니다. KPAR과 LCHARG는 legacy/OC20
+# 계약처럼 생략하며 Python 코드가 암묵적인 tag를 더하지 않습니다.
+incar:
+  IBRION: -1
+  NSW: 0
+  ISIF: 0
+  ISPIN: 1
+  ISYM: 0
+  LREAL: Auto
+  EDIFFG: -0.03
+  SYMPREC: 1.0e-10
+  ENCUT: 350.0
+  LAECHG: false
+  LWAVE: false
+  NCORE: 4
+  GGA: RP
+  IVDW: 12
+  # Legacy production은 어려운 흡착 구조의 60-step 중단을 줄이기 위해 200을 썼습니다.
+  NELM: 200
+  # Legacy에서는 VASP 기본값이었지만 protocol 재현을 위해 같은 값을 명시합니다.
+  EDIFF: 1.0e-4
+
+kpoints:
+  density_multiplier: 40.0
+  vector_norm: infinity
+  minimum_grid: 1
+  z_grid: 1
+  centering: Monkhorst-Pack
+
+potcar:
+  family: PBE
+  setup_profile: minimal
+  # ASE Vasp(setups="minimal")와 같은 OC20 원소별 variant입니다.
+  element_variants:
+    K: _pv
+    Ca: _pv
+    Rb: _pv
+    Sr: _sv
+    Y: _sv
+    Zr: _sv
+    Nb: _pv
+    Cs: _sv
+    Ba: _sv
+    Fr: _sv
+    Ra: _sv
+    Sc: _sv
+
+input_validation:
+  minimum_abs_cell_volume_A3: 1.0e-8
+  poscar_roundtrip_tolerance_A: 1.0e-8
+

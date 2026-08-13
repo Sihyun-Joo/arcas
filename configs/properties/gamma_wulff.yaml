@@ -20,6 +20,12 @@ wulff:
   max_miller_index: 2
   miller_equivalence_tolerance: 1.0e-8
 
+  # Trainset Miller 열거가 Lattice.get_recp_symmetry_operation()의 기본값 0.01을
+  # 사용했으므로, Wulff의 reciprocal-lattice orbit도 같은 tolerance로
+  # 복원한다. pymatgen WulffShape 기본값 1e-5를 쓰면 열거에서 생략한
+  # 방향을 다시 복원하지 못할 수 있다.
+  reciprocal_symmetry_symprec: 0.01
+
   # 같은 Miller 에서 대표는 γ 가 가장 작은 termination 이며, 음수도 그대로 대표가 됩니다.
   # 대표를 걸러내는 최소 γ 문턱값은 없습니다. γ < 0 이면 개별 값을 지우는 대신 그 Bulk 의
   # Wulff 를 만들지 않습니다(fail_reason=negative_gamma). 이유는 arcas.properties.wulff

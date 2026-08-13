@@ -1,0 +1,310 @@
+"""누리온 PBS worker pool을 queue 상태에 맞춰 조정하는 controller."""
+
+from __future__ import annotations
+
+import getpass
+import math
+import os
+import time
+from pathlib import Path
+from typing import Literal, Mapping, Sequence
+
+import yaml
+
+from arcas.config import text_sha256
+from arcas.storage import write_atomic_yaml
+from arcas.workflows.tower_vasp.tower_vasp_config import (
+    TowerVaspConfig,
+    pbs_walltime_seconds,
+)
+from arcas.workflows.tower_vasp.tower_vasp_pbs import (
+    query_nurion_jobs,
+    submit_nurion_job,
+    write_controller_pbs_script,
+    write_worker_pbs_script,
+)
+from arcas.workflows.tower_vasp.tower_vasp_queue import TowerVaspFileQueue
+
+
+def _snapshot(path: Path) -> dict:
+    """preflight runtime snapshot을 schema 확인 후 읽는다."""
+
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("schema_version") != 1:
+        raise ValueError(f"invalid runtime snapshot: {path}")
+    return document
+
+
+def _job_name(prefix: str, campaign_id: str, maximum_length: int) -> str:
+    """role prefix와 campaign digest가 모두 남는 PBS job name을 만든다.
+
+    긴 ``arcas_tv_worker``를 앞에서 단순 절단하면 controller의 ``arcas_tv_ctrl``과 둘 다
+    ``arcas_tv``가 됩니다. 앞 token의 첫 글자와 마지막 role token을 결합해 worker/controller가
+    짧은 이름에서도 구분되게 합니다. 같은 campaign의 worker들은 같은 PBS name을 공유하며
+    worker ID는 queue log에 별도로 남습니다.
+    """
+
+    digest = text_sha256(f"{campaign_id}:{prefix}")[:6]
+    available = maximum_length - len(digest) - 1
+    if available < 1:
+        raise ValueError("PBS job-name limit is too short for stable digest")
+    tokens = tuple(value for value in prefix.split("_") if value)
+    compact = (
+        "".join(value[0] for value in tokens[:-1]) + tokens[-1]
+        if len(tokens) > 1
+        else prefix
+    )
+    return f"{compact[:available]}_{digest}"
+
+
+def _queue_free_slots(
+    queue_name: str,
+    jobs: Sequence[Mapping[str, str]],
+    config: TowerVaspConfig,
+) -> int:
+    """사용자 queue limit와 ARCAS campaign active limit 중 작은 여유를 반환한다."""
+
+    queue = config.nurion.queues[queue_name]
+    active_states = {"Q", "R", "H", "W", "T"}
+    queue_jobs = [
+        job
+        for job in jobs
+        if job.get("queue") == queue_name
+        and job.get("job_state") in active_states
+    ]
+    user_limit = int(config.nurion.controller["queue_user_max_queued"][queue_name])
+    configured_limit = int(queue["maximum_active_jobs"])
+    running_count = sum(job.get("job_state") == "R" for job in queue_jobs)
+    running_limit = int(queue["maximum_running_jobs"])
+    return max(
+        0,
+        min(
+            user_limit - len(queue_jobs),
+            configured_limit - len(queue_jobs),
+            running_limit - running_count,
+        ),
+    )
+
+
+def _select_queue(
+    jobs: Sequence[Mapping[str, str]],
+    config: TowerVaspConfig,
+    *,
+    reserve_queue: str | None = None,
+) -> str | None:
+    """YAML 우선순위에서 제출 여유가 있는 첫 queue를 선택한다.
+
+    worker 선택에서는 현재 controller queue의 handoff slot을 ``self_reserve``만큼 남깁니다.
+    initial/resubmit controller 선택은 ``reserve_queue=None``으로 실제 빈 slot 하나만 봅니다.
+    """
+
+    for name in config.nurion.controller["queue_candidates"]:
+        free = _queue_free_slots(str(name), jobs, config)
+        if reserve_queue == name:
+            free -= int(config.nurion.controller["self_reserve"])
+        if free > 0:
+            return str(name)
+    return None
+
+
+def _write_next_worker_script(
+    campaign: Path,
+    queue_name: str,
+    config: TowerVaspConfig,
+    runtime: Mapping[str, object],
+) -> tuple[Path, str]:
+    """겹치지 않는 worker ID/script path를 찾아 PBS script 하나를 쓴다."""
+
+    existing = len(tuple((campaign / "launchers").glob("worker-*.pbs")))
+    worker_id = f"worker-{existing + 1:05d}"
+    script = campaign / "launchers" / f"worker-{existing + 1:05d}.pbs"
+    queue = config.nurion.queues[queue_name]
+    write_worker_pbs_script(
+        script,
+        job_name=_job_name(
+            str(config.nurion.pbs["worker_job_name_prefix"]),
+            config.energy_force.campaign_id,
+            int(config.nurion.pbs["job_name_maximum_length"]),
+        ),
+        queue_name=queue_name,
+        account=str(config.nurion.pbs["account"]),
+        queue=queue,
+        module_loads=config.nurion.runtime["module_loads"],
+        python_executable=str(runtime["python_executable"]),
+        campaign_site_packages=campaign / "runtime/site-packages",
+        config_root=campaign / "configs",
+        campaign_directory=campaign,
+        worker_id=worker_id,
+        walltime_seconds=pbs_walltime_seconds(str(queue["walltime"])),
+    )
+    return script, worker_id
+
+
+def _submit_next_controller(
+    campaign: Path,
+    queue_name: str,
+    config: TowerVaspConfig,
+    runtime: Mapping[str, object],
+) -> str:
+    """walltime handoff용 새 controller script/job을 제출한다."""
+
+    index = len(tuple((campaign / "launchers").glob("controller-*.pbs"))) + 1
+    script = campaign / "launchers" / f"controller-{index:05d}.pbs"
+    resources = {
+        **dict(config.nurion.controller),
+        "walltime": str(config.nurion.controller["walltime"]),
+    }
+    write_controller_pbs_script(
+        script,
+        job_name=_job_name(
+            str(config.nurion.pbs["controller_job_name_prefix"]),
+            config.energy_force.campaign_id,
+            int(config.nurion.pbs["job_name_maximum_length"]),
+        ),
+        queue_name=queue_name,
+        account=str(config.nurion.pbs["account"]),
+        queue=config.nurion.queues[queue_name],
+        controller_resources=resources,
+        module_loads=config.nurion.runtime["module_loads"],
+        python_executable=str(runtime["python_executable"]),
+        campaign_site_packages=campaign / "runtime/site-packages",
+        config_root=campaign / "configs",
+        campaign_directory=campaign,
+        walltime_seconds=pbs_walltime_seconds(
+            str(config.nurion.controller["walltime"])
+        ),
+    )
+    return submit_nurion_job(str(runtime["qsub_executable"]), script)
+
+
+def run_tower_vasp_controller(
+    campaign_directory: str | Path,
+    tower_config: TowerVaspConfig,
+) -> Literal["complete", "resubmitted"]:
+    """queue/PBS 상태를 반복 확인해 필요한 worker만 제출한다.
+
+    controller는 VASP output을 읽지 않습니다. terminal task 수만 확인하며 walltime margin에
+    들어가면 새 controller를 먼저 제출한 뒤 ``resubmitted``로 종료합니다.
+    """
+
+    if not isinstance(tower_config, TowerVaspConfig):
+        raise TypeError("tower_config must be TowerVaspConfig")
+    campaign = Path(campaign_directory).expanduser().resolve()
+    queue = TowerVaspFileQueue(campaign)
+    runtime = _snapshot(campaign / "provenance/runtime_snapshot.yaml")
+    claim = campaign / "queue/controller_claim"
+    controller_identity = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
+    try:
+        claim.mkdir()
+    except FileExistsError:
+        metadata_path = claim / "claim.yaml"
+        if metadata_path.is_file():
+            metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+            heartbeat = float(
+                metadata.get("heartbeat_epoch_s", claim.stat().st_mtime)
+                if isinstance(metadata, dict)
+                else claim.stat().st_mtime
+            )
+        else:
+            heartbeat = float(claim.stat().st_mtime)
+        if time.time() - heartbeat <= int(tower_config.nurion.controller["lease_s"]):
+            raise RuntimeError("another Tower VASP controller owns this campaign")
+        metadata_path.unlink(missing_ok=True)
+        claim.rmdir()
+        try:
+            claim.mkdir()
+        except FileExistsError as exc:
+            raise RuntimeError("controller lease recovery lost an ownership race") from exc
+    write_atomic_yaml(
+        claim / "claim.yaml",
+        {
+            "schema_version": 1,
+            "controller_identity": controller_identity,
+            "heartbeat_epoch_s": time.time(),
+        },
+        replace_existing=False,
+    )
+    deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
+    deadline = None if deadline_text is None else float(deadline_text)
+    polling = int(tower_config.nurion.controller["polling_interval_s"])
+    maximum_tasks = int(tower_config.nurion.worker["maximum_tasks_per_worker"])
+    try:
+        while True:
+            write_atomic_yaml(
+                claim / "claim.yaml",
+                {
+                    "schema_version": 1,
+                    "controller_identity": controller_identity,
+                    "heartbeat_epoch_s": time.time(),
+                },
+                replace_existing=True,
+            )
+            queue.recover_expired(
+                lease_s=int(tower_config.nurion.worker["lease_s"]),
+                maximum_attempts=int(tower_config.nurion.worker["maximum_attempts"]),
+            )
+            counts = queue.counts()
+            if counts["pending"] == 0 and counts["claimed"] == 0:
+                return "complete"
+            jobs = query_nurion_jobs(
+                str(runtime["qstat_executable"]),
+                user=getpass.getuser(),
+            )
+            if deadline is not None and deadline - time.time() <= int(
+                tower_config.nurion.controller["resubmit_margin_s"]
+            ):
+                selected = _select_queue(jobs, tower_config)
+                if selected is None:
+                    raise RuntimeError("no queue slot is available for controller resubmit")
+                _submit_next_controller(campaign, selected, tower_config, runtime)
+                return "resubmitted"
+
+            worker_job_name = _job_name(
+                str(tower_config.nurion.pbs["worker_job_name_prefix"]),
+                tower_config.energy_force.campaign_id,
+                int(tower_config.nurion.pbs["job_name_maximum_length"]),
+            )
+            active_worker_jobs = [
+                job
+                for job in jobs
+                if job.get("Job_Name") == worker_job_name
+                and job.get("job_state") in {"Q", "R", "H", "W", "T"}
+            ]
+            needed = max(
+                0,
+                math.ceil(counts["pending"] / maximum_tasks) - len(active_worker_jobs),
+            )
+            for _ in range(needed):
+                selected = _select_queue(
+                    jobs,
+                    tower_config,
+                    reserve_queue=os.environ.get("PBS_O_QUEUE"),
+                )
+                if selected is None:
+                    break
+                script, _worker_id = _write_next_worker_script(
+                    campaign, selected, tower_config, runtime
+                )
+                try:
+                    submit_nurion_job(str(runtime["qsub_executable"]), script)
+                except RuntimeError:
+                    # qstat→qsub 사이 limit race는 다음 polling cycle에서 다시 판단합니다.
+                    break
+                jobs = query_nurion_jobs(
+                    str(runtime["qstat_executable"]),
+                    user=getpass.getuser(),
+                )
+            time.sleep(polling)
+    finally:
+        metadata_path = claim / "claim.yaml"
+        if metadata_path.is_file():
+            metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(metadata, dict)
+                and metadata.get("controller_identity") == controller_identity
+            ):
+                metadata_path.unlink()
+                claim.rmdir()
+
+
+__all__ = ["run_tower_vasp_controller"]

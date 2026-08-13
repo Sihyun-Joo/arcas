@@ -536,7 +536,12 @@ def build_wulff_result(
 
     lattice = Lattice(lattice_matrix)
     try:
-        shape = WulffShape(lattice, millers_wulff, gammas.tolist())
+        shape = WulffShape(
+            lattice,
+            millers_wulff,
+            gammas.tolist(),
+            symprec=config.reciprocal_symmetry_symprec,
+        )
         fractions = {
             tuple(miller): float(value)
             for miller, value in shape.area_fraction_dict.items()
@@ -575,6 +580,7 @@ def build_wulff_result(
                 lattice,
                 [millers_wulff[i] for i in keep],
                 [float(gammas[i]) for i in keep],
+                symprec=config.reciprocal_symmetry_symprec,
             )
             neighbor_hulls[index] = _gamma_hull(
                 np.asarray(neighbor_shape.wulff_pt_list, dtype=float),

@@ -1,0 +1,551 @@
+"""Tower VASP가 실행 시작 시 한 번 읽는 immutable root 설정."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Mapping
+
+from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
+from arcas.calculations.batch_profiles import ExecutionBatchProfileRegistry
+from arcas.calculations.calculation_config import CalculationConfig
+from arcas.calculations.registry import CalculationMethodRegistry
+from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
+from arcas.config import default_config_path, file_sha256, load_yaml_mapping
+
+
+_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _immutable_mapping(values: Mapping[str, Any]) -> Mapping[str, Any]:
+    """중첩 mapping/list까지 MappingProxyType/tuple로 고정한다."""
+
+    frozen: dict[str, Any] = {}
+    for key, value in values.items():
+        if isinstance(value, Mapping):
+            frozen[str(key)] = _immutable_mapping(value)
+        elif isinstance(value, list):
+            frozen[str(key)] = tuple(
+                _immutable_mapping(item) if isinstance(item, Mapping) else item
+                for item in value
+            )
+        else:
+            frozen[str(key)] = value
+    return MappingProxyType(frozen)
+
+
+def _plain_value(value: Any) -> Any:
+    """immutable nested 값의 독립 YAML/manifest용 복사본을 만든다."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _plain_value(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_plain_value(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+def _pbc_tuple(value: Any, name: str) -> tuple[bool, bool, bool]:
+    """YAML PBC list를 정확한 bool 3-tuple로 검사한다."""
+
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{name} must contain exactly three booleans")
+    if any(not isinstance(item, bool) for item in value):
+        raise TypeError(f"{name} must contain booleans")
+    return tuple(value)  # type: ignore[return-value]
+
+
+def pbs_walltime_seconds(value: str) -> int:
+    """PBS ``HH:MM:SS``를 관계 검사용 초로 바꾼다."""
+
+    parts = str(value).split(":")
+    if len(parts) != 3:
+        raise ValueError(f"PBS walltime must use HH:MM:SS: {value!r}")
+    try:
+        hours, minutes, seconds = (int(part) for part in parts)
+    except ValueError as exc:
+        raise ValueError(f"PBS walltime contains non-integer fields: {value!r}") from exc
+    if hours < 0 or minutes not in range(60) or seconds not in range(60):
+        raise ValueError(f"invalid PBS walltime: {value!r}")
+    total = hours * 3600 + minutes * 60 + seconds
+    if total <= 0:
+        raise ValueError("PBS walltime must be positive")
+    return total
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyForceReportConfig:
+    """Parity plot의 재현 가능한 표현 설정.
+
+    이 값들은 물리량 계산에는 관여하지 않고 figure 크기·DPI·점 표현과 축의 최소 범위만
+    정합니다. plotting package는 report 함수 안에서만 지연 import합니다.
+    """
+
+    figure_width_in: float
+    figure_height_in: float
+    dpi: int
+    marker_size_pt2: float
+    marker_alpha: float
+    axis_padding_fraction: float
+    minimum_energy_per_atom_axis_span_eV: float
+    minimum_force_axis_span_eV_A: float
+    maximum_force_plot_points_per_tag: int
+
+    def __post_init__(self) -> None:
+        """그림 크기·투명도·axis 범위 설정이 유효한지 검사한다."""
+
+        positive = (
+            self.figure_width_in,
+            self.figure_height_in,
+            self.marker_size_pt2,
+            self.minimum_energy_per_atom_axis_span_eV,
+            self.minimum_force_axis_span_eV_A,
+        )
+        if min(positive) <= 0 or self.dpi < 1:
+            raise ValueError("report dimensions, spans and DPI must be positive")
+        if not 0 < self.marker_alpha <= 1:
+            raise ValueError("marker_alpha must be in (0, 1]")
+        if not 0 <= self.axis_padding_fraction <= 1:
+            raise ValueError("axis_padding_fraction must be in [0, 1]")
+        if self.maximum_force_plot_points_per_tag < 1:
+            raise ValueError("maximum_force_plot_points_per_tag must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyForceValidationConfig:
+    """Adsorption trajectory frame 표본과 SevenNet–VASP 비교 정책.
+
+    입력값
+    ------
+    source 경로/PBC, 표본 수·seed, 대용량 Parquet 읽기 상한, 두 engine의 method/protocol,
+    metric/report 설정을 ``energy_force.yaml``에서 읽습니다.
+
+    기능
+    ----
+    campaign 중 바뀌면 안 되는 선택 정책을 한 번 검증해 전체 prepare에 전달합니다.
+    """
+
+    campaign_id: str
+    static_structure_path: Path
+    trajectory_paths: Mapping[str, Path]
+    campaign_tags_path: Path | None
+    source_pbc: tuple[bool, bool, bool]
+    base_seed: int
+    datapoints_per_adsorbate: Mapping[str, int]
+    maximum_cached_row_groups: int
+    maximum_row_group_uncompressed_bytes: int
+    sevennet_method_id: str
+    vasp_protocol_id: str
+    comparison_pbc: tuple[bool, bool, bool]
+    force_direction_min_norm_eV_A: float
+    report: EnergyForceReportConfig
+    source_path: Path
+    source_sha256: str
+
+    def __post_init__(self) -> None:
+        """source/PBC/quota/읽기 상한의 타입과 상호 관계를 검사한다."""
+
+        if not _ID_PATTERN.fullmatch(self.campaign_id):
+            raise ValueError("campaign_id contains unsupported characters")
+        trajectories = dict(self.trajectory_paths)
+        targets = {
+            str(label): int(count)
+            for label, count in self.datapoints_per_adsorbate.items()
+        }
+        if not targets:
+            raise ValueError("datapoints_per_adsorbate must be a non-empty mapping")
+        if any(not label.strip() for label in targets):
+            raise ValueError("adsorbate labels cannot be empty")
+        missing_trajectories = sorted(set(targets).difference(trajectories))
+        if missing_trajectories:
+            raise ValueError(
+                "trajectory_paths is missing requested adsorbates: "
+                f"{missing_trajectories}"
+            )
+        if min(targets.values()) < 1:
+            raise ValueError("datapoints_per_adsorbate values must be positive")
+        integer_values = (
+            self.maximum_cached_row_groups,
+            self.maximum_row_group_uncompressed_bytes,
+        )
+        if min(integer_values) < 1:
+            raise ValueError("Parquet reading limits must be positive")
+        if self.source_pbc != (True, True, False):
+            raise ValueError("the first DB_v5 adapter requires source_pbc=[T,T,F]")
+        if self.comparison_pbc != (True, True, True):
+            raise ValueError("the first parity protocol requires comparison pbc=[T,T,T]")
+        if self.force_direction_min_norm_eV_A <= 0:
+            raise ValueError("force direction norm threshold must be positive")
+        if not self.sevennet_method_id.strip() or not self.vasp_protocol_id.strip():
+            raise ValueError("comparison method/protocol IDs cannot be empty")
+        object.__setattr__(self, "trajectory_paths", MappingProxyType(trajectories))
+        object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType(targets))
+
+    @property
+    def adsorbates(self) -> tuple[str, ...]:
+        """YAML target mapping에 기록된 흡착종을 안정적인 순서로 반환한다."""
+
+        return tuple(sorted(self.datapoints_per_adsorbate))
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "EnergyForceValidationConfig":
+        """기본 또는 사용자 energy-force YAML을 immutable 설정으로 읽는다."""
+
+        source_path = (
+            default_config_path("workflows/tower_vasp/energy_force.yaml")
+            if path is None
+            else Path(path).expanduser().resolve()
+        )
+        document = load_yaml_mapping(source_path)
+        if document.get("schema_version") != 2:
+            raise ValueError("unsupported energy-force config schema_version")
+        sections: dict[str, dict[str, Any]] = {}
+        for name in ("source", "sampling", "reading", "comparison", "metrics", "report"):
+            raw = document.get(name)
+            if not isinstance(raw, dict):
+                raise ValueError(f"energy-force YAML requires mapping section {name!r}")
+            sections[name] = dict(raw)
+        trajectories = sections["source"].get("trajectory_paths")
+        if not isinstance(trajectories, dict):
+            raise ValueError("source.trajectory_paths must be a mapping")
+        targets = sections["sampling"].get("datapoints_per_adsorbate")
+        if not isinstance(targets, dict):
+            raise ValueError("sampling.datapoints_per_adsorbate must be a mapping")
+        report = EnergyForceReportConfig(**sections["report"])
+        tags = sections["source"].get("campaign_tags_path")
+        return cls(
+            campaign_id=str(document["campaign_id"]),
+            static_structure_path=Path(sections["source"]["static_structure_path"]).expanduser(),
+            trajectory_paths={
+                str(label): Path(path_value).expanduser()
+                for label, path_value in trajectories.items()
+            },
+            campaign_tags_path=None if tags is None else Path(tags).expanduser(),
+            source_pbc=_pbc_tuple(sections["source"]["source_pbc"], "source_pbc"),
+            base_seed=int(sections["sampling"]["base_seed"]),
+            datapoints_per_adsorbate={
+                str(label): int(count) for label, count in targets.items()
+            },
+            maximum_cached_row_groups=int(
+                sections["reading"]["maximum_cached_row_groups"]
+            ),
+            maximum_row_group_uncompressed_bytes=int(
+                sections["reading"]["maximum_row_group_uncompressed_bytes"]
+            ),
+            sevennet_method_id=str(sections["comparison"]["sevennet_method_id"]),
+            vasp_protocol_id=str(sections["comparison"]["vasp_protocol_id"]),
+            comparison_pbc=_pbc_tuple(sections["comparison"]["pbc"], "comparison.pbc"),
+            force_direction_min_norm_eV_A=float(
+                sections["metrics"]["force_direction_min_norm_eV_A"]
+            ),
+            report=report,
+            source_path=source_path,
+            source_sha256=file_sha256(source_path),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """bundle manifest에 넣을 plain dictionary snapshot을 반환한다."""
+
+        return {
+            "schema_version": 2,
+            "campaign_id": self.campaign_id,
+            "source": {
+                "static_structure_path": str(self.static_structure_path),
+                "trajectory_paths": {
+                    label: str(path) for label, path in self.trajectory_paths.items()
+                },
+                "campaign_tags_path": (
+                    None if self.campaign_tags_path is None else str(self.campaign_tags_path)
+                ),
+                "source_pbc": list(self.source_pbc),
+            },
+            "sampling": {
+                "base_seed": self.base_seed,
+                "datapoints_per_adsorbate": dict(self.datapoints_per_adsorbate),
+            },
+            "reading": {
+                "maximum_cached_row_groups": self.maximum_cached_row_groups,
+                "maximum_row_group_uncompressed_bytes": self.maximum_row_group_uncompressed_bytes,
+            },
+            "comparison": {
+                "sevennet_method_id": self.sevennet_method_id,
+                "vasp_protocol_id": self.vasp_protocol_id,
+                "pbc": list(self.comparison_pbc),
+            },
+            "metrics": {
+                "force_direction_min_norm_eV_A": self.force_direction_min_norm_eV_A
+            },
+            "report": {
+                name: getattr(self.report, name)
+                for name in self.report.__dataclass_fields__
+            },
+            "source_path": str(self.source_path),
+            "source_sha256": self.source_sha256,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class NurionConfig:
+    """누리온 runtime, PBS, lease와 artifact 정책의 immutable 설정.
+
+    현재 서버에서는 경로 문법과 값 관계만 검사합니다. Python/VASP/POTCAR의 실제 존재와
+    version은 누리온 preflight에서 확인해야 합니다.
+    """
+
+    policy_snapshot_date: str
+    runtime: Mapping[str, Any]
+    pbs: Mapping[str, Any]
+    controller: Mapping[str, Any]
+    worker: Mapping[str, Any]
+    queues: Mapping[str, Any]
+    artifacts: Mapping[str, Any]
+    bundle_validation: Mapping[str, Any]
+    source_path: Path
+    source_sha256: str
+
+    def __post_init__(self) -> None:
+        """누리온 runtime/PBS/lease/resource 값을 immutable하게 고정하고 검증한다."""
+
+        runtime = dict(self.runtime)
+        pbs = dict(self.pbs)
+        controller = dict(self.controller)
+        worker = dict(self.worker)
+        queues = {str(name): dict(values) for name, values in self.queues.items()}
+        artifacts = dict(self.artifacts)
+        bundle = dict(self.bundle_validation)
+        python = Path(str(runtime.get("python_executable", "")))
+        launcher = Path(str(runtime.get("mpi_launcher", "")))
+        if not python.is_absolute() or not launcher.is_absolute():
+            raise ValueError("Nurion Python and MPI launcher must be absolute paths")
+        for name in ("vasp_binary_environment_variable", "potcar_root_environment_variable"):
+            if not str(runtime.get(name, "")).isidentifier():
+                raise ValueError(f"runtime {name} must be an environment variable name")
+        mpi_arguments = runtime.get("mpi_arguments")
+        if not isinstance(mpi_arguments, (list, tuple)) or not mpi_arguments:
+            raise ValueError("runtime.mpi_arguments must be a non-empty token list")
+        if "{mpi_ranks}" not in mpi_arguments or "{vasp_binary}" not in mpi_arguments:
+            raise ValueError("MPI arguments require {mpi_ranks} and {vasp_binary} tokens")
+        if not str(pbs.get("account", "")).strip():
+            raise ValueError("PBS account cannot be empty")
+        if int(pbs.get("job_name_maximum_length", 0)) < 1:
+            raise ValueError("PBS job-name maximum length must be positive")
+
+        controller_walltime = pbs_walltime_seconds(str(controller["walltime"]))
+        controller_resources = (
+            int(controller["select"]),
+            int(controller["ncpus"]),
+            int(controller["mpiprocs"]),
+            int(controller["ompthreads"]),
+        )
+        if min(controller_resources) < 1 or controller_resources[2] > controller_resources[1]:
+            raise ValueError("controller CPU/rank resources are invalid")
+        if not str(controller.get("placement", "")).strip():
+            raise ValueError("controller placement cannot be empty")
+        if int(controller["resubmit_margin_s"]) >= controller_walltime:
+            raise ValueError("controller resubmit margin must be shorter than walltime")
+        if int(controller["lease_s"]) <= int(controller["polling_interval_s"]):
+            raise ValueError("controller lease must exceed its polling interval")
+        if int(worker["lease_s"]) <= int(worker["heartbeat_s"]):
+            raise ValueError("worker lease must exceed heartbeat interval")
+        positive_worker = (
+            "maximum_attempts",
+            "maximum_tasks_per_worker",
+            "minimum_remaining_walltime_s",
+            "initial_task_duration_estimate_s",
+            "task_timeout_s",
+            "process_polling_interval_s",
+            "process_termination_grace_s",
+        )
+        if any(int(worker[name]) < 1 for name in positive_worker):
+            raise ValueError("worker limits and time values must be positive")
+
+        candidates = tuple(controller.get("queue_candidates", ()))
+        if not candidates:
+            raise ValueError("controller requires queue_candidates")
+        for name, queue in queues.items():
+            required = {
+                "enabled",
+                "architecture",
+                "select",
+                "ncpus",
+                "mpiprocs",
+                "ompthreads",
+                "walltime",
+                "maximum_active_jobs",
+                "maximum_running_jobs",
+                "placement",
+            }
+            missing = sorted(required.difference(queue))
+            if missing:
+                raise ValueError(f"Nurion queue {name!r} is missing {missing}")
+            if not isinstance(queue["enabled"], bool):
+                raise TypeError(f"Nurion queue {name!r} enabled must be boolean")
+            integers = (
+                int(queue["select"]),
+                int(queue["ncpus"]),
+                int(queue["mpiprocs"]),
+                int(queue["ompthreads"]),
+                int(queue["maximum_active_jobs"]),
+                int(queue["maximum_running_jobs"]),
+            )
+            if min(integers) < 1 or int(queue["mpiprocs"]) > int(queue["ncpus"]):
+                raise ValueError(f"Nurion queue {name!r} has invalid CPU/rank limits")
+            walltime_s = pbs_walltime_seconds(str(queue["walltime"]))
+            if int(worker["minimum_remaining_walltime_s"]) >= walltime_s:
+                raise ValueError(
+                    f"worker minimum remaining time must be below queue {name!r} walltime"
+                )
+        for name in candidates:
+            if name not in queues or not bool(queues[name]["enabled"]):
+                raise ValueError(f"controller candidate queue is missing or disabled: {name}")
+        queue_limits = controller.get("queue_user_max_queued")
+        if not isinstance(queue_limits, Mapping) or set(queue_limits) != set(candidates):
+            raise ValueError("controller queue limits must exactly match queue_candidates")
+        if int(bundle.get("maximum_archive_members", 0)) < 1 or int(
+            bundle.get("maximum_uncompressed_bytes", 0)
+        ) < 1:
+            raise ValueError("bundle archive limits must be positive")
+        if not 1 <= int(artifacts.get("gzip_compression_level", 0)) <= 9:
+            raise ValueError("gzip compression level must be between 1 and 9")
+
+        object.__setattr__(self, "runtime", _immutable_mapping(runtime))
+        object.__setattr__(self, "pbs", _immutable_mapping(pbs))
+        object.__setattr__(self, "controller", _immutable_mapping(controller))
+        object.__setattr__(self, "worker", _immutable_mapping(worker))
+        object.__setattr__(self, "queues", _immutable_mapping(queues))
+        object.__setattr__(self, "artifacts", _immutable_mapping(artifacts))
+        object.__setattr__(self, "bundle_validation", _immutable_mapping(bundle))
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "NurionConfig":
+        """기본 또는 사용자 Nurion YAML을 한 번 읽고 관계까지 검사한다."""
+
+        source = (
+            default_config_path("workflows/tower_vasp/nurion.yaml")
+            if path is None
+            else Path(path).expanduser().resolve()
+        )
+        document = load_yaml_mapping(source)
+        if document.get("schema_version") != 1:
+            raise ValueError("unsupported Nurion config schema_version")
+        sections = {}
+        for name in (
+            "runtime",
+            "pbs",
+            "controller",
+            "worker",
+            "queues",
+            "artifacts",
+            "bundle_validation",
+        ):
+            value = document.get(name)
+            if not isinstance(value, dict):
+                raise ValueError(f"Nurion YAML requires mapping section {name!r}")
+            sections[name] = value
+        return cls(
+            policy_snapshot_date=str(document["policy_snapshot_date"]),
+            source_path=source,
+            source_sha256=file_sha256(source),
+            **sections,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """bundle에 저장할 plain dictionary snapshot을 반환한다."""
+
+        return {
+            "schema_version": 1,
+            "policy_snapshot_date": self.policy_snapshot_date,
+            "runtime": _plain_value(self.runtime),
+            "pbs": _plain_value(self.pbs),
+            "controller": _plain_value(self.controller),
+            "worker": _plain_value(self.worker),
+            "queues": _plain_value(self.queues),
+            "artifacts": _plain_value(self.artifacts),
+            "bundle_validation": _plain_value(self.bundle_validation),
+            "source_path": str(self.source_path),
+            "source_sha256": self.source_sha256,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TowerVaspConfig:
+    """Tower VASP 두 서버 단계가 공유하는 immutable root 설정.
+
+    일곱 YAML/lookup source를 실행 시작 시 한 번만 읽고, method/protocol/PBC/PBS 조합을
+    교차 검증합니다. 하위 함수에는 이 큰 객체 대신 필요한 child config만 전달합니다.
+    """
+
+    energy_force: EnergyForceValidationConfig
+    nurion: NurionConfig
+    vasp_protocol: VaspProtocolConfig
+    calculation: CalculationConfig
+    anomaly: AdsorptionAnomalyConfig
+    method_registry: CalculationMethodRegistry
+    batch_profiles: ExecutionBatchProfileRegistry
+    calculation_source_path: Path
+    calculation_source_sha256: str
+    anomaly_source_path: Path
+    anomaly_source_sha256: str
+
+    def __post_init__(self) -> None:
+        """SevenNet method와 VASP protocol 및 queue NCORE 조합을 교차 검증한다."""
+
+        method = self.method_registry.get(self.energy_force.sevennet_method_id)
+        if method.method_id != self.vasp_protocol.method_id:
+            raise ValueError("SevenNet method and VASP protocol method_id do not match")
+        if self.energy_force.vasp_protocol_id != self.vasp_protocol.protocol_id:
+            raise ValueError("energy-force VASP protocol ID does not match loaded protocol")
+        if method.functional != "rpbe" or method.dispersion != "d3":
+            raise ValueError("the first Tower VASP protocol requires rpbe-d3")
+        ncore = int(self.vasp_protocol.incar["NCORE"])
+        for name, queue in self.nurion.queues.items():
+            if not queue["enabled"]:
+                continue
+            mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
+            if mpi_ranks % ncore != 0:
+                raise ValueError(
+                    f"enabled queue {name!r} MPI ranks={mpi_ranks} is not divisible by NCORE={ncore}"
+                )
+
+    @classmethod
+    def from_yaml_paths(
+        cls,
+        *,
+        energy_force_config_path: str | Path | None = None,
+        nurion_config_path: str | Path | None = None,
+        vasp_protocol_config_path: str | Path | None = None,
+        calculation_config_path: str | Path | None = None,
+        anomaly_config_path: str | Path | None = None,
+        method_registry_path: str | Path | None = None,
+        batch_profile_path: str | Path | None = None,
+    ) -> "TowerVaspConfig":
+        """모든 설정 source를 정확히 한 번씩 읽어 root config를 만든다."""
+
+        calculation_source = (
+            default_config_path("calculations/execution.yaml")
+            if calculation_config_path is None
+            else Path(calculation_config_path).expanduser().resolve()
+        )
+        anomaly_source = (
+            default_config_path("adsorption/anomalies.yaml")
+            if anomaly_config_path is None
+            else Path(anomaly_config_path).expanduser().resolve()
+        )
+        return cls(
+            energy_force=EnergyForceValidationConfig.from_yaml(
+                energy_force_config_path
+            ),
+            nurion=NurionConfig.from_yaml(nurion_config_path),
+            vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_config_path),
+            calculation=CalculationConfig.from_yaml(calculation_source),
+            anomaly=AdsorptionAnomalyConfig.from_yaml(anomaly_source),
+            method_registry=CalculationMethodRegistry.from_yaml(method_registry_path),
+            batch_profiles=ExecutionBatchProfileRegistry(batch_profile_path),
+            calculation_source_path=calculation_source,
+            calculation_source_sha256=file_sha256(calculation_source),
+            anomaly_source_path=anomaly_source,
+            anomaly_source_sha256=file_sha256(anomaly_source),
+        )

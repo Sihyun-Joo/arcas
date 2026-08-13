@@ -37,6 +37,7 @@ class WulffConfig:
 
     max_miller_index: int
     miller_equivalence_tolerance: float
+    reciprocal_symmetry_symprec: float
     tie_tolerance_J_m2: float
     on_wulff_tolerance_J_m2: float
     stable_area_fraction_tolerance: float
@@ -51,6 +52,7 @@ class WulffConfig:
             raise ValueError("max_miller_index must be positive")
         positive = (
             self.miller_equivalence_tolerance,
+            self.reciprocal_symmetry_symprec,
             self.tie_tolerance_J_m2,
             self.on_wulff_tolerance_J_m2,
             self.stable_area_fraction_tolerance,

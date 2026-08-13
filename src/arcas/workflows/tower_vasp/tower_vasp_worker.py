@@ -1,0 +1,453 @@
+"""누리온 worker에서 Tower VASP task를 한 건씩 실행한다."""
+
+from __future__ import annotations
+
+import gzip
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import Any, Mapping
+
+import numpy as np
+import yaml
+
+from arcas.calculations.calculation_identifiers import make_run_id
+from arcas.calculations.vasp.vasp_inputs import write_vasp_single_point_inputs
+from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
+from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
+from arcas.config import text_sha256
+from arcas.storage import write_atomic_yaml
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.structures.base import AtomicStructure
+from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
+from arcas.workflows.tower_vasp.tower_vasp_queue import (
+    TowerVaspFileQueue,
+    TowerVaspTaskReference,
+)
+
+
+class TowerVaspWorkerError(RuntimeError):
+    """한 task 실패의 stage와 동일 protocol retry 가능 여부를 함께 전달한다."""
+
+    def __init__(self, stage: str, retryable: bool, error: Exception) -> None:
+        """원본 오류 메시지·타입과 worker stage/retry 판정을 보존한다."""
+
+        super().__init__(str(error))
+        self.stage = stage
+        self.retryable = retryable
+        self.original_exception_type = type(error).__name__
+
+
+def _read_yaml_mapping(path: Path) -> dict[str, Any]:
+    """누리온 preflight snapshot YAML 하나를 mapping으로 엄격히 읽는다."""
+
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("schema_version") != 1:
+        raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
+    return document
+
+
+def _structure_from_prepared_row(row: Mapping[str, Any]) -> AtomicStructure:
+    """prepared-frame row의 comparison 배열만으로 VASP 입력 구조를 복원한다."""
+
+    from ase import Atoms
+
+    numbers = np.asarray(row["atomic_numbers"], dtype=int)
+    positions = np.asarray(row["comparison_positions_A"], dtype=float).reshape(-1, 3)
+    tags = np.asarray(row["tags"], dtype=int)
+    atom_indices = np.asarray(row["atom_indices"], dtype=np.int64)
+    if not (len(numbers) == len(positions) == len(tags) == len(atom_indices)):
+        raise ValueError("prepared frame atom arrays have inconsistent lengths")
+    atoms = Atoms(
+        numbers=numbers,
+        positions=positions,
+        cell=np.asarray(row["comparison_cell_A"], dtype=float).reshape(3, 3),
+        pbc=tuple(bool(value) for value in row["comparison_pbc"]),
+        tags=tags,
+    )
+    atoms.new_array("atom_index", atom_indices)
+    return AtomicStructure(atoms, structure_id=str(row["frame_id"]))
+
+
+def _vasp_command(runtime_snapshot: Mapping[str, Any], mpi_ranks: int) -> tuple[str, ...]:
+    """고정된 runtime snapshot의 token template에 rank와 binary를 채운다."""
+
+    if mpi_ranks < 1:
+        raise ValueError("Tower VASP worker MPI ranks must be positive")
+    launcher = str(runtime_snapshot.get("mpi_launcher", ""))
+    binary = str(runtime_snapshot.get("vasp_binary", ""))
+    arguments = runtime_snapshot.get("mpi_arguments")
+    if not Path(launcher).is_absolute() or not Path(binary).is_absolute():
+        raise ValueError("runtime snapshot launcher and VASP binary must be absolute")
+    if not isinstance(arguments, list) or not arguments:
+        raise ValueError("runtime snapshot requires mpi_arguments token list")
+    replacements = {
+        "{mpi_ranks}": str(mpi_ranks),
+        "{vasp_binary}": binary,
+    }
+    tokens = [launcher]
+    for token in arguments:
+        value = str(token)
+        tokens.append(replacements.get(value, value))
+    if binary not in tokens or str(mpi_ranks) not in tokens:
+        raise ValueError("runtime mpi_arguments did not use VASP binary/rank placeholders")
+    return tuple(tokens)
+
+
+def _forces_in_arcas_order(forces_poscar, poscar_to_arcas) -> np.ndarray:
+    """POSCAR stable-sort 순서 force를 원래 ARCAS atom index 순서로 복원한다."""
+
+    forces = np.asarray(forces_poscar, dtype=float)
+    mapping = np.asarray(poscar_to_arcas, dtype=int)
+    if forces.shape != (len(mapping), 3) or not np.array_equal(
+        np.sort(mapping), np.arange(len(mapping))
+    ):
+        raise ValueError("invalid POSCAR-to-ARCAS force permutation")
+    restored = np.empty_like(forces)
+    restored[mapping] = forces
+    return restored
+
+
+def _copy_or_gzip(source: Path, destination: Path, *, gzip_level: int | None) -> None:
+    """작은 artifact는 복사하고 큰 text artifact는 설정된 level로 gzip한다."""
+
+    if gzip_level is None:
+        shutil.copy2(source, destination)
+        return
+    with source.open("rb") as input_handle, destination.open("wb") as raw_output:
+        with gzip.GzipFile(
+            filename="",
+            mode="wb",
+            compresslevel=gzip_level,
+            fileobj=raw_output,
+            mtime=0,
+        ) as output_handle:
+            shutil.copyfileobj(input_handle, output_handle)
+
+
+def _commit_success_artifacts(
+    campaign: Path,
+    reference: TowerVaspTaskReference,
+    run_id: str,
+    work_directory: Path,
+    artifact_config: Mapping[str, Any],
+) -> Path:
+    """성공 task의 선택 파일과 metadata를 임시 directory 뒤 원자적으로 보존한다."""
+
+    task_key = text_sha256(reference.task_id)
+    final = campaign / "artifacts" / task_key
+    temporary = campaign / "artifacts" / f".{task_key}-{text_sha256(run_id)[:12]}.tmp"
+    if final.exists():
+        metadata = _read_yaml_mapping(final / "artifact_metadata.yaml")
+        if metadata.get("task_id") != reference.task_id:
+            raise ValueError("existing artifact task ID does not match path hash")
+        return final
+    temporary.mkdir()
+    try:
+        keep_inputs = bool(artifact_config["keep_successful_inputs"])
+        keep_light = bool(artifact_config["keep_successful_light_outputs"])
+        if keep_inputs:
+            for name in ("POSCAR", "INCAR", "KPOINTS"):
+                _copy_or_gzip(work_directory / name, temporary / name, gzip_level=None)
+        contcar_is_poscar_copy = not (work_directory / "CONTCAR").is_file()
+        contcar_source = work_directory / ("POSCAR" if contcar_is_poscar_copy else "CONTCAR")
+        _copy_or_gzip(contcar_source, temporary / "CONTCAR", gzip_level=None)
+        if keep_light:
+            for name in ("OSZICAR", "vasp.stdout", "vasp.stderr"):
+                source = work_directory / name
+                if source.is_file():
+                    _copy_or_gzip(source, temporary / name, gzip_level=None)
+        gzip_level = int(artifact_config["gzip_compression_level"])
+        if bool(artifact_config["gzip_outcar"]):
+            _copy_or_gzip(
+                work_directory / "OUTCAR",
+                temporary / "OUTCAR.gz",
+                gzip_level=gzip_level,
+            )
+        elif (work_directory / "OUTCAR").is_file():
+            _copy_or_gzip(work_directory / "OUTCAR", temporary / "OUTCAR", gzip_level=None)
+        vasprun = work_directory / "vasprun.xml"
+        if vasprun.is_file() and bool(artifact_config["gzip_vasprun_xml"]):
+            _copy_or_gzip(
+                vasprun,
+                temporary / "vasprun.xml.gz",
+                gzip_level=gzip_level,
+            )
+        write_atomic_yaml(
+            temporary / "artifact_metadata.yaml",
+            {
+                "schema_version": 1,
+                "task_id": reference.task_id,
+                "run_id": run_id,
+                "attempt": reference.attempt,
+                "contcar_is_poscar_copy": contcar_is_poscar_copy,
+            },
+            replace_existing=False,
+        )
+        os.replace(temporary, final)
+    except Exception:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return final
+
+
+def _successful_result_exists(
+    repository: VaspValidationRepository,
+    reference: TowerVaspTaskReference,
+) -> bool:
+    """result commit 뒤 queue update 전에 죽은 task의 성공 정본을 찾는다."""
+
+    table = repository.read_vasp_results()
+    if table.num_rows == 0:
+        return False
+    rows = [row for row in table.to_pylist() if row["task_id"] == reference.task_id]
+    if len(rows) > 1:
+        raise ValueError(f"duplicate successful VASP results for task {reference.task_id}")
+    if not rows:
+        return False
+    row = rows[0]
+    if row["frame_id"] != reference.frame_id or row["status"] != "success":
+        raise ValueError("existing VASP result identity/status is inconsistent")
+    return True
+
+
+def _run_claimed_task(
+    campaign: Path,
+    worker_id: str,
+    reference: TowerVaspTaskReference,
+    queue: TowerVaspFileQueue,
+    repository: VaspValidationRepository,
+    config: TowerVaspConfig,
+    runtime_snapshot: Mapping[str, Any],
+    potcar_snapshot: Mapping[str, Any],
+    mpi_ranks: int,
+) -> None:
+    """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
+
+    if _successful_result_exists(repository, reference):
+        queue.mark_done(reference, worker_id)
+        return
+    try:
+        row = repository.read_prepared_frame(reference.frame_id)
+        structure = _structure_from_prepared_row(row)
+    except Exception as exc:
+        raise TowerVaspWorkerError("input", False, exc) from exc
+    run_id = make_run_id(reference.task_id, reference.attempt)
+    task_key = text_sha256(reference.task_id)
+    run_key = text_sha256(run_id)
+    work_directory = campaign / "work" / task_key / f"attempt-{reference.attempt:02d}"
+    work_directory.mkdir(parents=True, exist_ok=False)
+    try:
+        input_record = write_vasp_single_point_inputs(
+            structure,
+            work_directory,
+            config.vasp_protocol,
+            potcar_root=str(runtime_snapshot["potcar_root"]),
+            potcar_snapshot=potcar_snapshot,
+            source_to_comparison_cell_basis_permutation=tuple(
+                int(value) for value in row["source_to_comparison_cell_basis_permutation"]
+            ),
+        )
+    except Exception as exc:
+        raise TowerVaspWorkerError("input", False, exc) from exc
+    try:
+        last_heartbeat = time.monotonic()
+
+        def heartbeat_if_due() -> None:
+            """runner polling은 짧게 유지하되 YAML heartbeat 간격에만 queue를 쓴다."""
+
+            nonlocal last_heartbeat
+            now = time.monotonic()
+            if now - last_heartbeat >= float(config.nurion.worker["heartbeat_s"]):
+                queue.heartbeat(reference, worker_id)
+                last_heartbeat = now
+
+        process = run_vasp_single_point(
+            _vasp_command(runtime_snapshot, mpi_ranks),
+            work_directory,
+            timeout_s=float(config.nurion.worker["task_timeout_s"]),
+            poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
+            termination_grace_s=float(
+                config.nurion.worker["process_termination_grace_s"]
+            ),
+            progress_callback=heartbeat_if_due,
+        )
+        if process.return_code != 0:
+            raise RuntimeError(f"VASP process returned non-zero code {process.return_code}")
+    except Exception as exc:
+        raise TowerVaspWorkerError("run", True, exc) from exc
+    try:
+        parsed = parse_vasp_single_point(work_directory, expected_natoms=len(structure))
+    except Exception as exc:
+        stage = "convergence" if "EDIFF" in str(exc) else "parse"
+        raise TowerVaspWorkerError(stage, stage == "convergence", exc) from exc
+    forces_poscar = np.asarray(parsed.forces_poscar_order_eV_A, dtype=float)
+    forces_arcas = _forces_in_arcas_order(
+        forces_poscar,
+        input_record.poscar_to_arcas_atom_index,
+    )
+    try:
+        artifact = _commit_success_artifacts(
+            campaign,
+            reference,
+            run_id,
+            work_directory,
+            config.nurion.artifacts,
+        )
+        repository.write_vasp_result_part(
+        run_key,
+        {
+            "campaign_id": config.energy_force.campaign_id,
+            "task_id": reference.task_id,
+            "run_id": run_id,
+            "frame_id": reference.frame_id,
+            "attempt": reference.attempt,
+            "worker_id": worker_id,
+            "pbs_job_id": str(os.environ.get("PBS_JOBID", "local-unset")),
+            "status": "success",
+            "vasp_e0_eV": parsed.e0_energy_eV,
+            "vasp_free_energy_eV": parsed.free_energy_eV,
+            "vasp_e0_minus_free_energy_eV": parsed.e0_minus_free_energy_eV,
+            "forces_poscar_order_eV_A": forces_poscar.reshape(-1).tolist(),
+            "forces_arcas_order_eV_A": forces_arcas.reshape(-1).tolist(),
+            "poscar_to_arcas_atom_index": list(input_record.poscar_to_arcas_atom_index),
+            "arcas_to_poscar_atom_index": list(input_record.arcas_to_poscar_atom_index),
+            "source_to_comparison_cell_basis_permutation": list(
+                input_record.source_to_comparison_cell_basis_permutation
+            ),
+            "electronic_converged": parsed.electronic_converged,
+            "normal_termination": parsed.normal_termination,
+            "electronic_step_count": parsed.electronic_step_count,
+            "vasp_version": parsed.vasp_version,
+            "return_code": process.return_code,
+            "walltime_s": process.walltime_s,
+            "poscar_sha256": input_record.poscar_sha256,
+            "incar_sha256": input_record.incar_sha256,
+            "kpoints_sha256": input_record.kpoints_sha256,
+            "potcar_sha256": input_record.potcar_sha256,
+            "potcar_component_symbols": list(input_record.potcar_component_symbols),
+            "potcar_component_variants": list(input_record.potcar_component_variants),
+            "potcar_component_titles": list(input_record.potcar_component_titles),
+            "potcar_component_sha256": list(input_record.potcar_component_sha256),
+            "artifact_path": artifact.relative_to(campaign).as_posix(),
+            },
+        )
+    except Exception as exc:
+        raise TowerVaspWorkerError("storage", True, exc) from exc
+    for name, enabled_key in (
+        ("WAVECAR", "remove_wavecar_after_success"),
+        ("CHGCAR", "remove_chgcar_after_success"),
+    ):
+        if bool(config.nurion.artifacts[enabled_key]):
+            (work_directory / name).unlink(missing_ok=True)
+    queue.mark_done(reference, worker_id)
+
+
+def run_tower_vasp_worker(
+    campaign_directory: str | Path,
+    worker_id: str,
+    tower_config: TowerVaspConfig,
+) -> None:
+    """누리온 worker 하나가 YAML 한도 안에서 VASP task를 반복 실행한다.
+
+    입력값
+    ------
+    campaign_directory
+        bundle에서 검증·추출된 campaign root.
+    worker_id
+        PBS worker를 구분하는 path-safe ID.
+    tower_config
+        bundled YAML에서 한 번 읽은 immutable root 설정.
+
+    기능
+    ------
+    queue claim → frame 복원 → VASP 입력/실행/파싱 → force 역순서 복원 → artifact/result
+    atomic commit → queue terminal 전이를 수행합니다. 실패는 별도 part에 남기고 YAML maximum
+    attempt까지 같은 수치 protocol로만 retry합니다.
+
+    주의
+    ------
+    MPI rank와 deadline은 PBS launcher가 ``ARCAS_TOWER_VASP_MPI_RANKS`` 및
+    ``ARCAS_TOWER_VASP_DEADLINE_EPOCH_S``로 명시합니다. 없는 값을 임의 추정하지 않습니다.
+    """
+
+    if not isinstance(tower_config, TowerVaspConfig):
+        raise TypeError("tower_config must be TowerVaspConfig")
+    campaign = Path(campaign_directory).expanduser().resolve()
+    repository = VaspValidationRepository.open_existing(campaign)
+    queue = TowerVaspFileQueue(campaign)
+    runtime = _read_yaml_mapping(campaign / "provenance/runtime_snapshot.yaml")
+    potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
+    try:
+        mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError("worker requires integer ARCAS_TOWER_VASP_MPI_RANKS") from exc
+    deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
+    deadline = None if deadline_text is None else float(deadline_text)
+    maximum_tasks = int(tower_config.nurion.worker["maximum_tasks_per_worker"])
+    minimum_remaining = float(
+        tower_config.nurion.worker["minimum_remaining_walltime_s"]
+    )
+    maximum_attempts = int(tower_config.nurion.worker["maximum_attempts"])
+
+    for _ in range(maximum_tasks):
+        if deadline is not None and deadline - time.time() < minimum_remaining:
+            return
+        reference = queue.claim(worker_id)
+        if reference is None:
+            return
+        try:
+            _run_claimed_task(
+                campaign,
+                worker_id,
+                reference,
+                queue,
+                repository,
+                tower_config,
+                runtime,
+                potcar,
+                mpi_ranks,
+            )
+        except Exception as exc:
+            run_id = make_run_id(reference.task_id, reference.attempt)
+            if isinstance(exc, TowerVaspWorkerError):
+                stage = exc.stage
+                retryable = exc.retryable
+                exception_type = exc.original_exception_type
+            else:
+                stage = "storage"
+                retryable = True
+                exception_type = type(exc).__name__
+            failure_key = text_sha256(f"failure:{run_id}")
+            try:
+                repository.write_failure_part(
+                    failure_key,
+                    {
+                        "campaign_id": tower_config.energy_force.campaign_id,
+                        "stage": stage,
+                        "task_id": reference.task_id,
+                        "frame_id": reference.frame_id,
+                        "attempt": reference.attempt,
+                        "retryable": retryable,
+                        "exception_type": exception_type,
+                        "message": str(exc),
+                        "work_path": (
+                            f"work/{text_sha256(reference.task_id)}/"
+                            f"attempt-{reference.attempt:02d}"
+                        ),
+                    },
+                )
+            finally:
+                queue.mark_failed(
+                    reference,
+                    worker_id,
+                    retryable=retryable,
+                    maximum_attempts=maximum_attempts,
+                    reason=f"{type(exc).__name__}: {exc}",
+                )
+
+
+__all__ = ["run_tower_vasp_worker"]

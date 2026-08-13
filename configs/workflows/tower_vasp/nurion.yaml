@@ -1,0 +1,123 @@
+schema_version: 1
+# Legacy queue 조사 snapshot입니다. production 제출 직전에 qstat -Qf와 ACL을 재확인해야 합니다.
+policy_snapshot_date: 2026-07-14
+
+runtime:
+  python_executable: /home01/x3282a02/.conda/envs/multi/bin/python
+  module_loads: [intel/19.1.2, impi/19.1.2]
+  vasp_binary_environment_variable: VASP_BIN
+  potcar_root_environment_variable: PP_PBE
+  mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
+  mpi_arguments: [-np, "{mpi_ranks}", "{vasp_binary}"]
+
+pbs:
+  account: vasp
+  controller_job_name_prefix: arcas_tv_ctrl
+  worker_job_name_prefix: arcas_tv_worker
+  job_name_maximum_length: 15
+
+controller:
+  # Controller는 계산하지 않으므로 worker node 전체가 아니라 CPU 1개만 요청합니다.
+  select: 1
+  ncpus: 1
+  mpiprocs: 1
+  ompthreads: 1
+  placement: scatter
+  queue_candidates: [debug, flat, normal, long]
+  queue_user_max_queued:
+    debug: 2
+    flat: 50
+    normal: 300
+    long: 30
+  self_reserve: 2
+  walltime: "06:00:00"
+  polling_interval_s: 120
+  lease_s: 1800
+  resubmit_margin_s: 900
+  submission_recovery_grace_s: 300
+  submission_recovery_polling_s: 10
+
+worker:
+  lease_s: 7200
+  heartbeat_s: 3600
+  maximum_attempts: 3
+  maximum_tasks_per_worker: 100
+  minimum_remaining_walltime_s: 7200
+  initial_task_duration_estimate_s: 900
+  task_timeout_s: 172800
+  process_polling_interval_s: 10
+  process_termination_grace_s: 10
+
+queues:
+  norm_skl:
+    enabled: true
+    architecture: skl
+    select: 1
+    ncpus: 40
+    mpiprocs: 40
+    ompthreads: 1
+    walltime: "08:00:00"
+    maximum_active_jobs: 6
+    maximum_running_jobs: 6
+    placement: scatter
+  debug:
+    enabled: true
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: "08:00:00"
+    maximum_active_jobs: 2
+    maximum_running_jobs: 2
+    placement: scatter:shared
+  flat:
+    enabled: true
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: "08:00:00"
+    maximum_active_jobs: 15
+    maximum_running_jobs: 15
+    placement: scatter
+  normal:
+    enabled: true
+    architecture: knl
+    select: 2
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: "08:00:00"
+    maximum_active_jobs: 30
+    maximum_running_jobs: 30
+    placement: scatter
+  long:
+    enabled: true
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: "120:00:00"
+    maximum_active_jobs: 7
+    maximum_running_jobs: 7
+    placement: scatter
+
+artifacts:
+  keep_successful_inputs: true
+  keep_successful_light_outputs: true
+  gzip_outcar: true
+  gzip_vasprun_xml: true
+  gzip_compression_level: 6
+  outcar_tail_lines: 300
+  stdout_tail_lines: 300
+  stderr_tail_lines: 300
+  keep_failed_work_directory: true
+  remove_wavecar_after_success: true
+  remove_chgcar_after_success: true
+
+bundle_validation:
+  maximum_archive_members: 100000
+  maximum_uncompressed_bytes: 53687091200

@@ -9,7 +9,7 @@
 각 기능의 typed config 객체(예: ``SlabBuildConfig``)가 이 함수를 내부적으로 사용합니다.
 """
 
-from arcas.config.checksums import file_sha256
+from arcas.config.checksums import file_sha256, text_sha256
 from arcas.config.loader import config_root, default_config_path, load_yaml_mapping
 
 __all__ = [
@@ -17,4 +17,5 @@ __all__ = [
     "default_config_path",
     "file_sha256",
     "load_yaml_mapping",
+    "text_sha256",
 ]

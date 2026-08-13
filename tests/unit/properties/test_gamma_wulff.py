@@ -4,6 +4,9 @@ import numpy as np
 import pytest
 from ase import Atoms
 from ase.build import bulk as ase_bulk
+from pymatgen.analysis.wulff import WulffShape as PymatgenWulffShape
+
+import arcas.properties.wulff as wulff_module
 
 from arcas.properties import (
     FAIL_NEGATIVE_GAMMA,
@@ -80,6 +83,33 @@ def test_wulff_result_preserves_ties_and_computes_neighbor_hulls() -> None:
     assert result["stable_term_idx"][0] == [1, 2]
     assert len(result["stable_gamma_hull_neighbors"]) == result["n_stable"]
     assert np.isclose(sum(result["stable_area"]), 1.0)
+
+
+def test_main_and_neighbor_wulff_use_configured_reciprocal_symprec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Main and leave-one-Miller-out shapes must share the trainset tolerance."""
+
+    seen: list[float] = []
+
+    def recording_wulff(*args, **kwargs):
+        seen.append(float(kwargs["symprec"]))
+        return PymatgenWulffShape(*args, **kwargs)
+
+    monkeypatch.setattr(wulff_module, "WulffShape", recording_wulff)
+    config = PropertyConfig.from_yaml().wulff
+    result = _wulff(
+        [
+            FacetEnergy((1, 0, 0), 1, 0.0, "cu_h1k0l0_t1", 1.0),
+            FacetEnergy((1, 1, 0), 1, 0.0, "cu_h1k1l0_t1", 1.1),
+            FacetEnergy((1, 1, 1), 1, 0.0, "cu_h1k1l1_t1", 1.2),
+        ]
+    )
+
+    assert result["wulff_ok"] is True
+    assert len(seen) > 1  # main shape plus stable-Miller neighbor shapes
+    assert seen == [config.reciprocal_symmetry_symprec] * len(seen)
+    assert config.reciprocal_symmetry_symprec == pytest.approx(0.01)
 
 
 def test_representative_is_the_smallest_gamma_even_when_negative() -> None:

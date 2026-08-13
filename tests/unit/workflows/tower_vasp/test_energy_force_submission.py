@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import shutil
+
+import yaml
+
+import arcas.workflows.tower_vasp.energy_force_run as energy_force_run
+import arcas.workflows.tower_vasp.tower_vasp_pbs as tower_vasp_pbs
+from arcas.storage import write_atomic_yaml
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
+from arcas.workflows.tower_vasp.tower_vasp_controller import _job_name
+from arcas.workflows.tower_vasp.tower_vasp_queue import TowerVaspFileQueue
+
+
+def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
+    """submission 단계에 필요한 exact config snapshot과 task 한 건을 만든다."""
+
+    campaign = tmp_path / "campaign"
+    repository = VaspValidationRepository.create_new(campaign)
+    write_atomic_yaml(
+        campaign / "manifest.yaml",
+        {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
+        replace_existing=False,
+    )
+    sources = {
+        "energy_force.yaml": config.energy_force.source_path,
+        "nurion.yaml": config.nurion.source_path,
+        "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
+        "execution.yaml": config.calculation_source_path,
+        "anomalies.yaml": config.anomaly_source_path,
+        "calculation_methods.yaml": config.method_registry.source_path,
+        "execution_batch_profiles.yaml": config.batch_profiles.path,
+    }
+    for name, source in sources.items():
+        shutil.copyfile(source, campaign / "configs" / name)
+    repository.write_tasks(
+        "prepare",
+        [
+            {
+                "campaign_id": config.energy_force.campaign_id,
+                "task_id": "task-1",
+                "run_id": "task-1__r01",
+                "frame_id": "frame-1",
+                "vasp_protocol_id": config.vasp_protocol.protocol_id,
+                "attempt": 1,
+                "input_part_reference": "inputs/frames/part-prepare.parquet",
+            }
+        ],
+    )
+    return campaign
+
+
+def test_submission_registers_tasks_and_is_idempotent_after_qsub(
+    tmp_path, monkeypatch
+) -> None:
+    """preflight 뒤 controller를 한 번만 qsub하고 submitted state를 재사용한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    runtime = {
+        "qstat_executable": "/bin/true",
+        "qsub_executable": "/bin/true",
+        "python_executable": "/bin/true",
+    }
+    submissions: list[str] = []
+    monkeypatch.setattr(
+        energy_force_run,
+        "_nurion_preflight",
+        lambda campaign_path, root_config: runtime,
+    )
+    monkeypatch.setattr(tower_vasp_pbs, "query_nurion_jobs", lambda *args, **kwargs: ())
+
+    def fake_submit(executable, script):
+        submissions.append(str(script))
+        return "12345.server"
+
+    monkeypatch.setattr(tower_vasp_pbs, "submit_nurion_job", fake_submit)
+
+    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    assert len(submissions) == 1
+    state = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert state["status"] == "submitted"
+    assert state["controller_job_id"] == "12345.server"
+    assert TowerVaspFileQueue(campaign).counts()["total"] == 1
+    assert (campaign / "launchers/controller-00001.pbs").is_file()
+
+
+def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
+    tmp_path, monkeypatch
+) -> None:
+    """qsub 성공 직후 state update가 끊겨도 같은 PBS name을 찾아 복구한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    runtime = {
+        "qstat_executable": "/bin/true",
+        "qsub_executable": "/bin/true",
+        "python_executable": "/bin/true",
+    }
+    name = _job_name(
+        str(config.nurion.pbs["controller_job_name_prefix"]),
+        config.energy_force.campaign_id,
+        int(config.nurion.pbs["job_name_maximum_length"]),
+    )
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {
+            "schema_version": 1,
+            "status": "submitting",
+            "campaign_id": config.energy_force.campaign_id,
+            "controller_job_name": name,
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_nurion_preflight",
+        lambda campaign_path, root_config: runtime,
+    )
+    monkeypatch.setattr(
+        tower_vasp_pbs,
+        "query_nurion_jobs",
+        lambda *args, **kwargs: ({"job_id": "777.server", "Job_Name": name},),
+    )
+
+    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    state = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert state["controller_job_id"] == "777.server"
+    assert state["recovered_after_ambiguous_window"] is True

@@ -57,3 +57,31 @@ def file_sha256(path: str | Path, *, chunk_bytes: int = _CHUNK_BYTES) -> str:
         while chunk := handle.read(chunk_bytes):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def text_sha256(value: str) -> str:
+    """문자열의 UTF-8 바이트에 대한 SHA-256 hex digest를 반환한다.
+
+    입력값
+    ------
+    value
+        사람이 읽는 calculation/task ID처럼 파일명이 되기에는 길 수 있는 문자열.
+
+    기능
+    ----
+    같은 ID가 queue claim, 작업 디렉터리와 결과 part에서 항상 같은 짧은 filesystem
+    key를 갖게 한다. Python의 ``hash()``는 process마다 달라질 수 있으므로 영속 경로에
+    사용하지 않는다.
+
+    반환값
+    ------
+    64자 소문자 hex 문자열.
+
+    오류
+    ----
+    문자열이 아니면 ``TypeError``가 발생한다.
+    """
+
+    if not isinstance(value, str):
+        raise TypeError("value must be a string")
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()

@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import shutil
+
+import numpy as np
+import yaml
+
+from arcas.storage import write_atomic_yaml
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.workflows.tower_vasp.energy_force_finalize import (
+    finalize_energy_force_validation,
+)
+from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
+from arcas.workflows.tower_vasp.tower_vasp_queue import (
+    TowerVaspFileQueue,
+    TowerVaspTaskReference,
+)
+
+
+def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
+    """성공 한 건을 E0 기준 pair/metric/plot/result bundle로 한 번만 고정한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = tmp_path / "campaign"
+    repository = VaspValidationRepository.create_new(campaign)
+    write_atomic_yaml(
+        campaign / "manifest.yaml",
+        {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
+        replace_existing=False,
+    )
+    for name, source in (
+        ("energy_force.yaml", config.energy_force.source_path),
+        ("nurion.yaml", config.nurion.source_path),
+        ("oc20_rpbe_d3_static.yaml", config.vasp_protocol.source_path),
+    ):
+        shutil.copyfile(source, campaign / "configs" / name)
+    (campaign / "package/arcas-0.1-py3-none-any.whl").write_bytes(b"test-wheel")
+
+    frame_id = "frame-1"
+    task_id = "frame-1__single_point_with_forces__energy-force-validation__rpbe-d3__oc20-rpbe-d3-static-v1"
+    task_row = {
+        "campaign_id": config.energy_force.campaign_id,
+        "task_id": task_id,
+        "run_id": f"{task_id}__r01",
+        "frame_id": frame_id,
+        "vasp_protocol_id": config.vasp_protocol.protocol_id,
+        "attempt": 1,
+        "input_part_reference": "inputs/frames/part-prepare.parquet#frame_id=frame-1",
+    }
+    frame_row = {
+        "campaign_id": config.energy_force.campaign_id,
+        "frame_id": frame_id,
+        "surface_id": "surface-1",
+        "adsorbate": "H",
+        "source": "heuristic",
+        "config_idx": 0,
+        "frame_index": 0,
+        "source_row_index": 0,
+        "row_name": "row",
+        "shard": 0,
+        "trajectory_campaign": "",
+        "n_frames": 1,
+        "n_steps": 0,
+        "in_db_position": 0,
+        "is_fallback": False,
+        "is_screened_out": False,
+        "source_anomaly_raw": "0",
+        "selected_anomaly_primary_code": 0,
+        "selected_anomaly_detected_codes": [],
+        "audit_membership_codes": [],
+        "primary_parity_included": True,
+        "surface_reference": "initial_adsorbate_slab",
+        "initial_adsorbate_bond_count": 0,
+        "broken_adsorbate_bond_count": 0,
+        "adsorbate_min_height_from_surface_top_A": 1.0,
+        "adsorbate_max_depth_below_surface_bottom_A": -1.0,
+        "surface_new_bond_count": 0,
+        "surface_lost_bond_count": 0,
+        "tag_source": "static_structure",
+        "adsorbate_smiles": "[H]",
+        "atomic_numbers": [29, 1],
+        "atom_indices": [0, 1],
+        "tags": [1, 2],
+        "initial_positions_A": [0.0, 0.0, 2.0, 0.0, 0.0, 3.0],
+        "source_selected_positions_A": [0.0, 0.0, 2.0, 0.0, 0.0, 3.0],
+        "comparison_positions_A": [0.0, 0.0, 2.0, 0.0, 0.0, 3.0],
+        "source_cell_A": [4.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 20.0],
+        "comparison_cell_A": [4.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 20.0],
+        "source_pbc": [True, True, False],
+        "comparison_pbc": [True, True, True],
+        "source_to_comparison_cell_basis_permutation": [0, 1, 2],
+        "trajectory_file_path": "/source/trajectory.parquet",
+        "trajectory_file_size": 1,
+        "trajectory_file_mtime_ns": 2,
+        "trajectory_file_num_rows": 1,
+        "trajectory_file_num_row_groups": 1,
+        "trajectory_schema_text_sha256": "7" * 64,
+        "static_structure_file_path": "/source/static.parquet",
+        "static_structure_file_size": 1,
+        "static_structure_file_mtime_ns": 2,
+        "static_structure_file_num_rows": 1,
+        "static_structure_file_num_row_groups": 1,
+        "static_structure_schema_text_sha256": "8" * 64,
+        "initial_content_sha256": "a" * 64,
+        "source_selected_content_sha256": "b" * 64,
+        "comparison_content_sha256": "c" * 64,
+    }
+    sevennet_row = {
+        "campaign_id": config.energy_force.campaign_id,
+        "frame_id": frame_id,
+        "calculation_id": "sevennet-calculation",
+        "run_id": "sevennet-run",
+        "structure_id": frame_id,
+        "task": "single_point_with_forces",
+        "purpose": "adsorption",
+        "case_id": "energy-force-validation",
+        "method_id": "rpbe-d3",
+        "protocol_id": config.calculation.single_point.with_forces_protocol_id,
+        "status": "success",
+        "natoms": 2,
+        "energy_eV": -9.0,
+        "forces_eV_A": [1.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+        "mobility_mask": [True, True],
+        "profile_id": "test",
+        "profile_validation_status": "test",
+        "requested_batch_size": 1,
+        "actual_batch_size": 1,
+        "method_registry_sha256": "d" * 64,
+        "batch_profile_sha256": "e" * 64,
+        "model_artifact_id": "model",
+        "model_artifact_sha256": "f" * 64,
+    }
+    vasp_row = {
+        "campaign_id": config.energy_force.campaign_id,
+        "task_id": task_id,
+        "run_id": f"{task_id}__r01",
+        "frame_id": frame_id,
+        "attempt": 1,
+        "worker_id": "worker",
+        "pbs_job_id": "pbs",
+        "status": "success",
+        "vasp_e0_eV": -10.0,
+        "vasp_free_energy_eV": -10.1,
+        "vasp_e0_minus_free_energy_eV": 0.1,
+        "forces_poscar_order_eV_A": [0.0, 1.0, 0.0, 0.0, 2.0, 0.0],
+        "forces_arcas_order_eV_A": [0.0, 1.0, 0.0, 0.0, 2.0, 0.0],
+        "poscar_to_arcas_atom_index": [0, 1],
+        "arcas_to_poscar_atom_index": [0, 1],
+        "source_to_comparison_cell_basis_permutation": [0, 1, 2],
+        "electronic_converged": True,
+        "normal_termination": True,
+        "electronic_step_count": 1,
+        "vasp_version": "vasp.6.4.3",
+        "return_code": 0,
+        "walltime_s": 1.0,
+        "poscar_sha256": "1" * 64,
+        "incar_sha256": "2" * 64,
+        "kpoints_sha256": "3" * 64,
+        "potcar_sha256": "4" * 64,
+        "potcar_component_symbols": ["Cu", "H"],
+        "potcar_component_variants": ["Cu", "H"],
+        "potcar_component_titles": ["Cu", "H"],
+        "potcar_component_sha256": ["5" * 64, "6" * 64],
+        "artifact_path": "artifacts/task",
+    }
+    repository.write_prepared_frames("prepare", [frame_row])
+    repository.write_sevennet_results("prepare", [sevennet_row])
+    repository.write_tasks("prepare", [task_row])
+    repository.write_vasp_result_part("run", vasp_row)
+    queue = TowerVaspFileQueue(campaign)
+    reference = TowerVaspTaskReference(
+        task_id=task_id,
+        frame_id=frame_id,
+        vasp_protocol_id=config.vasp_protocol.protocol_id,
+        attempt=1,
+        input_part_reference=task_row["input_part_reference"],
+    )
+    queue.register([reference])
+    claimed = queue.claim("worker")
+    assert claimed == reference
+    queue.mark_done(reference, "worker")
+
+    result_bundle = finalize_energy_force_validation(campaign, config)
+    assert result_bundle.is_file()
+    assert finalize_energy_force_validation(campaign, config) == result_bundle
+    pair = repository.read_energy_force_pairs().to_pylist()[0]
+    assert pair["sevennet_energy_per_atom_eV"] == -4.5
+    assert pair["vasp_e0_per_atom_eV"] == -5.0
+    assert pair["energy_per_atom_error_sevennet_minus_vasp_e0_eV"] == 0.5
+    metrics = repository.read_energy_force_metrics().to_pylist()
+    per_atom_mae = next(row for row in metrics if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all")
+    assert per_atom_mae["value"] == 0.5
+    assert per_atom_mae["unit"] == "eV/atom"
+    assert not (campaign / "reports/energy_total_parity.png").exists()
+    assert (campaign / "reports/energy_per_atom_parity.png").is_file()
+    assert (campaign / "reports/force_component_parity.png").is_file()
+    summary = yaml.safe_load((campaign / "reports/summary.yaml").read_text())
+    assert summary["successful_task_count"] == 1

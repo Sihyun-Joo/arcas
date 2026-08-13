@@ -13,6 +13,7 @@ from arcas.storage.adsorption_manifest import (
     AdsorptionManifestRepository,
     ManifestEntry,
 )
+from arcas.storage.atomic_documents import write_atomic_yaml
 from arcas.storage.bulk_repository import AseBulkRepository
 from arcas.storage.calculation_repository import CalculationRunRepository, StoredRun
 from arcas.storage.fingerprints import atoms_fingerprint
@@ -51,4 +52,5 @@ __all__ = [
     "default_hull_reference_path",
     "hull_system_name",
     "subsystem_names",
+    "write_atomic_yaml",
 ]

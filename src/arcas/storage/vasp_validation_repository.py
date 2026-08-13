@@ -1,0 +1,426 @@
+"""Tower VASP bundle과 결과의 명시적 Parquet schema/상대경로 저장소."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import yaml
+
+from arcas.storage.parquet_parts import read_dataset, write_part
+
+
+_LIST_I8 = pa.list_(pa.int8())
+_LIST_I16 = pa.list_(pa.int16())
+_LIST_I32 = pa.list_(pa.int32())
+_LIST_I64 = pa.list_(pa.int64())
+_LIST_F64 = pa.list_(pa.float64())
+_LIST_BOOL = pa.list_(pa.bool_())
+_LIST_TEXT = pa.list_(pa.string())
+
+PREPARED_FRAME_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("surface_id", pa.string()),
+        ("adsorbate", pa.string()),
+        ("source", pa.string()),
+        ("config_idx", pa.int32()),
+        ("frame_index", pa.int32()),
+        ("source_row_index", pa.int64()),
+        ("row_name", pa.string()),
+        ("shard", pa.int16()),
+        ("trajectory_campaign", pa.string()),
+        ("n_frames", pa.int32()),
+        ("n_steps", pa.int32()),
+        ("in_db_position", pa.int32()),
+        ("is_fallback", pa.bool_()),
+        ("is_screened_out", pa.bool_()),
+        ("source_anomaly_raw", pa.string()),
+        ("selected_anomaly_primary_code", pa.int8()),
+        ("selected_anomaly_detected_codes", _LIST_I8),
+        ("audit_membership_codes", _LIST_I8),
+        ("primary_parity_included", pa.bool_()),
+        ("surface_reference", pa.string()),
+        ("initial_adsorbate_bond_count", pa.int32()),
+        ("broken_adsorbate_bond_count", pa.int32()),
+        ("adsorbate_min_height_from_surface_top_A", pa.float64()),
+        ("adsorbate_max_depth_below_surface_bottom_A", pa.float64()),
+        ("surface_new_bond_count", pa.int32()),
+        ("surface_lost_bond_count", pa.int32()),
+        ("tag_source", pa.string()),
+        ("adsorbate_smiles", pa.string()),
+        ("atomic_numbers", _LIST_I16),
+        ("atom_indices", _LIST_I32),
+        ("tags", _LIST_I8),
+        ("initial_positions_A", _LIST_F64),
+        ("source_selected_positions_A", _LIST_F64),
+        ("comparison_positions_A", _LIST_F64),
+        ("source_cell_A", _LIST_F64),
+        ("comparison_cell_A", _LIST_F64),
+        ("source_pbc", _LIST_BOOL),
+        ("comparison_pbc", _LIST_BOOL),
+        ("source_to_comparison_cell_basis_permutation", _LIST_I8),
+        ("trajectory_file_path", pa.string()),
+        ("trajectory_file_size", pa.int64()),
+        ("trajectory_file_mtime_ns", pa.int64()),
+        ("trajectory_file_num_rows", pa.int64()),
+        ("trajectory_file_num_row_groups", pa.int32()),
+        ("trajectory_schema_text_sha256", pa.string()),
+        ("static_structure_file_path", pa.string()),
+        ("static_structure_file_size", pa.int64()),
+        ("static_structure_file_mtime_ns", pa.int64()),
+        ("static_structure_file_num_rows", pa.int64()),
+        ("static_structure_file_num_row_groups", pa.int32()),
+        ("static_structure_schema_text_sha256", pa.string()),
+        ("initial_content_sha256", pa.string()),
+        ("source_selected_content_sha256", pa.string()),
+        ("comparison_content_sha256", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_prepared_frames_v1"},
+)
+
+SEVENNET_RESULT_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("calculation_id", pa.string()),
+        ("run_id", pa.string()),
+        ("structure_id", pa.string()),
+        ("task", pa.string()),
+        ("purpose", pa.string()),
+        ("case_id", pa.string()),
+        ("method_id", pa.string()),
+        ("protocol_id", pa.string()),
+        ("status", pa.string()),
+        ("natoms", pa.int32()),
+        ("energy_eV", pa.float64()),
+        ("forces_eV_A", _LIST_F64),
+        ("mobility_mask", _LIST_BOOL),
+        ("profile_id", pa.string()),
+        ("profile_validation_status", pa.string()),
+        ("requested_batch_size", pa.int32()),
+        ("actual_batch_size", pa.int32()),
+        ("method_registry_sha256", pa.string()),
+        ("batch_profile_sha256", pa.string()),
+        ("model_artifact_id", pa.string()),
+        ("model_artifact_sha256", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_sevennet_results_v1"},
+)
+
+TASK_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("task_id", pa.string()),
+        ("run_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("vasp_protocol_id", pa.string()),
+        ("attempt", pa.int16()),
+        ("input_part_reference", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_tasks_v1"},
+)
+
+VASP_RESULT_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("task_id", pa.string()),
+        ("run_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("attempt", pa.int16()),
+        ("worker_id", pa.string()),
+        ("pbs_job_id", pa.string()),
+        ("status", pa.string()),
+        ("vasp_e0_eV", pa.float64()),
+        ("vasp_free_energy_eV", pa.float64()),
+        ("vasp_e0_minus_free_energy_eV", pa.float64()),
+        ("forces_poscar_order_eV_A", _LIST_F64),
+        ("forces_arcas_order_eV_A", _LIST_F64),
+        ("poscar_to_arcas_atom_index", _LIST_I32),
+        ("arcas_to_poscar_atom_index", _LIST_I32),
+        ("source_to_comparison_cell_basis_permutation", _LIST_I8),
+        ("electronic_converged", pa.bool_()),
+        ("normal_termination", pa.bool_()),
+        ("electronic_step_count", pa.int32()),
+        ("vasp_version", pa.string()),
+        ("return_code", pa.int32()),
+        ("walltime_s", pa.float64()),
+        ("poscar_sha256", pa.string()),
+        ("incar_sha256", pa.string()),
+        ("kpoints_sha256", pa.string()),
+        ("potcar_sha256", pa.string()),
+        ("potcar_component_symbols", _LIST_TEXT),
+        ("potcar_component_variants", _LIST_TEXT),
+        ("potcar_component_titles", _LIST_TEXT),
+        ("potcar_component_sha256", _LIST_TEXT),
+        ("artifact_path", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_results_v1"},
+)
+
+FAILURE_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("stage", pa.string()),
+        ("task_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("attempt", pa.int16()),
+        ("retryable", pa.bool_()),
+        ("exception_type", pa.string()),
+        ("message", pa.string()),
+        ("work_path", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_failures_v1"},
+)
+
+ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("task_id", pa.string()),
+        ("surface_id", pa.string()),
+        ("adsorbate", pa.string()),
+        ("natoms", pa.int32()),
+        ("atomic_numbers", _LIST_I16),
+        ("tags", _LIST_I8),
+        ("primary_parity_included", pa.bool_()),
+        ("selected_anomaly_detected_codes", _LIST_I8),
+        ("audit_membership_codes", _LIST_I8),
+        ("sevennet_energy_eV", pa.float64()),
+        ("vasp_e0_eV", pa.float64()),
+        ("vasp_free_energy_eV", pa.float64()),
+        ("sevennet_energy_per_atom_eV", pa.float64()),
+        ("vasp_e0_per_atom_eV", pa.float64()),
+        ("energy_per_atom_error_sevennet_minus_vasp_e0_eV", pa.float64()),
+        ("sevennet_forces_eV_A", _LIST_F64),
+        ("vasp_forces_eV_A", _LIST_F64),
+        ("force_error_eV_A", _LIST_F64),
+        ("method_id", pa.string()),
+        ("sevennet_protocol_id", pa.string()),
+        ("vasp_protocol_id", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_energy_force_pairs_v1"},
+)
+
+METRIC_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("metric_scope", pa.string()),
+        ("group_key", pa.string()),
+        ("metric_name", pa.string()),
+        ("metric_status", pa.string()),
+        ("n", pa.int64()),
+        ("value", pa.float64()),
+        ("unit", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_metrics_v1"},
+)
+
+
+class VaspValidationRepository:
+    """Tower VASP campaign의 상대경로, schema와 append-only part 쓰기를 소유한다."""
+
+    _DIRECTORIES = (
+        "inputs/frames",
+        "inputs/sevennet_results",
+        "inputs/tasks",
+        "queue/task_claims",
+        "queue/worker_logs",
+        "results/vasp_parts",
+        "results/failure_parts",
+        "results/energy_force_pairs",
+        "results/normal_metrics",
+        "results/anomaly_audit",
+        "work",
+        "artifacts",
+        "reports",
+        "provenance",
+        "package",
+        "launchers",
+        "configs",
+    )
+
+    def __init__(self, campaign_directory: Path) -> None:
+        """이미 검증되거나 생성된 campaign root 경로를 보관한다."""
+
+        self.campaign_directory = campaign_directory
+
+    @classmethod
+    def create_new(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
+        """새 빈 campaign root와 고정 하위 directory를 한 번 만든다."""
+
+        root = Path(campaign_directory).expanduser().resolve()
+        if root.exists() and (not root.is_dir() or any(root.iterdir())):
+            raise FileExistsError(f"campaign directory is not empty: {root}")
+        root.mkdir(parents=True, exist_ok=True)
+        for relative in cls._DIRECTORIES:
+            (root / relative).mkdir(parents=True, exist_ok=False)
+        return cls(root)
+
+    @classmethod
+    def open_existing(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
+        """기존 campaign을 열되 누락 directory를 조용히 만들지 않는다."""
+
+        root = Path(campaign_directory).expanduser().resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(root)
+        missing = [relative for relative in cls._DIRECTORIES if not (root / relative).is_dir()]
+        if missing:
+            raise ValueError(f"campaign is missing required directories: {missing}")
+        manifest_path = root / "manifest.yaml"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(manifest_path)
+        document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or document.get("schema_version") != 1:
+            raise ValueError("unsupported or invalid Tower VASP manifest")
+        return cls(root)
+
+    @staticmethod
+    def _table(rows: Sequence[Mapping[str, Any]], schema: pa.Schema) -> pa.Table:
+        """row key와 explicit schema를 검사해 Arrow Table을 만든다."""
+
+        names = set(schema.names)
+        normalized = []
+        for index, row in enumerate(rows):
+            keys = set(row)
+            missing = sorted(names.difference(keys))
+            unknown = sorted(keys.difference(names))
+            if missing or unknown:
+                raise ValueError(
+                    f"Tower VASP row {index} has missing={missing}, unknown={unknown}"
+                )
+            normalized.append(dict(row))
+        return pa.Table.from_pylist(normalized, schema=schema)
+
+    def _write(
+        self,
+        relative_directory: str,
+        schema: pa.Schema,
+        part_name: str,
+        rows: Sequence[Mapping[str, Any]],
+    ) -> Path:
+        """row를 explicit schema로 검사해 append-only Parquet part로 쓴다."""
+
+        if not rows:
+            raise ValueError("cannot write an empty Tower VASP part")
+        return write_part(
+            self._table(rows, schema),
+            self.campaign_directory / relative_directory,
+            part_name,
+        )
+
+    def write_prepared_frames(self, part_name: str, rows) -> Path:
+        """복원·comparison provenance frame row를 새 input part로 쓴다."""
+
+        return self._write("inputs/frames", PREPARED_FRAME_SCHEMA, part_name, rows)
+
+    def read_prepared_frames(self) -> pa.Table:
+        """준비된 frame part 전체를 고정 schema Arrow table로 읽는다."""
+
+        return read_dataset(self.campaign_directory / "inputs/frames", PREPARED_FRAME_SCHEMA)
+
+    def read_prepared_frame(self, frame_id: str) -> dict[str, Any]:
+        """frame ID 하나와 정확히 일치하는 prepared row를 반환한다."""
+
+        table = self.read_prepared_frames()
+        selected = table.filter(pc.equal(table["frame_id"], frame_id))
+        if selected.num_rows != 1:
+            raise ValueError(
+                f"prepared frame lookup requires one row for {frame_id!r}; found={selected.num_rows}"
+            )
+        return selected.to_pylist()[0]
+
+    def write_sevennet_results(self, part_name: str, rows) -> Path:
+        """현재 서버에서 계산한 SevenNet full-force result part를 쓴다."""
+
+        return self._write(
+            "inputs/sevennet_results", SEVENNET_RESULT_SCHEMA, part_name, rows
+        )
+
+    def read_sevennet_results(self) -> pa.Table:
+        """SevenNet input result part 전체를 고정 schema로 읽는다."""
+
+        return read_dataset(
+            self.campaign_directory / "inputs/sevennet_results", SEVENNET_RESULT_SCHEMA
+        )
+
+    def write_tasks(self, part_name: str, rows) -> Path:
+        """누리온에서 실행할 작은 VASP task reference part를 쓴다."""
+
+        return self._write("inputs/tasks", TASK_SCHEMA, part_name, rows)
+
+    def read_tasks(self) -> pa.Table:
+        """준비된 VASP task reference 전체를 읽는다."""
+
+        return read_dataset(self.campaign_directory / "inputs/tasks", TASK_SCHEMA)
+
+    def write_vasp_result_part(self, part_name: str, row) -> Path:
+        """worker run 하나의 성공 VASP 결과를 원자적 part로 쓴다."""
+
+        return self._write("results/vasp_parts", VASP_RESULT_SCHEMA, part_name, [row])
+
+    def read_vasp_results(self) -> pa.Table:
+        """성공한 VASP result part 전체를 읽는다."""
+
+        return read_dataset(self.campaign_directory / "results/vasp_parts", VASP_RESULT_SCHEMA)
+
+    def write_failure_part(self, part_name: str, row) -> Path:
+        """worker attempt 하나의 stage/retry 실패 record를 새 part로 쓴다."""
+
+        return self._write("results/failure_parts", FAILURE_SCHEMA, part_name, [row])
+
+    def read_failures(self) -> pa.Table:
+        """모든 attempt failure part를 읽어 audit 분모를 보존한다."""
+
+        return read_dataset(
+            self.campaign_directory / "results/failure_parts", FAILURE_SCHEMA
+        )
+
+    def write_energy_force_pairs(self, part_name: str, rows) -> Path:
+        """SevenNet–VASP 1:1 성공 pair를 finalize part로 쓴다."""
+
+        return self._write(
+            "results/energy_force_pairs", ENERGY_FORCE_PAIR_SCHEMA, part_name, rows
+        )
+
+    def read_energy_force_pairs(self) -> pa.Table:
+        """finalized energy-force pair part 전체를 읽는다."""
+
+        return read_dataset(
+            self.campaign_directory / "results/energy_force_pairs",
+            ENERGY_FORCE_PAIR_SCHEMA,
+        )
+
+    def write_energy_force_metrics(self, part_name: str, rows) -> Path:
+        """normal primary scalar metric row를 새 part로 쓴다."""
+
+        return self._write("results/normal_metrics", METRIC_SCHEMA, part_name, rows)
+
+    def read_energy_force_metrics(self) -> pa.Table:
+        """정상 primary parity의 scalar metric part를 모두 읽는다."""
+
+        return read_dataset(
+            self.campaign_directory / "results/normal_metrics",
+            METRIC_SCHEMA,
+        )
+
+    def write_anomaly_audit_pairs(self, part_name: str, rows) -> Path:
+        """주 통계에서 분리한 anomaly audit pair를 같은 명시적 schema로 쓴다."""
+
+        return self._write(
+            "results/anomaly_audit",
+            ENERGY_FORCE_PAIR_SCHEMA,
+            part_name,
+            rows,
+        )
+
+    def read_anomaly_audit_pairs(self) -> pa.Table:
+        """anomaly code membership이 하나 이상인 pair part를 읽는다."""
+
+        return read_dataset(
+            self.campaign_directory / "results/anomaly_audit",
+            ENERGY_FORCE_PAIR_SCHEMA,
+        )
