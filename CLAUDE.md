@@ -38,8 +38,6 @@ docstring 형식은 기존 모듈을 그대로 따른다 — `입력값` / `기�
   필요하면 진행하지 말고 끊고 상의한다. 특히 물리 정책·스키마·계층 구조 변경.
 - **측정하고 말한다.** "아마", "대체로" 대신 실제 데이터로 세어서 숫자로 보고한다.
   legacy DB가 옆에 있으므로 대조 가능한 주장은 반드시 대조한다.
-- **`docs/AI_HANDOFF_AND_DESIGN_REVIEW.md`는 사용자가 직접 고친다.**
-  AI는 비판적으로 검토한 뒤 "수용할 것"과 "따르지 말아야 할 것"을 보고만 한다.
 - 기존 파일을 크게 바꾸기 전에 사본을 확보하거나 git 상태를 확인한다.
 
 ### 건드리면 안 되는 것
@@ -57,7 +55,7 @@ docstring 형식은 기존 모듈을 그대로 따른다 — `입력값` / `기�
 ```bash
 cd /home/users/sihyun/03_GEN/18_ARCAS_package
 
-.venv/bin/python -m pytest tests -q          # 전체 (현재 183 passed, GPU 불필요)
+.venv/bin/python -m pytest tests -q          # 전체 226 tests (2026-08-13 기준, GPU 불필요)
 .venv/bin/python -m pytest tests/unit/properties -q
 ```
 
@@ -217,14 +215,46 @@ hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈�
 | 문서 | 언제 읽나 |
 |---|---|
 | `docs/PROJECT_GUIDE.md` | 전체 목표·용어·미결 사항. **구현 전 필독** |
+| `docs/decisions/TERMINATION_LINEAGE.md` | **`shift`·`tolerance`를 입에 담기 전 필독.** 네 계보에서 같은 단어가 네 가지를 가리킨다 |
 | `docs/STRUCTURE_DECISIONS.md` | 구조 생성 결정과 그 근거 |
 | `docs/architecture/STRUCTURE_PIPELINE.md` | Bulk→Slab 파이프라인 |
 | `docs/architecture/WORKFLOWS.md` | workflow 계층, property stage, γ/Wulff 정책 |
 | `docs/architecture/ADSORPTION_COMPONENTS.md` | 흡착 구성요소 |
 | `docs/architecture/CALCULATION_EXECUTION.md` | 실행기와 batch |
-| `docs/decisions/` | legacy 호환·termination 계보 |
+| `docs/architecture/CALCULATION_METHODS_AND_REFERENCES.md` | method ID ↔ modal ↔ reference set |
+| `docs/decisions/ADSORPTION_LEGACY_COMPATIBILITY.md` | 흡착 legacy 호환 결정 |
 
 **결정을 내렸으면 해당 문서에 근거와 함께 기록한다.** 코드만 바꾸고 끝내지 않는다.
+
+### ⚠️ 낡은 문서 — 그대로 믿지 말 것
+
+| 문서 | 상태 |
+|---|---|
+| `docs/AI_HANDOFF_AND_DESIGN_REVIEW.md` (761줄) | **스냅샷.** 스스로 밝힌 기준이 commit `2c2c6f4`(= 최초 커밋)이고 그 뒤로 4커밋이 쌓였다. §2 판단 우선순위·§3 설계 방식·§5 용어는 지금도 유효하나, "현재 검토 상태"는 낡았다. 코드와 충돌하면 **코드가 옳다** |
+| `docs/PROJECT_GUIDE.md` §5 목표 디렉터리 계층 | **목표안과 현황이 섞여 있다.** `LICENSE`·`CHANGELOG.md`·`CITATION.cff`·`AGENTS.md`·`.github/`·`configs/validation/`은 아직 없다. 여기 나온다고 있는 줄 알면 안 된다 |
+
+---
+
+## 7.5 현재 상태 (2026-08-13 실측)
+
+```text
+src/arcas/   89 파일 · 23,186 줄 · 패키지 7개
+configs/     20 YAML          tests/  53 파일 · 226 tests
+docs/        10 파일 · 4,646 줄     추적 파일 150개
+```
+
+### 대원칙 준수 현황 — 감사 결과
+
+| 대원칙 | 상태 | 근거 |
+|---|---|---|
+| **[3] 하드코딩 금지** | ✅ **위반 0건** | 소스에 물리 상수·tolerance 리터럴 없음. 모듈 상수는 스키마 버전·정규식·버퍼 크기뿐 |
+| **[2] 각주 필수** | ✅ 모듈 89/89 · 클래스 110/111 · 공개함수 572/597 | 빠진 25개는 대부분 `Protocol` 스텁 |
+| **[4] 중복 금지** | ✅ **위반 0건** | 이름 겹침 19건 전수 확인 — 전부 프로토콜 메서드이거나 위임(delegation) |
+| **[6] 용어 혼동 방지** | ✅ | 5개 정의어 외 혼동 이름 없음. `FacetEnergy`만 정의 필요(아래 TODO) |
+| **[5] 심플·컴팩트** | ⚠️ 아래 정리 목록 참조 | 미연결 파일 1개, 미참조 심볼 19개, 빈 디렉터리 12개 |
+
+`configs/properties/gamma_wulff.yaml`은 상수마다 근거·실측치·대안 금지 이유까지 적혀 있다.
+**새 config를 쓸 때 이 파일을 본보기로 삼는다.**
 
 ---
 
@@ -291,7 +321,7 @@ unstable 까지 진짜로 구하려면 면마다 `WulffShape` 를 다시 지어�
 ### 검증
 
 ```text
-186 tests 통과 (회귀 없음)
+186 tests 통과 (회귀 없음 — 2026-08-10 당시 개수. 현재는 226)
 새 열 == unstable_gamma_hull  ✅   실패 경로 → []  ✅   flatten_by_miller 가 읽음 ✅
 기존 산출물 재생성 불필요 — 값이 안 바뀌므로. 열만 채우면 된다 (2분 패치)
 ```
