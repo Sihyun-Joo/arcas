@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from arcas.workflows.tower_vasp.tower_vasp_pbs import (
+from arcas.workflows.tower_vasp.runtime.pbs import (
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.tower_vasp_controller import _job_name
+from arcas.workflows.tower_vasp.runtime.controller import make_tower_vasp_job_name
 
 
 def _executable(path: Path, body: str) -> Path:
@@ -67,7 +67,7 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
         "queue": queue,
         "module_loads": ["intel/19.1.2", "impi/19.1.2"],
         "python_executable": "/opt/python",
-        "campaign_site_packages": tmp_path / "site packages",
+        "arcas_source_directory": tmp_path / "source directory",
         "config_root": tmp_path / "configs",
         "campaign_directory": tmp_path / "campaign",
         "walltime_seconds": 100,
@@ -95,7 +95,7 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     assert "select=2:ncpus=68:mpiprocs=64:ompthreads=1" in worker.read_text()
     assert "ARCAS_TOWER_VASP_MPI_RANKS=128" in worker.read_text()
     assert "select=1:ncpus=1:mpiprocs=1:ompthreads=1" in controller.read_text()
-    assert "'" in worker.read_text()  # 공백이 있는 site-packages 경로가 quote됩니다.
+    assert "'" in worker.read_text()  # 공백이 있는 source 경로가 quote됩니다.
 
 
 def test_qsub_returns_scheduler_job_id(tmp_path) -> None:
@@ -110,8 +110,8 @@ def test_qsub_returns_scheduler_job_id(tmp_path) -> None:
 def test_short_pbs_names_keep_worker_and_controller_roles_distinct() -> None:
     """15자 제한에서도 두 role이 같은 잘린 prefix가 되지 않는다."""
 
-    worker = _job_name("arcas_tv_worker", "campaign", 15)
-    controller = _job_name("arcas_tv_ctrl", "campaign", 15)
+    worker = make_tower_vasp_job_name("arcas_tv_worker", "campaign", 15)
+    controller = make_tower_vasp_job_name("arcas_tv_ctrl", "campaign", 15)
 
     assert len(worker) <= 15 and len(controller) <= 15
     assert worker != controller

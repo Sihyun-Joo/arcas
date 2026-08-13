@@ -1,8 +1,8 @@
-"""대규모 AdsorbateSlab SevenNet full-force pool과 VASP 부분집합을 준비한다.
+"""대규모 AdsorbateSlab SevenNet full-force reference pool을 준비한다.
 
 이 파일은 물리 계산을 새로 구현하지 않는다. DB_v5 복원, anomaly 판정, 비교 구조 변환,
 SevenNet RPBE-D3 계산 및 Tower VASP schema는 모두 ARCAS 패키지의 기존 기능을 호출한다.
-여기서는 큰 reference pool을 여러 GPU에 겹치지 않게 나누고, 그 결과에서 VASP 표본만 고른다.
+여기서는 큰 reference pool을 여러 GPU에 겹치지 않게 나누고 결과를 완성하는 일만 맡는다.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Mapping
 
 import numpy as np
@@ -26,27 +25,23 @@ from arcas.storage import write_atomic_yaml
 from arcas.storage.adsorption_trajectory_repository import (
     AdsorptionTrajectoryRepository,
 )
-from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.energy_force_run import (
-    _CASE_ID,
-    _build_exact_wheel,
-    _comparison_structures,
-    _copy_config_snapshots,
-    _sevennet_rows,
-    _source_tree_fingerprint,
-    _task_rows,
+from arcas.storage.vasp_validation_repository import (
+    VaspValidationRepository,
+    structure_from_prepared_frame_row,
 )
-from arcas.workflows.tower_vasp.energy_force_sampling import (
+from arcas.workflows.tower_vasp.energy_force.preparation import (
+    ENERGY_FORCE_VALIDATION_CASE_ID,
+    build_energy_force_comparison_structures,
+    build_sevennet_result_rows,
+    calculate_arcas_source_tree_fingerprint,
+    copy_tower_vasp_config_snapshots,
+)
+from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     order_frame_rows,
     partition_frame_rows,
     select_energy_force_frames,
-    select_frame_rows_by_adsorbate,
 )
-from arcas.workflows.tower_vasp.tower_vasp_bundle import create_nurion_bundle
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_worker import (
-    _structure_from_prepared_row,
-)
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,27 +57,14 @@ class ReferencePoolConfig:
     python_executable: Path
     tower_energy_force_config: Path
     reference_pool_campaign: Path
-    vasp_campaign: Path
-    vasp_bundle: Path
     slurm_script: Path
     log_directory: Path
-    vasp_datapoints_per_adsorbate: Mapping[str, int]
-    vasp_selection_seed: int
     gpu_shard_count: int
     slurm_partition: str
     slurm_gpu_resource: str
     slurm_cpus_per_task: int
     slurm_memory: str
     slurm_walltime: str
-
-    def __post_init__(self) -> None:
-        """VASP 부분집합 mapping도 dataclass와 함께 수정 불가능하게 고정한다."""
-
-        object.__setattr__(
-            self,
-            "vasp_datapoints_per_adsorbate",
-            MappingProxyType(dict(self.vasp_datapoints_per_adsorbate)),
-        )
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "ReferencePoolConfig":
@@ -93,7 +75,6 @@ class ReferencePoolConfig:
         if document.get("schema_version") != 1:
             raise ValueError("unsupported reference-pool schema_version")
         paths = _mapping(document, "paths")
-        selection = _mapping(document, "selection")
         calculation = _mapping(document, "calculation")
         slurm = _mapping(document, "slurm")
         config = cls(
@@ -102,17 +83,8 @@ class ReferencePoolConfig:
             python_executable=_path(paths, "python_executable"),
             tower_energy_force_config=_path(paths, "tower_energy_force_config"),
             reference_pool_campaign=_path(paths, "reference_pool_campaign"),
-            vasp_campaign=_path(paths, "vasp_campaign"),
-            vasp_bundle=_path(paths, "vasp_bundle"),
             slurm_script=_path(paths, "slurm_script"),
             log_directory=_path(paths, "log_directory"),
-            vasp_datapoints_per_adsorbate={
-                str(label): int(count)
-                for label, count in _mapping(
-                    selection, "vasp_datapoints_per_adsorbate"
-                ).items()
-            },
-            vasp_selection_seed=int(selection["vasp_selection_seed"]),
             gpu_shard_count=int(calculation["gpu_shard_count"]),
             slurm_partition=str(slurm["partition"]),
             slurm_gpu_resource=str(slurm["gpu_resource"]),
@@ -124,7 +96,7 @@ class ReferencePoolConfig:
         return config
 
     def validate(self) -> None:
-        """잘못된 표본 수나 GPU 2장 초과 요청을 계산 제출 전에 차단한다."""
+        """잘못된 입력 경로나 GPU shard 자원을 계산 제출 전에 차단한다."""
 
         required_files = (
             self.python_executable,
@@ -137,11 +109,6 @@ class ReferencePoolConfig:
             raise FileNotFoundError(f"reference-pool input files are missing: {missing}")
         if not self.python_executable.stat().st_mode & 0o111:
             raise PermissionError(f"Python is not executable: {self.python_executable}")
-        if (
-            not self.vasp_datapoints_per_adsorbate
-            or min(self.vasp_datapoints_per_adsorbate.values()) < 1
-        ):
-            raise ValueError("vasp_datapoints_per_adsorbate must contain positive counts")
         if self.gpu_shard_count < 1:
             raise ValueError("gpu_shard_count must be positive")
         if not all(
@@ -177,23 +144,11 @@ def _path(document: Mapping[str, Any], key: str) -> Path:
 
 
 def _tower_config(config: ReferencePoolConfig) -> TowerVaspConfig:
-    """ARCAS immutable root config를 읽고 VASP 부분집합이 pool 안에 드는지 검사한다."""
+    """ReferencePool 생산에 사용할 ARCAS immutable root config를 읽는다."""
 
-    tower = TowerVaspConfig.from_yaml_paths(
+    return TowerVaspConfig.from_yaml_paths(
         energy_force_config_path=config.tower_energy_force_config
     )
-    targets = dict(tower.energy_force.datapoints_per_adsorbate)
-    requested = dict(config.vasp_datapoints_per_adsorbate)
-    if not set(requested).issubset(targets):
-        raise ValueError("VASP adsorbates must be a subset of the reference pool")
-    too_large = {
-        label: count
-        for label, count in requested.items()
-        if count > targets[label]
-    }
-    if too_large:
-        raise ValueError(f"VASP datapoints exceed reference-pool targets: {too_large}")
-    return tower
 
 
 def _utc_now() -> str:
@@ -203,10 +158,10 @@ def _utc_now() -> str:
 
 
 def _reference_definition_sha256(config: ReferencePoolConfig) -> str:
-    """SevenNet pool을 바꾸는 값만 묶어 VASP 부분집합 설정과 분리한다.
+    """SevenNet pool을 바꾸는 값만 묶어 이후 VASP campaign과 분리한다.
 
-    VASP 50→3,000 변경이나 새 bundle 출력 경로는 이미 계산한 12,000개 pool을 바꾸지
-    않습니다. 반대로 입력 Tower YAML, 표본 수, shard 수 또는 Python 실행 환경이 바뀌면
+    이후 VASP 표본 수나 bundle 출력 경로는 이미 계산한 pool을 바꾸지 않습니다. 반대로
+    입력 Tower YAML, 표본 수, shard 수 또는 Python 실행 환경이 바뀌면
     두 GPU 결과를 한 pool로 합치면 안 되므로 이 식별값이 달라집니다.
     """
 
@@ -231,7 +186,7 @@ def _require_prepared_source_tree(
     expected = str(manifest.get("source_tree_sha256", ""))
     expected_orchestrator = str(manifest.get("orchestrator_source_sha256", ""))
     expected_definition = str(manifest.get("reference_definition_sha256", ""))
-    actual, _ = _source_tree_fingerprint(tower)
+    actual, _ = calculate_arcas_source_tree_fingerprint(tower)
     actual_orchestrator = file_sha256(Path(__file__).resolve())
     if (
         not expected
@@ -254,7 +209,9 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
     tower = _tower_config(config)
     if config.reference_pool_campaign.exists():
         raise FileExistsError(config.reference_pool_campaign)
-    starting_source_hash, starting_source_entries = _source_tree_fingerprint(tower)
+    starting_source_hash, starting_source_entries = (
+        calculate_arcas_source_tree_fingerprint(tower)
+    )
     source_repository = AdsorptionTrajectoryRepository(
         tower.energy_force.static_structure_path,
         tower.energy_force.trajectory_paths,
@@ -279,8 +236,13 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
             f"reference sampling did not meet exact per-adsorbate quota: "
             f"expected={expected}, actual={dict(counts)}"
         )
-    _, prepared_rows = _comparison_structures(selected_frames, tower)
-    ending_source_hash, ending_source_entries = _source_tree_fingerprint(tower)
+    _, prepared_rows = build_energy_force_comparison_structures(
+        selected_frames,
+        tower,
+    )
+    ending_source_hash, ending_source_entries = (
+        calculate_arcas_source_tree_fingerprint(tower)
+    )
     if (
         ending_source_hash != starting_source_hash
         or ending_source_entries != starting_source_entries
@@ -290,7 +252,10 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
         )
     repository = VaspValidationRepository.create_new(config.reference_pool_campaign)
     repository.write_prepared_frames("reference-pool", prepared_rows)
-    _copy_config_snapshots(tower, config.reference_pool_campaign / "configs")
+    copy_tower_vasp_config_snapshots(
+        tower,
+        config.reference_pool_campaign / "configs",
+    )
     shutil.copyfile(
         config.source_path,
         config.reference_pool_campaign / "provenance/reference_pool_config.yaml",
@@ -368,7 +333,7 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
         print(f"already complete: {part_path}")
         return part_path
 
-    structures = tuple(_structure_from_prepared_row(row) for row in shard_rows)
+    structures = tuple(structure_from_prepared_frame_row(row) for row in shard_rows)
     executor = CalculationExecutor(
         tower.energy_force.sevennet_method_id,
         config=tower.calculation,
@@ -380,12 +345,15 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
             structures,
             purpose="adsorption",
             mobility="all",
-            case_ids=_CASE_ID,
+            case_ids=ENERGY_FORCE_VALIDATION_CASE_ID,
             run_numbers=1,
         )
     finally:
         executor.close()
-    result_rows = _sevennet_rows(results, tower.energy_force.campaign_id)
+    result_rows = build_sevennet_result_rows(
+        results,
+        tower.energy_force.campaign_id,
+    )
     actual_frame_ids = {str(row["frame_id"]) for row in result_rows}
     if actual_frame_ids != expected_frame_ids:
         raise RuntimeError("SevenNet shard output frame IDs do not match its input")
@@ -405,124 +373,6 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
         replace_existing=False,
     )
     return written
-
-
-def build_vasp_bundle(config: ReferencePoolConfig) -> Path:
-    """완료된 12,000점 중 50점/종만 복사해 누리온 pilot tgz를 만든다."""
-
-    tower = _tower_config(config)
-    pool = VaspValidationRepository.open_existing(config.reference_pool_campaign)
-    _require_prepared_source_tree(config.reference_pool_campaign, tower, config)
-    frame_rows = order_frame_rows(pool.read_prepared_frames().to_pylist())
-    result_rows = order_frame_rows(pool.read_sevennet_results().to_pylist())
-    expected_total = sum(tower.energy_force.datapoints_per_adsorbate.values())
-    frame_ids = {str(row["frame_id"]) for row in frame_rows}
-    result_ids = {str(row["frame_id"]) for row in result_rows}
-    if len(frame_rows) != expected_total or frame_ids != result_ids:
-        raise RuntimeError(
-            "reference pool is incomplete; both GPU shard parts must finish before VASP selection"
-        )
-    selected_frames = select_frame_rows_by_adsorbate(
-        frame_rows,
-        config.vasp_datapoints_per_adsorbate,
-        config.vasp_selection_seed,
-    )
-    selected_ids = {str(row["frame_id"]) for row in selected_frames}
-    result_by_id = {str(row["frame_id"]): row for row in result_rows}
-    selected_results = tuple(result_by_id[frame_id] for frame_id in sorted(selected_ids))
-    selected_structures = tuple(
-        _structure_from_prepared_row(row) for row in selected_frames
-    )
-    task_rows = _task_rows(selected_structures, tower)
-
-    if config.vasp_campaign.exists() or config.vasp_bundle.exists():
-        raise FileExistsError(
-            f"VASP campaign/bundle already exists: "
-            f"{config.vasp_campaign}, {config.vasp_bundle}"
-        )
-    pilot = VaspValidationRepository.create_new(config.vasp_campaign)
-    # ARCAS Tower task provenance가 가리키는 표준 part 이름을 그대로 사용합니다.
-    pilot.write_prepared_frames("prepare", selected_frames)
-    pilot.write_sevennet_results("prepare", selected_results)
-    pilot.write_tasks("prepare", task_rows)
-    _copy_config_snapshots(tower, config.vasp_campaign / "configs")
-    shutil.copyfile(
-        config.reference_pool_campaign / "manifest.yaml",
-        config.vasp_campaign / "provenance/reference_pool_manifest.yaml",
-    )
-    shutil.copyfile(
-        config.source_path,
-        config.vasp_campaign / "provenance/reference_pool_config.yaml",
-    )
-    wheel = _build_exact_wheel(config.vasp_campaign / "package")
-    selected_counts = Counter(str(row["adsorbate"]) for row in selected_frames)
-    manifest = {
-        "schema_version": 1,
-        "validation_type": "energy_force",
-        "campaign_id": tower.energy_force.campaign_id,
-        "created_at_utc": _utc_now(),
-        "status": "ready_for_nurion",
-        "comparison": {
-            "sevennet_method_id": tower.energy_force.sevennet_method_id,
-            "sevennet_protocol_id": (
-                tower.calculation.single_point.with_forces_protocol_id
-            ),
-            "vasp_method_id": tower.vasp_protocol.method_id,
-            "vasp_protocol_id": tower.vasp_protocol.protocol_id,
-            "source_pbc": list(tower.energy_force.source_pbc),
-            "comparison_pbc": list(tower.energy_force.comparison_pbc),
-            "primary_energy_target": "vasp_e0_per_atom_eV",
-            "energy_unit": "eV/atom",
-            "force_unit": "eV/A",
-        },
-        "sampling": {
-            "reference_pool_frame_count": expected_total,
-            "reference_datapoints_per_adsorbate": dict(
-                tower.energy_force.datapoints_per_adsorbate
-            ),
-            "vasp_datapoints_per_adsorbate": dict(
-                config.vasp_datapoints_per_adsorbate
-            ),
-            "vasp_selection_seed": config.vasp_selection_seed,
-            "vasp_selected_counts": dict(selected_counts),
-            "vasp_selected_frame_ids_sha256": text_sha256(
-                "\n".join(sorted(selected_ids))
-            ),
-        },
-        "counts": {
-            "prepared_frames": len(selected_frames),
-            "sevennet_results": len(selected_results),
-            "vasp_tasks": len(task_rows),
-        },
-        "exact_wheel": {
-            "filename": wheel.name,
-            "sha256": file_sha256(wheel),
-        },
-    }
-    write_atomic_yaml(
-        config.vasp_campaign / "manifest.yaml",
-        manifest,
-        replace_existing=False,
-    )
-    bundle = create_nurion_bundle(
-        config.vasp_campaign,
-        config.vasp_bundle,
-        tower,
-    )
-    pool_manifest = load_yaml_mapping(config.reference_pool_campaign / "manifest.yaml")
-    write_atomic_yaml(
-        config.reference_pool_campaign / "manifest.yaml",
-        {
-            **pool_manifest,
-            "status": "complete",
-            "completed_at_utc": _utc_now(),
-            "sevennet_result_count": len(result_rows),
-            "vasp_bundle": str(bundle),
-            "vasp_selected_frame_count": len(selected_frames),
-        },
-        replace_existing=True,
-    )
-    return bundle
 
 
 def submit_gpu_shards(config: ReferencePoolConfig) -> str:
@@ -563,7 +413,7 @@ def submit_gpu_shards(config: ReferencePoolConfig) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """네 단계 CLI가 같은 config 인자를 사용하도록 parser를 한 곳에서 정의한다."""
+    """ReferencePool 내부 세 단계가 같은 config 인자를 사용하도록 parser를 정의한다."""
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
@@ -572,7 +422,6 @@ def _parser() -> argparse.ArgumentParser:
     calculate = subparsers.add_parser("calculate-shard")
     calculate.add_argument("--shard-index", required=True, type=int)
     subparsers.add_parser("submit")
-    subparsers.add_parser("build-vasp-bundle")
     return parser
 
 
@@ -585,10 +434,8 @@ def main() -> None:
         result = prepare_reference_pool(config)
     elif arguments.command == "calculate-shard":
         result = calculate_gpu_shard(config, arguments.shard_index)
-    elif arguments.command == "submit":
-        result = submit_gpu_shards(config)
     else:
-        result = build_vasp_bundle(config)
+        result = submit_gpu_shards(config)
     print(result)
 
 

@@ -55,12 +55,13 @@ docstring 형식은 기존 모듈을 그대로 따른다 — `입력값` / `기�
 ```bash
 cd /home/users/sihyun/03_GEN/18_ARCAS_package
 
-.venv/bin/python -m pytest tests -q          # 전체 226 tests (2026-08-13 기준, GPU 불필요)
-.venv/bin/python -m pytest tests/unit/properties -q
+/home/users/sihyun/.conda/envs/multi/bin/python -m pytest tests -q
+/home/users/sihyun/.conda/envs/multi/bin/python -m pytest tests/unit/properties -q
 ```
 
-**`.venv/bin/python`을 쓴다.** 다른 conda 환경에는 `arcas`가 설치돼 있지 않다.
-(`multi` 환경에는 pyarrow/pandas가 있어 legacy parquet 조회용으로만 쓸 수 있다.)
+**모든 ARCAS 테스트·패키징·legacy Parquet·GPU 작업은 conda `multi` 환경을 쓴다.**
+`.venv`, base Python, `/opt/anaconda` Python과 혼용하지 않는다. 명령은 환경 활성화 여부에
+의존하지 않도록 위의 절대 Python 경로를 사용하는 것을 기본으로 한다.
 
 빌드 단계·린터·포매터는 없다. `pyproject.toml`의 선택 의존성:
 `test`, `soap`(dscribe), `gpu`(torch/sevenn).
@@ -88,7 +89,7 @@ workflows     → adsorption, calculations, properties, storage, structures
 1. 패키지 사이 양방향 의존 금지
 2. structure_config 는 leaf 모듈
 3. 모듈 양방향은 ALLOWED_FACADE_PAIRS 에 등록된 facade 3쌍만
-4. 파일명 중복 금지 + 모듈이 패키지 이름을 가리지 않기
+4. 모듈이 패키지 이름을 가리지 않기
 5. 재수출 우회 import 금지 (심볼은 정의한 모듈에서 직접 import)
 ```
 
@@ -136,10 +137,17 @@ src/arcas/
 
 ---
 
-## 5. 이름 규칙 — 파일명이 패키지 전체에서 유일해야 한다
+## 5. 이름 규칙 — 서브패키지 경로가 문맥을 소유한다
 
-같은 이름의 파일이 여러 패키지에 있으면 `settings.py`가 넷이 되어 어느 것인지 알 수 없다.
-그래서 **접두사를 붙여 전역 유일**하게 한다.
+파일명의 유일성은 접두사가 아니라 **전체 모듈 경로**로 확보한다. 책임이 명확한 서브패키지
+안에서는 부모 이름을 파일명에 반복하지 않는다. 예를 들어
+`workflows/tower_vasp/configuration.py`가 정식 이름이며
+`workflows/tower_vasp/tower_vasp_config.py`처럼 `tower_vasp`를 다시 붙이지 않는다.
+
+단, 모든 접두사를 기계적으로 지우는 규칙은 아니다. `storage/`처럼 여러 도메인의 저장소가 한
+계층에 함께 있으면 `bulk_repository.py`, `property_repository.py`처럼 **같은 디렉터리 안의 책임을
+구분하는 이름**을 유지한다. `config.py`는 top-level `arcas.config` 패키지와 혼동되므로 Tower
+VASP 전체 typed 설정 모듈은 `configuration.py`로 부른다.
 
 | 접미사 | 뜻 | 예 |
 |---|---|---|
@@ -149,8 +157,12 @@ src/arcas/
 | `*_identifiers.py` | ID 생성 규칙 | `structure_identifiers.py` |
 | `*_results.py` | 결과 dataclass | `calculation_results.py` |
 
-**클래스 이름에는 접두사를 붙이지 않는다** (`SlabBuildConfig`은 그대로).
-개념의 주인인 모듈은 접두사 없이 둔다 (`structures/bulk.py`, `properties/wulff.py`).
+파일명이 다른 서브패키지와 같아도 전체 import 경로가 책임을 명확히 드러내면 허용한다. 대신
+모듈이 패키지 이름을 가리는 구조와 정의처가 아닌 재수출 모듈에서 우회 import하는 구조는
+계속 금지한다.
+
+**클래스 이름에는 파일 경로를 기계적으로 반복하지 않는다** (`SlabBuildConfig`은 그대로).
+개념의 주인인 모듈도 불필요한 접두사 없이 둔다 (`structures/bulk.py`, `properties/wulff.py`).
 
 ---
 
@@ -268,7 +280,7 @@ docs/        10 파일 · 4,646 줄     추적 파일 150개
 - [ ] 상수·tolerance를 코드에 박지 않고 `configs/*.yaml`에 뺐는가 — 대원칙 [3] 하드코딩 금지
 - [ ] 한국어 docstring에 **왜**를 적었는가 — 대원칙 [2] 각주 필수
 - [ ] **새 이름을 지었다면 먼저 상의했는가** — 대원칙 [7] 이름 사전 상의
-- [ ] 파일명이 패키지 전체에서 유일한가
+- [ ] 서브패키지 경로와 파일명을 함께 읽었을 때 책임이 명확하고, 부모 이름을 불필요하게 반복하지 않는가
 - [ ] 계층 방향을 지켰는가 (`pytest tests/unit/structures/test_layering.py`)
 - [ ] 새 동작을 고정하는 테스트를 추가했는가
 - [ ] legacy와 대조 가능한 변경이면 실제로 대조했는가
@@ -355,23 +367,17 @@ build/lib/arcas/**   88 파일 · 1.1 MB   ← src 의 구버전 사본
 `grep`·IDE 검색·코드리뷰 도구가 구버전을 소스로 착각한다. `__pycache__` 27개도 함께.
 
 ```bash
-rm -rf build/ && find . -name __pycache__ -type d -not -path './.venv/*' -exec rm -rf {} +
+rm -rf build/ && find . -name __pycache__ -type d -exec rm -rf {} +
 ```
 
 재발 방지: 빌드는 `uv build --out-dir dist` 로만 한다 (`dist/`도 gitignore 됨).
 
-### [ ] 2. `energy_force_reference_pool.py` (596줄) — 배선 or 삭제
+### [x] 2. Tower VASP ReferencePool 배선과 책임 분리 — 2026-08-13 처리
 
-`src`·`configs`·`scripts`·`tests`·`docs`·`pyproject` **어디에서도 참조 0건**이다.
-공개 심볼 5개가 전부 미사용이고 `main`이 있는 걸 보면 CLI로 만들었다 배선을 안 한 것 같다.
-
-```text
-ReferencePoolConfig  prepare_reference_pool  calculate_gpu_shard
-build_vasp_bundle    submit_gpu_shards
-```
-
-**쓸 것이면** `pyproject.toml`에 entry point를 걸고 `docs/architecture/WORKFLOWS.md`에 적는다.
-**안 쓸 것이면** 삭제한다. 대원칙 [5] "필요하다고 판단되면 그때 추가"에 정면으로 어긋난 상태다.
+기존 미배선 파일은 `workflows/tower_vasp/energy_force/reference_pool.py`로 편입했다.
+ReferencePool 생성·GPU shard 계산만 소유하며, bundle 생성과 누리온 제출은 각각
+`energy_force/preparation.py`, `runtime/submission.py`가 담당한다. 일반 사용자는
+`arcas.workflows`의 공개 함수만 호출한다.
 
 ### [ ] 3. 미참조 공개 심볼 19개 — 삭제 검토
 
@@ -388,9 +394,8 @@ structures/orientation.py:30            ReductionResult
 properties/stability.py:36              ReferencePhase
 calculations/batch_profiles.py:18       default_execution_profile_path
 calculations/sevennet.py:18             default_artifact_manifest_path
-workflows/tower_vasp/tower_vasp_pbs.py:83     cancel_nurion_job
-workflows/tower_vasp/tower_vasp_worker.py:30  TowerVaspWorkerError
-+ energy_force_reference_pool.py 의 5개 (위 2번)
+workflows/tower_vasp/runtime/pbs.py            cancel_nurion_job
+workflows/tower_vasp/runtime/worker.py         TowerVaspWorkerError
 ```
 
 `equivalence.py`(959줄)의 3개는 legacy 로직을 옮기며 딸려온 헬퍼일 가능성이 높다.
@@ -418,12 +423,15 @@ resources/schemas  resources/templates
 | `STRUCTURE_DECISIONS.md` | 741 | 확정분 압축 후 `decisions/`로 이동. 미결은 `:32 :58 :456` 3곳뿐 |
 | `AI_HANDOFF_AND_DESIGN_REVIEW.md` | 761 | §2·§3·§5만 `decisions/DESIGN_PRINCIPLES.md`로, 원문은 `docs/archive/2026-08-06_AI_HANDOFF.md` |
 
-### [ ] 6. 큰 파일 2개 분해 검토
+### [x] 6. Tower VASP 대형 실행 파일 분해 — 2026-08-13 처리
 
 ```text
-workflows/tower_vasp/energy_force_run.py   968줄
-structures/equivalence.py                  959줄   ← 미참조 헬퍼 3개 포함
+workflows/tower_vasp/energy_force/         선택·준비·ReferencePool·결과 정리
+workflows/tower_vasp/runtime/              제출·controller·worker·queue·PBS
 ```
+
+Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.py` 검토는 이 작업 범위에
+포함하지 않았으므로 별도 승인 전 수정하지 않는다.
 
 ### [ ] 7. `FacetEnergy` 용어 정의 (대원칙 [6])
 

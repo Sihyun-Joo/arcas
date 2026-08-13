@@ -7,8 +7,8 @@
 2. ``structures.structure_config``는 같은 패키지의 어떤 모듈도 import하지 않는 **leaf**일 것
    (= 모든 ``*Config`` dataclass가 거기 모여 있을 것)
 3. 모듈 사이 양방향은 **허용 목록에 적힌 facade 쌍**만 존재할 것
-4. 서로 다른 패키지에 **같은 파일명이 존재하지 않을 것**, 그리고 **패키지 이름과 같은
-   모듈명이 없을 것** (2026-08-07 확정)
+4. **패키지 이름과 같은 모듈명이 없을 것**. 파일명의 문맥은 접두사가 아니라 서브패키지
+   경로가 소유한다 (2026-08-14 갱신).
 5. 어떤 이름이든 **정의한 모듈에서 직접 import할 것** (재수출 우회 금지)
 """
 
@@ -190,27 +190,6 @@ def test_each_module_imports_standalone(module: str) -> None:
     """어느 모듈을 먼저 import 해도 순환 오류가 나지 않아야 한다."""
 
     __import__(module)
-
-
-def test_module_file_names_are_unique_across_packages() -> None:
-    """서로 다른 패키지에 같은 파일명이 있으면 안 된다.
-
-    ``arcas.properties.wulff``(물리 공식)와 ``arcas.workflows.wulff``(실행 순서)처럼 같은 단어가
-    다른 계층을 가리키면 읽는 사람이 어느 쪽인지 매번 경로를 확인해야 한다. 2026-08-07에
-    ``settings``·``results``·``identifiers``·``bulk``·``wulff`` 중복을 모두 없앴다.
-
-    규칙: **파일명 = 그 파일의 대표 공개 이름(snake_case)**. 선례는
-    ``structure_validation.py`` / ``adsorption_validation.py``.
-    """
-
-    seen: dict[str, list[str]] = collections.defaultdict(list)
-    for path in sorted(ROOT.rglob("*.py")):
-        if path.name == "__init__.py" or "__pycache__" in str(path):
-            continue
-        seen[path.stem].append(str(path.relative_to(ROOT)))
-
-    duplicates = {stem: paths for stem, paths in seen.items() if len(paths) > 1}
-    assert duplicates == {}, f"패키지 간 파일명 중복: {duplicates}"
 
 
 def test_no_module_shadows_a_package_name() -> None:

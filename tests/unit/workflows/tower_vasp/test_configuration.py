@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+from arcas.storage import write_atomic_yaml
+from arcas.workflows.tower_vasp.configuration import (
+    EnergyForceVaspBundleConfig,
+    TowerVaspConfig,
+)
+
+
+def test_root_config_loads_once_as_nested_immutable_contract() -> None:
+    """세 새 YAML과 기존 네 설정 source가 서로 맞는 immutable root가 된다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+
+    assert config.energy_force.adsorbates == ("H", "O", "OH", "OOH")
+    assert dict(config.energy_force.datapoints_per_adsorbate) == {
+        "H": 50,
+        "O": 50,
+        "OH": 50,
+        "OOH": 50,
+    }
+    assert config.energy_force.source_pbc == (True, True, False)
+    assert config.energy_force.comparison_pbc == (True, True, True)
+    assert config.vasp_protocol.method_id == "rpbe-d3"
+    assert config.nurion.queues["normal"]["select"] == 2
+    with pytest.raises(TypeError):
+        config.nurion.queues["normal"]["select"] = 1  # type: ignore[index]
+    with pytest.raises(FrozenInstanceError):
+        config.energy_force.base_seed = 1  # type: ignore[misc]
+
+
+def test_config_snapshots_are_plain_independent_copies() -> None:
+    """manifest용 dictionary를 바꿔도 실행 중 root config는 바뀌지 않는다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    snapshot = config.nurion.to_dict()
+    snapshot["queues"]["normal"]["select"] = 99
+
+    assert config.nurion.queues["normal"]["select"] == 2
+
+
+def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path) -> None:
+    """workspace YAML 상대경로와 표본 mapping을 실행 시작 시 한 번 고정한다."""
+
+    pool = tmp_path / "pool"
+    pool.mkdir()
+    source_config = TowerVaspConfig.from_yaml_paths()
+    path = tmp_path / "bundle.yaml"
+    write_atomic_yaml(
+        path,
+        {
+            "schema_version": 1,
+            "campaign_id": "pilot-v1",
+            "input": {"reference_pool_directory": "pool"},
+            "selection": {
+                "datapoints_per_adsorbate": {"H": 2},
+                "selection_seed": 7,
+            },
+            "nurion": {"config_path": str(source_config.nurion.source_path)},
+            "output": {
+                "local_run_directory": "runs",
+                "outgoing_directory": "outgoing",
+            },
+        },
+        replace_existing=False,
+    )
+
+    config = EnergyForceVaspBundleConfig.from_yaml(path)
+    assert config.reference_pool_directory == pool
+    assert config.campaign_directory == tmp_path / "runs/pilot-v1"
+    assert config.bundle_path == tmp_path / "outgoing/pilot-v1.tgz"
+    with pytest.raises(TypeError):
+        config.datapoints_per_adsorbate["H"] = 3  # type: ignore[index]

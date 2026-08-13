@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import shutil
 
+import pytest
 import yaml
 
-import arcas.workflows.tower_vasp.energy_force_run as energy_force_run
-import arcas.workflows.tower_vasp.tower_vasp_pbs as tower_vasp_pbs
+import arcas.workflows.tower_vasp.runtime.submission as energy_force_run
+import arcas.workflows.tower_vasp.runtime.pbs as tower_vasp_pbs
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_controller import _job_name
-from arcas.workflows.tower_vasp.tower_vasp_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.runtime.controller import make_tower_vasp_job_name
+from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
 
 
 def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
@@ -20,7 +21,14 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     repository = VaspValidationRepository.create_new(campaign)
     write_atomic_yaml(
         campaign / "manifest.yaml",
-        {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
+        {
+            "schema_version": 1,
+            "campaign_id": config.energy_force.campaign_id,
+            "arcas_source": {
+                "commit": "1" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            },
+        },
         replace_existing=False,
     )
     sources = {
@@ -44,7 +52,9 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
                 "frame_id": "frame-1",
                 "vasp_protocol_id": config.vasp_protocol.protocol_id,
                 "attempt": 1,
-                "input_part_reference": "inputs/frames/part-prepare.parquet",
+                "input_part_reference": (
+                    "inputs/prepared_frames/part-prepare.parquet"
+                ),
             }
         ],
     )
@@ -62,6 +72,7 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
         "qstat_executable": "/bin/true",
         "qsub_executable": "/bin/true",
         "python_executable": "/bin/true",
+        "arcas_source_directory": str(tmp_path / "arcas/src"),
     }
     submissions: list[str] = []
     monkeypatch.setattr(
@@ -98,8 +109,9 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
         "qstat_executable": "/bin/true",
         "qsub_executable": "/bin/true",
         "python_executable": "/bin/true",
+        "arcas_source_directory": str(tmp_path / "arcas/src"),
     }
-    name = _job_name(
+    name = make_tower_vasp_job_name(
         str(config.nurion.pbs["controller_job_name_prefix"]),
         config.energy_force.campaign_id,
         int(config.nurion.pbs["job_name_maximum_length"]),
@@ -129,3 +141,29 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
     state = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert state["controller_job_id"] == "777.server"
     assert state["recovered_after_ambiguous_window"] is True
+
+
+def test_nurion_checkout_rejects_a_different_git_commit(tmp_path, monkeypatch) -> None:
+    """bundle과 다른 ARCAS commit에서는 PBS 제출 전 즉시 중단한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    repository_root = energy_force_run.find_arcas_git_repository()
+    monkeypatch.setattr(
+        energy_force_run,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": "2" * 40,
+            "remote_url": "ssh://git@ssh.github.com:443/Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "find_arcas_git_repository",
+        lambda _start=None: repository_root,
+    )
+
+    with pytest.raises(RuntimeError, match="commit does not match"):
+        energy_force_run._verified_arcas_checkout(campaign)

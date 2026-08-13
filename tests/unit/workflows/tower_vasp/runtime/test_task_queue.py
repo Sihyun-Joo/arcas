@@ -7,7 +7,7 @@ import yaml
 
 from arcas.config import text_sha256
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.tower_vasp_queue import (
+from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -19,7 +19,7 @@ def _task(name: str, attempt: int = 1) -> TowerVaspTaskReference:
         frame_id=f"frame-{name}",
         vasp_protocol_id="protocol-v1",
         attempt=attempt,
-        input_part_reference=f"inputs/frames/part.parquet#{name}",
+        input_part_reference=f"inputs/prepared_frames/part.parquet#{name}",
     )
 
 

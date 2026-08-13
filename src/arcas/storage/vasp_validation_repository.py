@@ -220,13 +220,50 @@ METRIC_SCHEMA = pa.schema(
 )
 
 
+def structure_from_prepared_frame_row(row: Mapping[str, Any]):
+    """prepared-frame row에서 VASP와 SevenNet이 공유할 구조를 복원한다.
+
+    저장 schema를 아는 이 repository 계층이 역변환도 한 번만 소유합니다. 따라서 reference
+    pool 계산과 누리온 worker가 서로 다른 복원 함수를 만들지 않고 같은 원자 순서·tag·PBC
+    계약을 사용합니다.
+    """
+
+    import numpy as np
+    from ase import Atoms
+
+    from arcas.structures.base import AtomicStructure
+
+    numbers = np.asarray(row["atomic_numbers"], dtype=int)
+    positions = np.asarray(row["comparison_positions_A"], dtype=float).reshape(-1, 3)
+    tags = np.asarray(row["tags"], dtype=int)
+    atom_indices = np.asarray(row["atom_indices"], dtype=np.int64)
+    if not (len(numbers) == len(positions) == len(tags) == len(atom_indices)):
+        raise ValueError("prepared frame atom arrays have inconsistent lengths")
+    atoms = Atoms(
+        numbers=numbers,
+        positions=positions,
+        cell=np.asarray(row["comparison_cell_A"], dtype=float).reshape(3, 3),
+        pbc=tuple(bool(value) for value in row["comparison_pbc"]),
+        tags=tags,
+    )
+    atoms.new_array("atom_index", atom_indices)
+    return AtomicStructure(atoms, structure_id=str(row["frame_id"]))
+
+
 class VaspValidationRepository:
     """Tower VASP campaign의 상대경로, schema와 append-only part 쓰기를 소유한다."""
 
-    _DIRECTORIES = (
+    _CURRENT_INPUT_DIRECTORIES = (
+        "inputs/prepared_frames",
+        "inputs/sevennet_results",
+        "inputs/vasp_tasks",
+    )
+    _LEGACY_INPUT_DIRECTORIES = (
         "inputs/frames",
         "inputs/sevennet_results",
         "inputs/tasks",
+    )
+    _COMMON_DIRECTORIES = (
         "queue/task_claims",
         "queue/worker_logs",
         "results/vasp_parts",
@@ -238,15 +275,22 @@ class VaspValidationRepository:
         "artifacts",
         "reports",
         "provenance",
-        "package",
         "launchers",
         "configs",
     )
 
-    def __init__(self, campaign_directory: Path) -> None:
+    def __init__(
+        self,
+        campaign_directory: Path,
+        *,
+        prepared_frames_directory: str,
+        vasp_tasks_directory: str,
+    ) -> None:
         """이미 검증되거나 생성된 campaign root 경로를 보관한다."""
 
         self.campaign_directory = campaign_directory
+        self._prepared_frames_directory = prepared_frames_directory
+        self._vasp_tasks_directory = vasp_tasks_directory
 
     @classmethod
     def create_new(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
@@ -256,9 +300,13 @@ class VaspValidationRepository:
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise FileExistsError(f"campaign directory is not empty: {root}")
         root.mkdir(parents=True, exist_ok=True)
-        for relative in cls._DIRECTORIES:
+        for relative in (*cls._CURRENT_INPUT_DIRECTORIES, *cls._COMMON_DIRECTORIES):
             (root / relative).mkdir(parents=True, exist_ok=False)
-        return cls(root)
+        return cls(
+            root,
+            prepared_frames_directory="inputs/prepared_frames",
+            vasp_tasks_directory="inputs/vasp_tasks",
+        )
 
     @classmethod
     def open_existing(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
@@ -267,16 +315,36 @@ class VaspValidationRepository:
         root = Path(campaign_directory).expanduser().resolve()
         if not root.is_dir():
             raise FileNotFoundError(root)
-        missing = [relative for relative in cls._DIRECTORIES if not (root / relative).is_dir()]
+        missing = [
+            relative
+            for relative in cls._COMMON_DIRECTORIES
+            if not (root / relative).is_dir()
+        ]
         if missing:
             raise ValueError(f"campaign is missing required directories: {missing}")
+        current_layout = all(
+            (root / relative).is_dir() for relative in cls._CURRENT_INPUT_DIRECTORIES
+        )
+        legacy_layout = all(
+            (root / relative).is_dir() for relative in cls._LEGACY_INPUT_DIRECTORIES
+        )
+        if not current_layout and not legacy_layout:
+            raise ValueError("campaign has neither the current nor legacy input layout")
         manifest_path = root / "manifest.yaml"
         if not manifest_path.is_file():
             raise FileNotFoundError(manifest_path)
         document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(document, dict) or document.get("schema_version") != 1:
             raise ValueError("unsupported or invalid Tower VASP manifest")
-        return cls(root)
+        return cls(
+            root,
+            prepared_frames_directory=(
+                "inputs/prepared_frames" if current_layout else "inputs/frames"
+            ),
+            vasp_tasks_directory=(
+                "inputs/vasp_tasks" if current_layout else "inputs/tasks"
+            ),
+        )
 
     @staticmethod
     def _table(rows: Sequence[Mapping[str, Any]], schema: pa.Schema) -> pa.Table:
@@ -315,12 +383,17 @@ class VaspValidationRepository:
     def write_prepared_frames(self, part_name: str, rows) -> Path:
         """복원·comparison provenance frame row를 새 input part로 쓴다."""
 
-        return self._write("inputs/frames", PREPARED_FRAME_SCHEMA, part_name, rows)
+        return self._write(
+            self._prepared_frames_directory, PREPARED_FRAME_SCHEMA, part_name, rows
+        )
 
     def read_prepared_frames(self) -> pa.Table:
         """준비된 frame part 전체를 고정 schema Arrow table로 읽는다."""
 
-        return read_dataset(self.campaign_directory / "inputs/frames", PREPARED_FRAME_SCHEMA)
+        return read_dataset(
+            self.campaign_directory / self._prepared_frames_directory,
+            PREPARED_FRAME_SCHEMA,
+        )
 
     def read_prepared_frame(self, frame_id: str) -> dict[str, Any]:
         """frame ID 하나와 정확히 일치하는 prepared row를 반환한다."""
@@ -350,12 +423,15 @@ class VaspValidationRepository:
     def write_tasks(self, part_name: str, rows) -> Path:
         """누리온에서 실행할 작은 VASP task reference part를 쓴다."""
 
-        return self._write("inputs/tasks", TASK_SCHEMA, part_name, rows)
+        return self._write(self._vasp_tasks_directory, TASK_SCHEMA, part_name, rows)
 
     def read_tasks(self) -> pa.Table:
         """준비된 VASP task reference 전체를 읽는다."""
 
-        return read_dataset(self.campaign_directory / "inputs/tasks", TASK_SCHEMA)
+        return read_dataset(
+            self.campaign_directory / self._vasp_tasks_directory,
+            TASK_SCHEMA,
+        )
 
     def write_vasp_result_part(self, part_name: str, row) -> Path:
         """worker run 하나의 성공 VASP 결과를 원자적 part로 쓴다."""

@@ -18,10 +18,12 @@ from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
 from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
-from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_queue import (
+from arcas.storage.vasp_validation_repository import (
+    VaspValidationRepository,
+    structure_from_prepared_frame_row,
+)
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -48,28 +50,6 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     if not isinstance(document, dict) or document.get("schema_version") != 1:
         raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
     return document
-
-
-def _structure_from_prepared_row(row: Mapping[str, Any]) -> AtomicStructure:
-    """prepared-frame row의 comparison 배열만으로 VASP 입력 구조를 복원한다."""
-
-    from ase import Atoms
-
-    numbers = np.asarray(row["atomic_numbers"], dtype=int)
-    positions = np.asarray(row["comparison_positions_A"], dtype=float).reshape(-1, 3)
-    tags = np.asarray(row["tags"], dtype=int)
-    atom_indices = np.asarray(row["atom_indices"], dtype=np.int64)
-    if not (len(numbers) == len(positions) == len(tags) == len(atom_indices)):
-        raise ValueError("prepared frame atom arrays have inconsistent lengths")
-    atoms = Atoms(
-        numbers=numbers,
-        positions=positions,
-        cell=np.asarray(row["comparison_cell_A"], dtype=float).reshape(3, 3),
-        pbc=tuple(bool(value) for value in row["comparison_pbc"]),
-        tags=tags,
-    )
-    atoms.new_array("atom_index", atom_indices)
-    return AtomicStructure(atoms, structure_id=str(row["frame_id"]))
 
 
 def _vasp_command(runtime_snapshot: Mapping[str, Any], mpi_ranks: int) -> tuple[str, ...]:
@@ -232,7 +212,7 @@ def _run_claimed_task(
         return
     try:
         row = repository.read_prepared_frame(reference.frame_id)
-        structure = _structure_from_prepared_row(row)
+        structure = structure_from_prepared_frame_row(row)
     except Exception as exc:
         raise TowerVaspWorkerError("input", False, exc) from exc
     run_id = make_run_id(reference.task_id, reference.attempt)

@@ -20,7 +20,7 @@ from arcas.storage.adsorption_trajectory_repository import (
     ReconstructedAdsorptionFrame,
 )
 from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.tower_vasp_config import EnergyForceValidationConfig
+from arcas.workflows.tower_vasp.configuration import EnergyForceValidationConfig
 
 
 def make_energy_force_frame_id(

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_controller import (
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.runtime.controller import (
     run_tower_vasp_controller,
 )
-from arcas.workflows.tower_vasp.tower_vasp_queue import (
+from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )

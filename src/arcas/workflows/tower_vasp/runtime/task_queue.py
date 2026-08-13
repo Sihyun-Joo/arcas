@@ -1,4 +1,4 @@
-"""누리온 worker가 공유하는 append-only file queue와 원자적 task claim."""
+"""누리온 worker가 공유하는 append-only task queue와 원자적 task claim."""
 
 from __future__ import annotations
 

@@ -251,5 +251,6 @@ pilot의 50과 최종 campaign의 3,000은 모두 **계산에 들어가는 정�
 anomaly가 8개 나오면 그 8개는 계산하지 않고 다음 고유 surface에서 정상 구조를 보충한다. 전체
 source를 소진해도 목표를 채우지 못하면 작은 campaign으로 조용히 계속하지 않는다.
 
-D1–D7과 R1–R4로 물리적 큰 방향은 확정됐다. source filter, wheel bundle, `EDIFF=1e-4` 명시는
-2026-08-11에 모두 A로 확정됐으며 상세 계약은 `IMPLEMENTATION_PLAN.md` 29절에 있다.
+D1–D7과 R1–R4로 물리적 큰 방향은 확정됐다. 당시에는 wheel bundle도 후보로 확정했지만,
+2026-08-13에 두 서버가 GitHub의 동일 commit을 checkout하는 방식으로 다시 결정했다. 따라서
+현재 bundle에는 wheel을 넣지 않으며 최종 계약은 `IMPLEMENTATION_PLAN.md`를 따른다.

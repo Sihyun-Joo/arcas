@@ -7,11 +7,11 @@ import yaml
 
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.energy_force_finalize import (
+from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_queue import (
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -25,16 +25,39 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     repository = VaspValidationRepository.create_new(campaign)
     write_atomic_yaml(
         campaign / "manifest.yaml",
+        {
+            "schema_version": 1,
+            "campaign_id": config.energy_force.campaign_id,
+            "arcas_source": {
+                "commit": "1" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+                "worktree_clean": True,
+                "source_tree_sha256": "2" * 64,
+            },
+        },
+        replace_existing=False,
+    )
+    for name, source in {
+        "energy_force.yaml": config.energy_force.source_path,
+        "nurion.yaml": config.nurion.source_path,
+        "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
+        "execution.yaml": config.calculation_source_path,
+        "anomalies.yaml": config.anomaly_source_path,
+        "calculation_methods.yaml": config.method_registry.source_path,
+        "execution_batch_profiles.yaml": config.batch_profiles.path,
+    }.items():
+        shutil.copyfile(source, campaign / "configs" / name)
+    write_atomic_yaml(
+        campaign / "configs/bundle_config.yaml",
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
         replace_existing=False,
     )
-    for name, source in (
-        ("energy_force.yaml", config.energy_force.source_path),
-        ("nurion.yaml", config.nurion.source_path),
-        ("oc20_rpbe_d3_static.yaml", config.vasp_protocol.source_path),
-    ):
-        shutil.copyfile(source, campaign / "configs" / name)
-    (campaign / "package/arcas-0.1-py3-none-any.whl").write_bytes(b"test-wheel")
+    for name in ("arcas_git.yaml", "reference_pool.yaml", "input_hashes.yaml"):
+        write_atomic_yaml(
+            campaign / "provenance" / name,
+            {"schema_version": 1},
+            replace_existing=False,
+        )
 
     frame_id = "frame-1"
     task_id = "frame-1__single_point_with_forces__energy-force-validation__rpbe-d3__oc20-rpbe-d3-static-v1"
@@ -45,7 +68,9 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "frame_id": frame_id,
         "vasp_protocol_id": config.vasp_protocol.protocol_id,
         "attempt": 1,
-        "input_part_reference": "inputs/frames/part-prepare.parquet#frame_id=frame-1",
+        "input_part_reference": (
+            "inputs/prepared_frames/part-prepare.parquet#frame_id=frame-1"
+        ),
     }
     frame_row = {
         "campaign_id": config.energy_force.campaign_id,

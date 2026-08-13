@@ -13,16 +13,16 @@ from arcas.storage.adsorption_trajectory_repository import (
 )
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.energy_force_run import (
-    _comparison_structures,
-    _task_rows,
+from arcas.workflows.tower_vasp.energy_force.preparation import (
+    build_energy_force_comparison_structures,
+    build_vasp_task_rows,
 )
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
-from arcas.workflows.tower_vasp.tower_vasp_queue import (
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
-import arcas.workflows.tower_vasp.tower_vasp_worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.runtime.worker as tower_vasp_worker
 
 
 def _frame() -> ReconstructedAdsorptionFrame:
@@ -115,8 +115,11 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
         replace_existing=False,
     )
-    structures, frame_rows = _comparison_structures((_frame(),), config)
-    task_rows = _task_rows(structures, config)
+    structures, frame_rows = build_energy_force_comparison_structures(
+        (_frame(),),
+        config,
+    )
+    task_rows = build_vasp_task_rows(structures, config)
     repository.write_prepared_frames("prepare", frame_rows)
     repository.write_tasks("prepare", task_rows)
     queue = TowerVaspFileQueue(campaign)

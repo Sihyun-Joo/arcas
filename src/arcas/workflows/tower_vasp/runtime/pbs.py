@@ -132,7 +132,7 @@ def write_worker_pbs_script(
     queue: Mapping[str, Any],
     module_loads: Sequence[str],
     python_executable: str | Path,
-    campaign_site_packages: str | Path,
+    arcas_source_directory: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     worker_id: str,
@@ -153,7 +153,7 @@ def write_worker_pbs_script(
     )
     lines.extend(
         [
-            f"export PYTHONPATH={shlex.quote(str(Path(campaign_site_packages).resolve()))}",
+            f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
             f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
@@ -163,8 +163,8 @@ def write_worker_pbs_script(
                 for value in (
                     str(Path(python_executable).resolve()),
                     "-m",
-                    "arcas.workflows.tower_vasp.tower_vasp_entrypoint",
-                    "worker",
+                    "arcas.workflows.tower_vasp.runtime.entrypoint",
+                    "_worker",
                     str(Path(campaign_directory).resolve()),
                     worker_id,
                 )
@@ -186,7 +186,7 @@ def write_controller_pbs_script(
     controller_resources: Mapping[str, Any],
     module_loads: Sequence[str],
     python_executable: str | Path,
-    campaign_site_packages: str | Path,
+    arcas_source_directory: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     walltime_seconds: int,
@@ -214,7 +214,7 @@ def write_controller_pbs_script(
     )
     lines.extend(
         [
-            f"export PYTHONPATH={shlex.quote(str(Path(campaign_site_packages).resolve()))}",
+            f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
             f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
@@ -223,8 +223,8 @@ def write_controller_pbs_script(
                 for value in (
                     str(Path(python_executable).resolve()),
                     "-m",
-                    "arcas.workflows.tower_vasp.tower_vasp_entrypoint",
-                    "controller",
+                    "arcas.workflows.tower_vasp.runtime.entrypoint",
+                    "_controller",
                     str(Path(campaign_directory).resolve()),
                 )
             ),

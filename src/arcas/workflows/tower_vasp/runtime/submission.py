@@ -1,0 +1,365 @@
+"""누리온에서 Tower VASP bundle을 검증하고 PBS campaign을 제출한다."""
+
+from __future__ import annotations
+
+import getpass
+import importlib.metadata
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
+from arcas.config import file_sha256
+from arcas.storage import write_atomic_yaml
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.workflows.tower_vasp.bundle import (
+    extract_nurion_bundle,
+    find_arcas_git_repository,
+    git_remote_repository_name,
+    read_clean_arcas_git_identity,
+)
+from arcas.workflows.tower_vasp.configuration import (
+    NurionConfig,
+    TowerVaspConfig,
+    pbs_walltime_seconds,
+)
+
+
+def load_bundled_tower_vasp_config(campaign: Path) -> TowerVaspConfig:
+    """추출된 bundle의 일곱 snapshot만 읽어 누리온 root config를 만든다."""
+
+    config_directory = campaign / "configs"
+    return TowerVaspConfig.from_yaml_paths(
+        energy_force_config_path=config_directory / "energy_force.yaml",
+        nurion_config_path=config_directory / "nurion.yaml",
+        vasp_protocol_config_path=config_directory / "oc20_rpbe_d3_static.yaml",
+        calculation_config_path=config_directory / "execution.yaml",
+        anomaly_config_path=config_directory / "anomalies.yaml",
+        method_registry_path=config_directory / "calculation_methods.yaml",
+        batch_profile_path=config_directory / "execution_batch_profiles.yaml",
+    )
+
+
+def _required_executable(value: str | Path, name: str) -> Path:
+    """누리온 preflight executable이 절대 regular file인지 검사한다."""
+
+    path = Path(value).expanduser().resolve()
+    if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+        raise FileNotFoundError(f"Nurion {name} executable is missing/not executable: {path}")
+    return path
+
+
+def _verified_arcas_checkout(campaign: Path) -> tuple[Path, dict[str, object]]:
+    """현재 import된 ARCAS checkout이 bundle의 commit·repository와 같은지 검사한다."""
+
+    import arcas
+
+    manifest_path = campaign / "manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    expected = manifest.get("arcas_source") if isinstance(manifest, dict) else None
+    if not isinstance(expected, dict):
+        raise ValueError("Tower VASP manifest lacks ARCAS Git provenance")
+    arcas_path = Path(arcas.__file__).resolve()
+    repository = find_arcas_git_repository(arcas_path)
+    expected_source_root = (repository / "src/arcas").resolve()
+    if not arcas_path.is_relative_to(expected_source_root):
+        raise RuntimeError(
+            "Tower VASP requires ARCAS from the checked-out repository. "
+            "Install the exact commit with 'pip install -e .'."
+        )
+    actual = read_clean_arcas_git_identity(repository)
+    if actual["commit"] != expected.get("commit"):
+        raise RuntimeError(
+            "ARCAS Git commit does not match the VASP bundle: "
+            f"expected={expected.get('commit')}, actual={actual['commit']}"
+        )
+    if git_remote_repository_name(str(actual["remote_url"])) != (
+        git_remote_repository_name(str(expected.get("remote_url", "")))
+    ):
+        raise RuntimeError("ARCAS Git origin repository does not match the VASP bundle")
+    return repository, actual
+
+
+def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
+    """실제 누리온 runtime/POTCAR/PBS 신원을 검사하고 snapshot을 원자적으로 고정한다."""
+
+    import shutil as system_shutil
+    from ase.data import chemical_symbols
+
+    arcas_repository, arcas_git = _verified_arcas_checkout(campaign)
+    configured_python = _required_executable(
+        str(config.nurion.runtime["python_executable"]), "Python"
+    )
+    if Path(sys.executable).resolve() != configured_python:
+        raise RuntimeError(
+            "Nurion submission child is not running with configured Python: "
+            f"runtime={Path(sys.executable).resolve()}, configured={configured_python}"
+        )
+    mpi_launcher = _required_executable(
+        str(config.nurion.runtime["mpi_launcher"]), "MPI launcher"
+    )
+    vasp_environment = str(
+        config.nurion.runtime["vasp_binary_environment_variable"]
+    )
+    potcar_environment = str(
+        config.nurion.runtime["potcar_root_environment_variable"]
+    )
+    if vasp_environment not in os.environ or potcar_environment not in os.environ:
+        raise RuntimeError(
+            "Nurion preflight requires environment variables "
+            f"{vasp_environment!r} and {potcar_environment!r}"
+        )
+    vasp_binary = _required_executable(os.environ[vasp_environment], "VASP")
+    potcar_root = Path(os.environ[potcar_environment]).expanduser().resolve()
+    if not potcar_root.is_dir():
+        raise FileNotFoundError(f"Nurion POTCAR root is missing: {potcar_root}")
+    scheduler_paths = {}
+    for command in ("qsub", "qstat", "qdel"):
+        found = system_shutil.which(command)
+        if found is None:
+            raise FileNotFoundError(f"Nurion scheduler command is missing: {command}")
+        scheduler_paths[command] = str(_required_executable(found, command))
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Tower VASP validation requires the ARCAS 'validation' extra (matplotlib)"
+        ) from exc
+
+    repository = VaspValidationRepository.open_existing(campaign)
+    atomic_numbers = sorted(
+        {
+            int(number)
+            for row in repository.read_prepared_frames().to_pylist()
+            for number in row["atomic_numbers"]
+        }
+    )
+    symbols = [chemical_symbols[number] for number in atomic_numbers]
+    potcar_snapshot = build_potcar_snapshot(
+        symbols,
+        config.vasp_protocol,
+        potcar_root=potcar_root,
+    )
+    potcar_path = campaign / "provenance/potcar_snapshot.yaml"
+    if potcar_path.exists():
+        existing = yaml.safe_load(potcar_path.read_text(encoding="utf-8"))
+        if existing != potcar_snapshot:
+            raise RuntimeError("Nurion POTCAR identity changed after preflight")
+    else:
+        write_atomic_yaml(potcar_path, potcar_snapshot, replace_existing=False)
+    runtime_snapshot = {
+        "schema_version": 1,
+        "python_executable": str(configured_python),
+        "python_executable_sha256": file_sha256(configured_python),
+        "python_version": sys.version.split()[0],
+        "python_prefix": sys.prefix,
+        "arcas_version": importlib.metadata.version("arcas"),
+        "arcas_repository_directory": str(arcas_repository),
+        "arcas_source_directory": str(arcas_repository / "src"),
+        "arcas_git": arcas_git,
+        "vasp_binary": str(vasp_binary),
+        "vasp_binary_sha256": file_sha256(vasp_binary),
+        "vasp_version_source": "each_worker_OUTCAR",
+        "potcar_root": str(potcar_root),
+        "mpi_launcher": str(mpi_launcher),
+        "mpi_launcher_sha256": file_sha256(mpi_launcher),
+        "mpi_arguments": list(config.nurion.runtime["mpi_arguments"]),
+        "qsub_executable": scheduler_paths["qsub"],
+        "qsub_executable_sha256": file_sha256(scheduler_paths["qsub"]),
+        "qstat_executable": scheduler_paths["qstat"],
+        "qstat_executable_sha256": file_sha256(scheduler_paths["qstat"]),
+        "qdel_executable": scheduler_paths["qdel"],
+        "qdel_executable_sha256": file_sha256(scheduler_paths["qdel"]),
+        "user": getpass.getuser(),
+        "dependency_versions": {
+            name: importlib.metadata.version(name)
+            for name in (
+                "ase",
+                "numpy",
+                "pyarrow",
+                "scipy",
+                "pymatgen",
+                "matplotlib",
+            )
+        },
+    }
+    runtime_path = campaign / "provenance/runtime_snapshot.yaml"
+    if runtime_path.exists():
+        existing = yaml.safe_load(runtime_path.read_text(encoding="utf-8"))
+        if existing != runtime_snapshot:
+            raise RuntimeError("Nurion runtime identity changed after preflight")
+    else:
+        write_atomic_yaml(runtime_path, runtime_snapshot, replace_existing=False)
+    return runtime_snapshot
+
+
+def _register_bundle_tasks(campaign: Path) -> None:
+    """입력 task table을 file queue에 정확히 한 번 등록한다."""
+
+    from arcas.workflows.tower_vasp.runtime.task_queue import (
+        TowerVaspFileQueue,
+        TowerVaspTaskReference,
+    )
+
+    queue = TowerVaspFileQueue(campaign)
+    if queue.counts()["total"]:
+        return
+    repository = VaspValidationRepository.open_existing(campaign)
+    references = [
+        TowerVaspTaskReference(
+            task_id=row["task_id"],
+            frame_id=row["frame_id"],
+            vasp_protocol_id=row["vasp_protocol_id"],
+            attempt=int(row["attempt"]),
+            input_part_reference=row["input_part_reference"],
+        )
+        for row in repository.read_tasks().to_pylist()
+    ]
+    queue.register(references)
+
+
+def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
+    """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다."""
+
+    from arcas.workflows.tower_vasp.runtime.controller import (
+        make_tower_vasp_job_name,
+        select_nurion_queue,
+    )
+    from arcas.workflows.tower_vasp.runtime.pbs import (
+        query_nurion_jobs,
+        submit_nurion_job,
+        write_controller_pbs_script,
+    )
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    config = load_bundled_tower_vasp_config(campaign)
+    runtime = _nurion_preflight(campaign, config)
+    _register_bundle_tasks(campaign)
+    submission_path = campaign / "submission.yaml"
+    maximum_name = int(config.nurion.pbs["job_name_maximum_length"])
+    job_name = make_tower_vasp_job_name(
+        str(config.nurion.pbs["controller_job_name_prefix"]),
+        config.energy_force.campaign_id,
+        maximum_name,
+    )
+    if submission_path.is_file():
+        state = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValueError("invalid Tower VASP submission state")
+        if state.get("status") == "submitted" and state.get("controller_job_id"):
+            return campaign
+        if state.get("status") == "submitting":
+            grace = int(config.nurion.controller["submission_recovery_grace_s"])
+            interval = int(config.nurion.controller["submission_recovery_polling_s"])
+            deadline = time.time() + grace
+            while True:
+                jobs = query_nurion_jobs(
+                    str(runtime["qstat_executable"]), user=getpass.getuser()
+                )
+                matches = [job for job in jobs if job.get("Job_Name") == job_name]
+                if len(matches) == 1:
+                    write_atomic_yaml(
+                        submission_path,
+                        {
+                            **state,
+                            "status": "submitted",
+                            "controller_job_id": matches[0]["job_id"],
+                            "recovered_after_ambiguous_window": True,
+                        },
+                        replace_existing=True,
+                    )
+                    return campaign
+                if len(matches) > 1:
+                    raise RuntimeError("multiple controller jobs match ambiguous submission")
+                if time.time() >= deadline:
+                    write_atomic_yaml(
+                        submission_path,
+                        {**state, "status": "submission_ambiguous"},
+                        replace_existing=True,
+                    )
+                    raise RuntimeError(
+                        "controller submission remains ambiguous; refusing duplicate qsub"
+                    )
+                time.sleep(interval)
+        raise RuntimeError(f"Tower VASP submission is not resumable: {state.get('status')}")
+
+    jobs = query_nurion_jobs(str(runtime["qstat_executable"]), user=getpass.getuser())
+    selected_queue = select_nurion_queue(jobs, config)
+    if selected_queue is None:
+        raise RuntimeError("no configured Nurion queue has room for the controller")
+    launch_claim = campaign / "queue/submission_claim"
+    launch_claim.mkdir()
+    try:
+        script = campaign / "launchers/controller-00001.pbs"
+        controller_resources = {
+            **dict(config.nurion.controller),
+            "walltime": str(config.nurion.controller["walltime"]),
+        }
+        write_controller_pbs_script(
+            script,
+            job_name=job_name,
+            queue_name=selected_queue,
+            account=str(config.nurion.pbs["account"]),
+            queue=config.nurion.queues[selected_queue],
+            controller_resources=controller_resources,
+            module_loads=config.nurion.runtime["module_loads"],
+            python_executable=str(runtime["python_executable"]),
+            arcas_source_directory=runtime["arcas_source_directory"],
+            config_root=campaign / "configs",
+            campaign_directory=campaign,
+            walltime_seconds=pbs_walltime_seconds(
+                str(config.nurion.controller["walltime"])
+            ),
+        )
+        write_atomic_yaml(
+            submission_path,
+            {
+                "schema_version": 1,
+                "status": "submitting",
+                "campaign_id": config.energy_force.campaign_id,
+                "controller_job_name": job_name,
+                "controller_queue": selected_queue,
+                "controller_script": script.relative_to(campaign).as_posix(),
+            },
+            replace_existing=False,
+        )
+        job_id = submit_nurion_job(str(runtime["qsub_executable"]), script)
+        write_atomic_yaml(
+            submission_path,
+            {
+                "schema_version": 1,
+                "status": "submitted",
+                "campaign_id": config.energy_force.campaign_id,
+                "controller_job_name": job_name,
+                "controller_queue": selected_queue,
+                "controller_script": script.relative_to(campaign).as_posix(),
+                "controller_job_id": job_id,
+            },
+            replace_existing=True,
+        )
+    finally:
+        launch_claim.rmdir()
+    return campaign
+
+
+def run_energy_force_validation(
+    bundle_path: str | Path,
+    campaign_parent_directory: str | Path,
+) -> Path:
+    """누리온에서 bundle과 Git checkout을 검증하고 controller 제출까지 수행한다.
+
+    반환 시점은 비동기 PBS controller가 제출된 시점입니다. 최종 result tgz는 controller가
+    모든 task를 terminal로 확인한 뒤 별도로 생성합니다.
+    """
+
+    campaign = extract_nurion_bundle(bundle_path, campaign_parent_directory)
+    _verified_arcas_checkout(campaign)
+    return submit_energy_force_validation_campaign(campaign)
+
+
+
+__all__ = ["run_energy_force_validation", "submit_energy_force_validation_campaign"]

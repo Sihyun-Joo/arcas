@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import os
+import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
@@ -11,10 +12,98 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from arcas.config.checksums import file_sha256
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 
 _BOOTSTRAP_NURION_YAML_MAX_BYTES = 1024 * 1024
+
+
+def find_arcas_git_repository(start: str | Path | None = None) -> Path:
+    """module 또는 명시 경로에서 위로 올라가 ARCAS Git 저장소 root를 찾는다.
+
+    누리온에서는 정확한 commit의 clone을 editable install해 사용합니다. 일반 wheel처럼
+    ``.git``이 없는 설치본은 commit 일치를 증명할 수 없으므로 명확히 거부합니다.
+    """
+
+    origin = Path(__file__).resolve() if start is None else Path(start).expanduser().resolve()
+    candidates = (origin, *origin.parents) if origin.is_dir() else origin.parents
+    for candidate in candidates:
+        if (candidate / "pyproject.toml").is_file() and (candidate / ".git").exists():
+            return candidate
+    raise RuntimeError(
+        "ARCAS Git repository was not found. Clone the repository, checkout the "
+        "required commit, and install it with 'pip install -e .'."
+    )
+
+
+def read_clean_arcas_git_identity(repository_directory: str | Path) -> dict[str, object]:
+    """clean ARCAS checkout의 commit·origin remote·branch를 읽는다.
+
+    이 함수는 Git을 변경하지 않습니다. dirty source를 허용하면 같은 commit ID가 서로 다른
+    Python 코드를 뜻하게 되므로 bundle 생성과 누리온 제출 모두에서 중단합니다.
+    """
+
+    root = Path(repository_directory).expanduser().resolve()
+
+    def output(*arguments: str, allow_no_value: bool = False) -> str | None:
+        """읽기 전용 Git 명령 하나를 실행하고 실패를 숨기지 않는다."""
+
+        try:
+            completed = subprocess.run(
+                ["git", *arguments],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("Git executable is required for Tower VASP") from exc
+        if completed.returncode != 0:
+            if allow_no_value:
+                return None
+            raise RuntimeError(
+                f"Git command failed ({' '.join(arguments)}): "
+                f"{completed.stderr.strip()}"
+            )
+        return completed.stdout.strip()
+
+    commit = str(output("rev-parse", "HEAD"))
+    remote_url = str(output("remote", "get-url", "origin"))
+    status = str(output("status", "--porcelain", "--untracked-files=all"))
+    branch = output("symbolic-ref", "--short", "-q", "HEAD", allow_no_value=True)
+    if len(commit) != 40:
+        raise RuntimeError(f"Git returned an invalid commit ID: {commit!r}")
+    if not remote_url:
+        raise RuntimeError("ARCAS Git repository requires a non-empty origin remote")
+    if status:
+        changed = status.splitlines()
+        preview = changed[:10]
+        suffix = " ..." if len(changed) > len(preview) else ""
+        raise RuntimeError(
+            "ARCAS worktree must be clean before Tower VASP execution: "
+            f"{preview}{suffix}"
+        )
+    return {
+        "commit": commit,
+        "remote_url": remote_url,
+        "branch": branch,
+        "worktree_clean": True,
+    }
+
+
+def git_remote_repository_name(remote_url: str) -> str:
+    """SSH port 표현이 달라도 같은 GitHub owner/repository를 비교할 이름을 반환한다."""
+
+    value = str(remote_url).strip().rstrip("/")
+    if not value:
+        raise ValueError("Git remote URL cannot be empty")
+    if value.endswith(".git"):
+        value = value[:-4]
+    path = value.split(":", 1)[-1] if "://" not in value else value.split("/", 3)[-1]
+    pieces = [piece for piece in path.replace("\\", "/").split("/") if piece]
+    if len(pieces) < 2:
+        raise ValueError(f"cannot identify Git repository from remote: {remote_url!r}")
+    return "/".join(pieces[-2:])
 
 
 def _campaign_files(campaign_directory: Path) -> tuple[Path, ...]:
@@ -95,27 +184,31 @@ def verify_nurion_bundle(
 
     오류
     ----
-    manifest/config/input/wheel/checksum 중 하나라도 없거나 바뀌었으면 누리온 계산을
+    manifest/config/input/Git provenance/checksum 중 하나라도 없거나 바뀌었으면 누리온 계산을
     시작하지 않습니다.
     """
 
     root = Path(bundle_directory).expanduser().resolve()
     required = (
         "manifest.yaml",
+        "configs/bundle_config.yaml",
         "configs/energy_force.yaml",
         "configs/nurion.yaml",
         "configs/oc20_rpbe_d3_static.yaml",
-        "inputs/frames",
+        "configs/execution.yaml",
+        "configs/anomalies.yaml",
+        "configs/calculation_methods.yaml",
+        "configs/execution_batch_profiles.yaml",
+        "inputs/prepared_frames",
         "inputs/sevennet_results",
-        "inputs/tasks",
-        "package",
+        "inputs/vasp_tasks",
+        "provenance/arcas_git.yaml",
+        "provenance/reference_pool.yaml",
+        "provenance/input_hashes.yaml",
     )
     missing = [name for name in required if not (root / name).exists()]
     if missing:
         raise ValueError(f"Tower VASP bundle is missing required paths: {missing}")
-    wheels = tuple((root / "package").glob("*.whl"))
-    if len(wheels) != 1:
-        raise ValueError(f"Tower VASP bundle requires exactly one wheel; found={len(wheels)}")
     checksums = _read_checksum_lines(root)
     actual_files = {
         path.relative_to(root).as_posix() for path in _campaign_files(root)
@@ -139,12 +232,25 @@ def verify_nurion_bundle(
     manifest = yaml.safe_load((root / "manifest.yaml").read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise ValueError("invalid Tower VASP manifest")
+    arcas_source = manifest.get("arcas_source")
+    if not isinstance(arcas_source, dict):
+        raise ValueError("Tower VASP manifest requires arcas_source provenance")
+    commit = str(arcas_source.get("commit", ""))
+    source_hash = str(arcas_source.get("source_tree_sha256", ""))
+    if (
+        len(commit) != 40
+        or any(character not in "0123456789abcdef" for character in commit.lower())
+        or len(source_hash) != 64
+        or not bool(arcas_source.get("worktree_clean"))
+        or not str(arcas_source.get("remote_url", "")).strip()
+    ):
+        raise ValueError("Tower VASP manifest has invalid ARCAS Git provenance")
 
     # PyArrow는 여기서만 지연 import합니다. 일반 bundle 보안 검사 전에 compiled dependency를
     # 불러올 필요가 없고, task table은 수백 행의 작은 입력입니다.
     import pyarrow.parquet as pq
 
-    task_paths = sorted((root / "inputs/tasks").glob("part-*.parquet"))
+    task_paths = sorted((root / "inputs/vasp_tasks").glob("part-*.parquet"))
     if not task_paths:
         raise ValueError("Tower VASP bundle has no task part")
     task_ids: list[str] = []
@@ -164,7 +270,7 @@ def create_nurion_bundle(
     입력값
     ------
     campaign_directory
-        manifest, exact wheel, config snapshot과 prepared input이 있는 directory.
+        manifest, Git provenance, config snapshot과 prepared input이 있는 directory.
     output_tgz
         새 tgz 경로. 기존 파일은 덮어쓰지 않습니다.
     tower_config

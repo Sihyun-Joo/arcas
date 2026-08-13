@@ -10,13 +10,13 @@ from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
 from arcas.storage.adsorption_trajectory_repository import ReconstructedAdsorptionFrame
 from arcas.storage.fingerprints import atoms_fingerprint
 from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.energy_force_sampling import (
+from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     make_energy_force_frame_id,
     partition_frame_rows,
     select_energy_force_frames,
     select_frame_rows_by_adsorbate,
 )
-from arcas.workflows.tower_vasp.tower_vasp_config import EnergyForceValidationConfig
+from arcas.workflows.tower_vasp.configuration import EnergyForceValidationConfig
 
 
 class _FakeRepository:

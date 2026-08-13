@@ -8,12 +8,12 @@ import pytest
 
 from arcas.storage.atomic_documents import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.tower_vasp_bundle import (
+from arcas.workflows.tower_vasp.bundle import (
     create_nurion_bundle,
     extract_nurion_bundle,
     verify_nurion_bundle,
 )
-from arcas.workflows.tower_vasp.tower_vasp_config import TowerVaspConfig
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 
 def _campaign(tmp_path, config: TowerVaspConfig):
@@ -21,16 +21,40 @@ def _campaign(tmp_path, config: TowerVaspConfig):
     repository = VaspValidationRepository.create_new(root)
     write_atomic_yaml(
         root / "manifest.yaml",
+        {
+            "schema_version": 1,
+            "campaign_id": config.energy_force.campaign_id,
+            "arcas_source": {
+                "commit": "1" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+                "worktree_clean": True,
+                "source_tree_sha256": "2" * 64,
+            },
+        },
+        replace_existing=False,
+    )
+    sources = {
+        "energy_force.yaml": config.energy_force.source_path,
+        "nurion.yaml": config.nurion.source_path,
+        "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
+        "execution.yaml": config.calculation_source_path,
+        "anomalies.yaml": config.anomaly_source_path,
+        "calculation_methods.yaml": config.method_registry.source_path,
+        "execution_batch_profiles.yaml": config.batch_profiles.path,
+    }
+    for name, source in sources.items():
+        shutil.copy(source, root / "configs" / name)
+    write_atomic_yaml(
+        root / "configs/bundle_config.yaml",
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
         replace_existing=False,
     )
-    shutil.copy(config.energy_force.source_path, root / "configs/energy_force.yaml")
-    shutil.copy(config.nurion.source_path, root / "configs/nurion.yaml")
-    shutil.copy(
-        config.vasp_protocol.source_path,
-        root / "configs/oc20_rpbe_d3_static.yaml",
-    )
-    (root / "package/arcas-0.1.0-py3-none-any.whl").write_bytes(b"fake-wheel")
+    for name in ("arcas_git.yaml", "reference_pool.yaml", "input_hashes.yaml"):
+        write_atomic_yaml(
+            root / "provenance" / name,
+            {"schema_version": 1},
+            replace_existing=False,
+        )
     repository.write_tasks(
         "prepare",
         [
@@ -41,7 +65,7 @@ def _campaign(tmp_path, config: TowerVaspConfig):
                 "frame_id": "frame-1",
                 "vasp_protocol_id": config.vasp_protocol.protocol_id,
                 "attempt": 1,
-                "input_part_reference": "inputs/frames/part-prepare.parquet",
+                "input_part_reference": "inputs/prepared_frames/part-prepare.parquet",
             }
         ],
     )
@@ -59,7 +83,8 @@ def test_bundle_round_trip_revalidates_every_file(tmp_path) -> None:
 
     extracted = extract_nurion_bundle(bundle, destination)
     verify_nurion_bundle(extracted)
-    assert (extracted / "package/arcas-0.1.0-py3-none-any.whl").read_bytes() == b"fake-wheel"
+    assert not (extracted / "package").exists()
+    assert (extracted / "provenance/arcas_git.yaml").is_file()
     # 제출 뒤 생긴 runtime 파일은 허용하되 원래 checksum 파일은 다시 전부 검사합니다.
     (extracted / "provenance/runtime_snapshot.yaml").write_text("schema_version: 1\n")
     assert extract_nurion_bundle(bundle, destination) == extracted

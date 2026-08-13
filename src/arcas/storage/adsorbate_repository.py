@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+import sysconfig
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,19 @@ def default_adsorbate_database_path() -> Path:
     확인합니다.
     """
 
-    return (
+    project_path = (
         Path(__file__).resolve().parents[3]
+        / "assets"
+        / "databases"
+        / "adsorbates"
+        / "adsorbates.pkl"
+    )
+    if project_path.is_file():
+        return project_path
+    return (
+        Path(sysconfig.get_path("data"))
+        / "share"
+        / "arcas"
         / "assets"
         / "databases"
         / "adsorbates"

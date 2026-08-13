@@ -13,7 +13,7 @@ def _task_row() -> dict:
         "frame_id": "frame-1",
         "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
         "attempt": 1,
-        "input_part_reference": "inputs/frames/part-prepare.parquet",
+        "input_part_reference": "inputs/prepared_frames/part-prepare.parquet",
     }
 
 
@@ -41,4 +41,3 @@ def test_repository_rejects_schema_field_typos(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="missing=.*task_id"):
         repository.write_tasks("wrong", [wrong])
-

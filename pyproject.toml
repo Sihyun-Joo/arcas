@@ -16,6 +16,9 @@ dependencies = [
   "scipy>=1.13",
 ]
 
+[project.scripts]
+arcas-tower-vasp = "arcas.workflows.tower_vasp.runtime.entrypoint:main"
+
 [project.optional-dependencies]
 test = ["pytest>=8"]
 # sparse 0.19의 지나치게 낮은 transitive numba 선택을 막아 Python 3.12에서도
@@ -67,6 +70,9 @@ where = ["src"]
 "share/arcas/assets/lookups" = [
   "assets/lookups/adsorbate_reference_energies.yaml",
   "assets/lookups/execution_batch_profiles.yaml",
+]
+"share/arcas/assets/databases/adsorbates" = [
+  "assets/databases/adsorbates/adsorbates.pkl",
 ]
 "share/arcas/resources" = [
   "resources/artifacts.yaml",

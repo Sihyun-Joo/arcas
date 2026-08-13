@@ -1,4 +1,4 @@
-"""누리온 PBS worker pool을 queue 상태에 맞춰 조정하는 controller."""
+"""누리온 PBS worker pool을 task queue 상태에 맞춰 조정하는 controller."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import yaml
 
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
-from arcas.workflows.tower_vasp.tower_vasp_config import (
+from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     pbs_walltime_seconds,
 )
-from arcas.workflows.tower_vasp.tower_vasp_pbs import (
+from arcas.workflows.tower_vasp.runtime.pbs import (
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.tower_vasp_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
 
 
 def _snapshot(path: Path) -> dict:
@@ -35,7 +35,11 @@ def _snapshot(path: Path) -> dict:
     return document
 
 
-def _job_name(prefix: str, campaign_id: str, maximum_length: int) -> str:
+def make_tower_vasp_job_name(
+    prefix: str,
+    campaign_id: str,
+    maximum_length: int,
+) -> str:
     """role prefix와 campaign digest가 모두 남는 PBS job name을 만든다.
 
     긴 ``arcas_tv_worker``를 앞에서 단순 절단하면 controller의 ``arcas_tv_ctrl``과 둘 다
@@ -86,7 +90,7 @@ def _queue_free_slots(
     )
 
 
-def _select_queue(
+def select_nurion_queue(
     jobs: Sequence[Mapping[str, str]],
     config: TowerVaspConfig,
     *,
@@ -121,7 +125,7 @@ def _write_next_worker_script(
     queue = config.nurion.queues[queue_name]
     write_worker_pbs_script(
         script,
-        job_name=_job_name(
+        job_name=make_tower_vasp_job_name(
             str(config.nurion.pbs["worker_job_name_prefix"]),
             config.energy_force.campaign_id,
             int(config.nurion.pbs["job_name_maximum_length"]),
@@ -131,7 +135,7 @@ def _write_next_worker_script(
         queue=queue,
         module_loads=config.nurion.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
-        campaign_site_packages=campaign / "runtime/site-packages",
+        arcas_source_directory=str(runtime["arcas_source_directory"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         worker_id=worker_id,
@@ -156,7 +160,7 @@ def _submit_next_controller(
     }
     write_controller_pbs_script(
         script,
-        job_name=_job_name(
+        job_name=make_tower_vasp_job_name(
             str(config.nurion.pbs["controller_job_name_prefix"]),
             config.energy_force.campaign_id,
             int(config.nurion.pbs["job_name_maximum_length"]),
@@ -167,7 +171,7 @@ def _submit_next_controller(
         controller_resources=resources,
         module_loads=config.nurion.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
-        campaign_site_packages=campaign / "runtime/site-packages",
+        arcas_source_directory=str(runtime["arcas_source_directory"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         walltime_seconds=pbs_walltime_seconds(
@@ -253,13 +257,13 @@ def run_tower_vasp_controller(
             if deadline is not None and deadline - time.time() <= int(
                 tower_config.nurion.controller["resubmit_margin_s"]
             ):
-                selected = _select_queue(jobs, tower_config)
+                selected = select_nurion_queue(jobs, tower_config)
                 if selected is None:
                     raise RuntimeError("no queue slot is available for controller resubmit")
                 _submit_next_controller(campaign, selected, tower_config, runtime)
                 return "resubmitted"
 
-            worker_job_name = _job_name(
+            worker_job_name = make_tower_vasp_job_name(
                 str(tower_config.nurion.pbs["worker_job_name_prefix"]),
                 tower_config.energy_force.campaign_id,
                 int(tower_config.nurion.pbs["job_name_maximum_length"]),
@@ -275,7 +279,7 @@ def run_tower_vasp_controller(
                 math.ceil(counts["pending"] / maximum_tasks) - len(active_worker_jobs),
             )
             for _ in range(needed):
-                selected = _select_queue(
+                selected = select_nurion_queue(
                     jobs,
                     tower_config,
                     reserve_queue=os.environ.get("PBS_O_QUEUE"),
@@ -307,4 +311,8 @@ def run_tower_vasp_controller(
                 claim.rmdir()
 
 
-__all__ = ["run_tower_vasp_controller"]
+__all__ = [
+    "make_tower_vasp_job_name",
+    "run_tower_vasp_controller",
+    "select_nurion_queue",
+]
