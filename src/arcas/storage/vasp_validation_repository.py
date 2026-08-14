@@ -334,15 +334,31 @@ class VaspValidationRepository:
 
     @classmethod
     def open_existing(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
-        """기존 campaign을 열되 누락 directory를 조용히 만들지 않는다."""
+        """기존 validation 저장소를 열되 역할별 필수 directory를 엄격히 검사한다.
+
+        SevenNet ``energy_force_reference_pool``은 VASP를 실행하지 않는 읽기 전용 입력
+        저장소이므로 queue/runtime/artifact archive가 없습니다. 반면 실제 VASP campaign은
+        worker 재시작과 결과 보존에 이 directory들이 필요합니다. manifest 역할을 먼저
+        확인해 두 저장소를 혼동하지 않으면서 legacy ReferencePool도 그대로 읽습니다.
+        """
 
         root = Path(campaign_directory).expanduser().resolve()
         if not root.is_dir():
             raise FileNotFoundError(root)
+        manifest_path = root / "manifest.yaml"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(manifest_path)
+        document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or document.get("schema_version") != 1:
+            raise ValueError("unsupported or invalid Tower VASP manifest")
+
+        is_reference_pool = (
+            document.get("validation_type") == "energy_force_reference_pool"
+        )
         missing = [
             relative
             for relative in cls._COMMON_DIRECTORIES
-            if not (root / relative).is_dir()
+            if not is_reference_pool and not (root / relative).is_dir()
         ]
         if missing:
             raise ValueError(f"campaign is missing required directories: {missing}")
@@ -354,12 +370,6 @@ class VaspValidationRepository:
         )
         if not current_layout and not legacy_layout:
             raise ValueError("campaign has neither the current nor legacy input layout")
-        manifest_path = root / "manifest.yaml"
-        if not manifest_path.is_file():
-            raise FileNotFoundError(manifest_path)
-        document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or document.get("schema_version") != 1:
-            raise ValueError("unsupported or invalid Tower VASP manifest")
         return cls(
             root,
             prepared_frames_directory=(

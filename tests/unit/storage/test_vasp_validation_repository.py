@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 
 
@@ -41,3 +42,31 @@ def test_repository_rejects_schema_field_typos(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="missing=.*task_id"):
         repository.write_tasks("wrong", [wrong])
+
+
+def test_repository_opens_legacy_reference_pool_without_runtime_directories(
+    tmp_path,
+) -> None:
+    """VASP를 실행하지 않는 기존 ReferencePool에 새 queue layout을 강제하지 않는다."""
+
+    root = tmp_path / "reference_pool"
+    for relative in (
+        "inputs/frames",
+        "inputs/sevennet_results",
+        "inputs/tasks",
+    ):
+        (root / relative).mkdir(parents=True, exist_ok=True)
+    write_atomic_yaml(
+        root / "manifest.yaml",
+        {
+            "schema_version": 1,
+            "validation_type": "energy_force_reference_pool",
+        },
+        replace_existing=False,
+    )
+
+    repository = VaspValidationRepository.open_existing(root)
+
+    assert repository.campaign_directory == root.resolve()
+    assert not (root / "runtime").exists()
+    assert not (root / "queue/pending").exists()
