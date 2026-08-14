@@ -12,6 +12,7 @@ from arcas.workflows.tower_vasp.bundle import (
     copy_arcas_source_snapshot,
     create_nurion_bundle,
     extract_nurion_bundle,
+    verify_arcas_source_snapshot,
     verify_nurion_bundle,
 )
 import arcas.workflows.tower_vasp.bundle as tower_vasp_bundle
@@ -147,3 +148,38 @@ def test_runtime_source_snapshot_is_reused_only_when_bytes_are_unchanged(
             runtime / "arcas_source",
             expected_commit=commit,
         )
+
+
+def test_runtime_source_snapshot_ignores_only_python_bytecode_cache(
+    tmp_path, monkeypatch
+) -> None:
+    """import가 만든 __pycache__는 허용하지만 일반 추가 source 파일은 계속 거부한다."""
+
+    repository = tower_vasp_bundle.find_arcas_git_repository()
+    commit = "1" * 40
+    monkeypatch.setattr(
+        tower_vasp_bundle,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": commit,
+            "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    destination, _entries = copy_arcas_source_snapshot(
+        repository,
+        runtime / "arcas_source",
+        expected_commit=commit,
+    )
+    cache = destination / "arcas/__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-311.pyc").write_bytes(b"runtime bytecode cache")
+
+    verify_arcas_source_snapshot(destination)
+
+    (destination / "arcas/untracked.py").write_text("untracked = True\n")
+    with pytest.raises(RuntimeError, match="wrong files"):
+        verify_arcas_source_snapshot(destination)

@@ -111,7 +111,12 @@ def git_remote_repository_name(remote_url: str) -> str:
 def verify_arcas_source_snapshot(
     source_directory: str | Path,
 ) -> dict[str, object]:
-    """campaign source snapshot의 파일 집합과 모든 SHA256을 다시 검사한다."""
+    """campaign source snapshot의 원본 파일 집합과 모든 SHA256을 다시 검사한다.
+
+    Python은 import할 때 source 옆 ``__pycache__``에 bytecode를 만들 수 있습니다. 이 cache는
+    Git 원본도 실행 계약도 아니므로 파일 집합 비교에서만 제외합니다. 그 밖의 추가 파일과
+    metadata에 기록된 원본 파일의 byte 변경은 계속 즉시 거부합니다.
+    """
 
     source = Path(source_directory).expanduser().resolve()
     metadata_path = source.parent / "arcas_source_snapshot.yaml"
@@ -128,7 +133,7 @@ def verify_arcas_source_snapshot(
     actual_files = {
         path.relative_to(source).as_posix()
         for path in source.rglob("*")
-        if path.is_file()
+        if path.is_file() and "__pycache__" not in path.relative_to(source).parts
     }
     if actual_files != set(entries):
         raise RuntimeError("ARCAS runtime source snapshot has wrong files")

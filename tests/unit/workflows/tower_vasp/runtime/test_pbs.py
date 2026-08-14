@@ -96,6 +96,8 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     assert "select=2:ncpus=68:mpiprocs=64:ompthreads=1" in worker.read_text()
     assert "ARCAS_TOWER_VASP_MPI_RANKS=128" in worker.read_text()
     assert "select=1:ncpus=1:mpiprocs=1:ompthreads=1" in controller.read_text()
+    assert "export PYTHONDONTWRITEBYTECODE=1" in worker.read_text()
+    assert "export PYTHONDONTWRITEBYTECODE=1" in controller.read_text()
     assert "'" in worker.read_text()  # 공백이 있는 source 경로가 quote됩니다.
 
 

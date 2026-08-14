@@ -117,6 +117,9 @@ def _pbs_lines(
         f"#PBS -l walltime={queue['walltime']}",
         f"#PBS -l place={queue['placement']}",
         "set -euo pipefail",
+        # runtime source snapshot은 읽기 전용 실행 입력입니다. 각 PBS process가 같은
+        # Lustre directory에 __pycache__를 만들지 않게 Python bytecode 쓰기를 막습니다.
+        "export PYTHONDONTWRITEBYTECODE=1",
     ]
     for module in module_loads:
         lines.append(f"module load {shlex.quote(str(module))}")
