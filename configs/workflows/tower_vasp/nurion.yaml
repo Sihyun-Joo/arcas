@@ -3,7 +3,7 @@ schema_version: 1
 policy_snapshot_date: 2026-07-14
 
 runtime:
-  python_executable: /home01/x3282a02/.conda/envs/multi/bin/python
+  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
   module_loads: [intel/19.1.2, impi/19.1.2]
   vasp_binary_environment_variable: VASP_BIN
   potcar_root_environment_variable: PP_PBE
