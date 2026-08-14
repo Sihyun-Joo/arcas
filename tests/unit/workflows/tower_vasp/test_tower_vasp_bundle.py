@@ -9,10 +9,12 @@ import pytest
 from arcas.storage.atomic_documents import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
+    copy_arcas_source_snapshot,
     create_nurion_bundle,
     extract_nurion_bundle,
     verify_nurion_bundle,
 )
+import arcas.workflows.tower_vasp.bundle as tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 
@@ -105,3 +107,43 @@ def test_bundle_extraction_rejects_parent_traversal_before_writing(tmp_path) -> 
     with pytest.raises(ValueError, match="unsafe archive member"):
         extract_nurion_bundle(bundle, destination)
     assert not (tmp_path / "escaped.txt").exists()
+
+
+def test_runtime_source_snapshot_is_reused_only_when_bytes_are_unchanged(
+    tmp_path, monkeypatch
+) -> None:
+    """PBS가 live checkout 대신 campaign source snapshot을 쓰며 변조를 감지한다."""
+
+    repository = tower_vasp_bundle.find_arcas_git_repository()
+    commit = "1" * 40
+    monkeypatch.setattr(
+        tower_vasp_bundle,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": commit,
+            "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    destination, first_entries = copy_arcas_source_snapshot(
+        repository,
+        runtime / "arcas_source",
+        expected_commit=commit,
+    )
+    replay, second_entries = copy_arcas_source_snapshot(
+        repository,
+        runtime / "arcas_source",
+        expected_commit=commit,
+    )
+    assert replay == destination
+    assert second_entries == first_entries
+    (destination / "arcas/__init__.py").write_text("changed\n")
+    with pytest.raises(RuntimeError, match="source file changed"):
+        copy_arcas_source_snapshot(
+            repository,
+            runtime / "arcas_source",
+            expected_commit=commit,
+        )

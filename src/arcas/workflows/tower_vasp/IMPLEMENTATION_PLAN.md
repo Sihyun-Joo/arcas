@@ -1,5 +1,184 @@
 # ARCAS Tower VASP 구현 현황과 실행 계약
 
+## 2026-08-14 Production hardening 구현 계획
+
+> 구현 상태: 코드와 단위시험 반영 완료. 아래 A절의 “현재”는 수정 전 문제를 기록한
+> 기준선이며, 실제 현행 계약은 C절과 바로 아래 완료 내역입니다. 실행 중인 기존 KNL Pilot에는
+> 이 변경을 적용하지 않습니다.
+
+### 구현 완료 내역
+
+- bundle schema v2가 campaign별 `worker_queues`, worker 수명, prepared-frame part 크기와
+  선택적 `frame_ids_path`를 읽습니다.
+- controller와 worker queue 선택을 분리했고 PBS의 queued/running 한도를 서로 다른 이름으로
+  기록합니다. `norm_skl`의 관측 한도는 queued 6, running 3입니다.
+- task queue는 64개 hash shard의 `pending/claimed/done/failed` 상태로 전환했습니다. 공용 event
+  replay는 없고 worker별 JSONL은 감사 기록으로만 사용합니다.
+- prepared frame과 성공 result는 task가 가리키는 part 하나만 직접 읽습니다.
+- 누리온 preflight가 Git-tracked `src/arcas` snapshot을 campaign에 고정하며 모든 PBS process가
+  실행 전에 snapshot hash를 재검증합니다.
+- 결과·실패 row에 queue, KNL/SKL architecture, MPI/OpenMP resource와 실제 node 이름을
+  기록합니다. OUTCAR memory 두 종류도 의미가 드러나는 별도 필드로 보존합니다.
+- 성공 work directory는 artifact/result commit 뒤 제거하고, 최종 결과에서는 task별 Parquet을
+  compact하며 artifact를 `tasks_per_archive` 단위 tar.gz로 묶습니다.
+
+### A. 관측된 현재 상태
+
+- KNL Pilot은 commit `23c303a762998e9d68380499160df2b23f659547`에서 실행 중이며,
+  200 task 중 아직 일부만 완료됐다. 이 campaign이 끝나기 전 누리온 checkout을 바꾸지 않는다.
+- `norm_skl`은 `-A vasp`, 1 node, 40 MPI rank, 1 OpenMP thread로 제출할 수 있다.
+  PBS 관측 한도는 queued 6, running 3이다.
+- 현재 controller와 worker는 같은 `queue_candidates`를 사용한다. 따라서 SKL만 후보로 둔
+  bundle은 controller가 희소한 SKL 실행 slot을 점유하고 `self_reserve`와 충돌할 수 있다.
+- 현재 queue는 claim마다 전체 `events.jsonl`을 replay하고, worker는 task마다 prepared-frame
+  dataset 및 기존 VASP result 전체를 다시 읽는다. 200-task Pilot과 달리 12,000-task
+  Production에서는 이 반복 I/O를 허용할 수 없다.
+- PBS script는 누리온 Git checkout의 `src`를 직접 `PYTHONPATH`로 쓴다. 실행 중 checkout이
+  바뀌면 같은 campaign 안에서도 서로 다른 코드가 실행될 수 있다.
+- result row에는 PBS job ID만 있고 queue, architecture, MPI rank가 없다. KNL/SKL 결과가
+  섞이면 실행 위치별 수치·속도 감사를 할 수 없다.
+
+### B. 구현 범위와 이름
+
+새 top-level package나 불필요한 class를 만들지 않는다. 기존 `configuration`, `runtime`,
+`energy_force`, `storage` 책임 안에서 다음만 고친다.
+
+1. bundle YAML의 `nurion.worker_queues`
+   - 순서가 queue 우선순위다.
+   - 각 항목은 `queue_name`, `maximum_active_worker_jobs`를 가진다.
+   - 전역 worker 개수는 두지 않고 queue별 값의 합으로만 결정한다.
+2. bundle YAML의 `nurion.maximum_tasks_per_worker`
+   - worker 하나의 수명 상한일 뿐, controller 병렬도 계산에는 사용하지 않는다.
+3. 공통 누리온 YAML의 `controller.queue_priority`
+   - 계산하지 않는 controller가 사용할 queue만 정한다.
+4. 공통 누리온 YAML의 queue별 PBS 사실
+   - `maximum_queued_jobs_per_user`, `maximum_running_jobs_per_user`로 실제 PBS 의미를
+     이름에 드러낸다.
+5. bundle YAML의 `selection.frame_ids_path`
+   - `null`이면 기존 seeded sampling을 쓴다.
+   - 파일이 있으면 명시된 frame ID를 정확한 순서로 선택한다. KNL/SKL paired benchmark에만
+     필요한 기능이며 두 selection 구현을 만들지 않는다.
+6. bundle YAML의 `storage.prepared_frames_per_part`
+   - worker가 12,000-row 전체를 매 task마다 읽지 않도록 입력 part 크기를 설정한다.
+7. 누리온 YAML의 `worker.queue_state_shard_count`와
+   `artifacts.tasks_per_archive`
+   - 물리 상수가 아닌 I/O 정책이며 코드에 숫자를 숨기지 않는다.
+
+### C. 단계별 구현
+
+#### C1. Config와 queue 선택
+
+- `EnergyForceVaspBundleConfig`가 worker queue 계획, worker당 task 상한, 선택적 frame ID 파일,
+  prepared-frame part 크기를 immutable하게 읽는다.
+- bundle 생성 시 공통 `nurion.yaml`에 campaign별 worker 계획만 합성해 byte-exact snapshot으로
+  넣는다. 원본 공통 YAML은 수정하지 않는다.
+- controller 제출은 `controller.queue_priority`, worker 제출은 `worker.queue_plan`만 사용한다.
+- worker 수는 각 queue의 `maximum_active_worker_jobs`까지 채우되 남은 pending task보다 많이
+  새로 제출하지 않는다.
+- PBS running 한도는 scheduler가 집행한다. ARCAS는 queued 한도와 campaign별 active 한도를
+  사용하며, running 한도를 hard cap처럼 가장하지 않는다.
+
+#### C2. 12,000-task queue
+
+- 공용 append-only event replay를 상태 정본으로 쓰지 않는다.
+- `pending/claimed/done/failed`를 hash shard로 나누고 atomic directory/file 이동으로 상태를
+  전이한다.
+- worker별 audit JSONL은 유지하지만 여러 node가 하나의 공용 JSONL에 append하지 않는다.
+- claim은 shard를 순환해 한 directory에 12,000개 파일을 매번 정렬하지 않는다.
+- lease recovery, retry attempt 증가, result-commit 뒤 worker 사망 window를 unit test로 고정한다.
+
+#### C3. 직접 입력·결과 조회
+
+- prepared frame을 `prepared_frames_per_part` 단위로 쓰고 task의
+  `input_part_reference`에 실제 part 경로를 기록한다.
+- worker는 그 part 하나에서 frame ID 하나만 읽는다.
+- 성공 VASP result part 이름은 `task_id` hash로 고정한다. 재시작 검사는 그 파일 하나만 읽어
+  이미 성공한 task를 재계산하지 않는다.
+- finalization에서 task별 VASP/failure part를 compact Parquet으로 합친다.
+
+#### C4. 실행 코드와 KNL/SKL provenance
+
+- 누리온 preflight가 검증한 Git checkout의 tracked `src/arcas` 파일만 campaign `runtime/`에
+  원자적으로 복사한다.
+- controller/worker PBS script는 Git working tree가 아니라 campaign source snapshot을
+  `PYTHONPATH`로 사용한다.
+- worker script가 queue 이름, architecture, select, MPI rank, mpiprocs, OpenMP thread를
+  명시적 환경변수로 넘긴다.
+- 성공 result와 failure record에 실행 queue/architecture/resource 및 compute node 이름을
+  기록한다.
+- OUTCAR의 memory 문구는 MPI rank 0 기준임을 필드명에 드러내며 PBS job 전체 memory로
+  오해하지 않는다.
+
+#### C5. 성공 work와 결과 archive
+
+- artifact와 result가 commit된 성공 task의 `work/<task-hash>`는 queue done 전에 제거한다.
+  삭제 중 실패하면 성공으로 위장하지 않고 retry audit에 남긴다.
+- final result bundle은 task별 Parquet part를 compact하고, raw artifact는 YAML의
+  `tasks_per_archive` 단위 deterministic tar.gz shard로 전부 보존한다.
+- 실패 work는 기존 정책대로 누리온 campaign에 남긴다.
+
+### D. 자기검토
+
+#### 수용
+
+1. **Controller/worker queue 분리**: `norm_skl` running 3개 중 controller가 한 자리를 쓰는
+   구조를 제거하므로 필수다.
+2. **queue별 worker 수**: `flat`은 1 node/job, `normal`은 2 nodes/job이므로 전역 150보다
+   queue별 job 수가 정확하다.
+3. **동일 frame paired 비교**: 원자 수보다 SCF 난이도가 walltime을 크게 바꾸므로
+   frame별 `t_SKL/t_KNL`과 electronic step을 함께 비교한다.
+4. **task별 실행 provenance**: architecture 필드를 실제 실행 및 결과 경로에 연결해야 한다.
+5. **상태/조회 I/O 수정**: 12,000개 제출 전에 하지 않으면 O(N²) replay·scan이 controller보다
+   큰 병목이 된다.
+6. **campaign source snapshot**: Git commit을 기록하는 것만으로 실행 중 source 변경을 막을
+   수 없으므로 필요하다.
+7. **raw artifact shard 보존**: audit 자료는 잃지 않으면서 외부 tgz member 수를 줄인다.
+
+#### 수정 수용
+
+1. **`maximum_running_jobs`를 6→3으로만 변경**: PBS 사실 기록은 3으로 고치되 controller가
+   자체 running hard cap으로 사용하지 않는다. queued job을 미리 두어 scheduler가 빈 slot을
+   바로 채울 수 있어야 한다.
+2. **Memory는 OUTCAR만 사용**: OUTCAR 값은 MPI rank 0 기준이고 PBS 값은 worker job 전체
+   high-water다. paired benchmark에서는 worker당 task를 1개로 제한해 둘 다 해석 가능하게 하고,
+   저장 필드의 의미를 분리한다.
+3. **12 frame benchmark**: 실행 가능성 smoke test에는 충분하지만 속도 일반화에는 부족하다.
+   Pilot 200개 완료 후 SCF 난이도를 층화한 paired 표본을 별도 확정한다.
+
+#### 거부
+
+1. **코드 수정 없이 `[norm_skl]` bundle 제출**: controller와 worker 큐가 결합된 현재 코드에서는
+   희소한 SKL slot과 handoff reserve가 충돌하므로 거부한다.
+2. **전역 `maximum_active_worker_jobs` 하나**: queue별 node/job와 PBS 한도가 달라 의미가
+   불명확하므로 거부한다.
+3. **현재 5개 Pilot 시간으로 Production 기본값 확정**: 표본 2.5%이고 OH/OOH 완료가 없어
+   근거가 부족하므로 거부한다.
+4. **기존 실행 중 Pilot에 새 코드를 적용**: immutable campaign 원칙에 어긋나므로 거부한다.
+
+### E. 완료 gate
+
+- config/controller/queue/storage/worker/finalization unit test 통과
+- 12,000개 가짜 task를 VASP 없이 등록·claim·done하는 stress test 통과
+- 동시 worker가 같은 task를 두 번 claim하지 않음
+- prepared-frame lookup과 성공 result recovery가 전체 dataset을 읽지 않음
+- KNL-only와 SKL-only PBS script가 각각 지정 queue/resource만 사용
+- campaign source snapshot 뒤 원래 Git checkout을 바꿔도 generated worker script 경로가 불변
+- result bundle의 raw artifact가 shard archive로 모두 보존되고 member 제한을 통과
+- conda `multi`에서 ARCAS 전체 test 통과
+- 기존 누리온 Pilot이 끝날 때까지 원격 checkout과 campaign은 수정하지 않음
+
+### F. 로컬 검증 결과
+
+- 환경: `/home/users/sihyun/.conda/envs/multi/bin/python`
+- Tower VASP 단위시험: 26개 통과
+- ARCAS 전체 시험: 229개 통과
+- 12,000-task 임시 queue stress test:
+  - 등록 76.074초
+  - 한 worker가 12,000건을 연속 claim→done 처리 374.837초
+  - 최종 상태: pending 0, claimed 0, done 12,000, failed 0
+- 이 stress 시간은 VASP 없이 모든 atomic YAML·audit `fsync`를 연속 수행한 값입니다. 실제
+  task는 분 단위 VASP 계산 사이에 queue 전이가 한 번 있으므로 계산 처리량 병목은 아닙니다.
+
 > 최종 갱신: 2026-08-13
 > 상태: `energy_force` workflow 구현 및 로컬 회귀시험 완료, 실제 누리온 pilot 전
 > Legacy 참고 코드: `/home/users/sihyun/03_GEN/15_Tower_vasp_v3/02_Package_v3`

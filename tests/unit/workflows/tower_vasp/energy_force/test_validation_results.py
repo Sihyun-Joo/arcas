@@ -163,6 +163,13 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "attempt": 1,
         "worker_id": "worker",
         "pbs_job_id": "pbs",
+        "pbs_queue": "flat",
+        "compute_architecture": "knl",
+        "pbs_select": 1,
+        "mpiprocs_per_node": 64,
+        "ompthreads": 1,
+        "mpi_ranks": 64,
+        "compute_node_names": ["node-1"],
         "status": "success",
         "vasp_e0_eV": -10.0,
         "vasp_free_energy_eV": -10.1,
@@ -178,6 +185,8 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "vasp_version": "vasp.6.4.3",
         "return_code": 0,
         "walltime_s": 1.0,
+        "outcar_maximum_memory_kB": 1000.0,
+        "vasp_mpi_rank0_memory_kB": 900.0,
         "poscar_sha256": "1" * 64,
         "incar_sha256": "2" * 64,
         "kpoints_sha256": "3" * 64,
@@ -192,7 +201,13 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     repository.write_sevennet_results("prepare", [sevennet_row])
     repository.write_tasks("prepare", [task_row])
     repository.write_vasp_result_part("run", vasp_row)
-    queue = TowerVaspFileQueue(campaign)
+    artifact = campaign / "artifacts/task"
+    artifact.mkdir()
+    (artifact / "artifact_metadata.yaml").write_text("schema_version: 1\n")
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    )
     reference = TowerVaspTaskReference(
         task_id=task_id,
         frame_id=frame_id,

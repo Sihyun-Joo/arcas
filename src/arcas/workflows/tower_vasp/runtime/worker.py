@@ -22,6 +22,7 @@ from arcas.storage.vasp_validation_repository import (
     VaspValidationRepository,
     structure_from_prepared_frame_row,
 )
+from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
@@ -89,6 +90,67 @@ def _forces_in_arcas_order(forces_poscar, poscar_to_arcas) -> np.ndarray:
     restored = np.empty_like(forces)
     restored[mapping] = forces
     return restored
+
+
+def _execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
+    """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
+
+    PBS 밖의 단위시험은 ``local-unset``으로 명확히 표시합니다. PBS job에서는 빠진 환경
+    변수를 추정하지 않고 즉시 오류로 처리해 SKL/KNL 결과가 섞여도 출처를 잃지 않습니다.
+    """
+
+    pbs_job_id = os.environ.get("PBS_JOBID")
+    if pbs_job_id is None:
+        return {
+            "worker_id": worker_id,
+            "pbs_job_id": "local-unset",
+            "pbs_queue": "local-unset",
+            "compute_architecture": "local-unset",
+            "pbs_select": 1,
+            "mpiprocs_per_node": mpi_ranks,
+            "ompthreads": 1,
+            "mpi_ranks": mpi_ranks,
+            "compute_node_names": ["local-unset"],
+        }
+    required = {
+        "pbs_queue": "ARCAS_TOWER_VASP_QUEUE_NAME",
+        "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
+        "pbs_select": "ARCAS_TOWER_VASP_SELECT",
+        "mpiprocs_per_node": "ARCAS_TOWER_VASP_MPIPROCS_PER_NODE",
+        "ompthreads": "ARCAS_TOWER_VASP_OMPTHREADS",
+    }
+    missing = [name for name in required.values() if not os.environ.get(name)]
+    if missing:
+        raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
+    nodefile_value = os.environ.get("PBS_NODEFILE")
+    if not nodefile_value:
+        raise RuntimeError("PBS worker requires PBS_NODEFILE for compute-node provenance")
+    nodefile = Path(nodefile_value).expanduser().resolve()
+    if not nodefile.is_file():
+        raise FileNotFoundError(nodefile)
+    node_names = tuple(
+        dict.fromkeys(line.strip() for line in nodefile.read_text().splitlines() if line.strip())
+    )
+    if not node_names:
+        raise ValueError("PBS_NODEFILE contains no compute node names")
+    values = {
+        key: int(os.environ[environment_name])
+        for key, environment_name in required.items()
+        if key not in {"pbs_queue", "compute_architecture"}
+    }
+    if values["pbs_select"] != len(node_names):
+        raise ValueError("PBS select does not match unique PBS_NODEFILE node count")
+    if values["pbs_select"] * values["mpiprocs_per_node"] != mpi_ranks:
+        raise ValueError("PBS resources do not match worker MPI rank count")
+    return {
+        "worker_id": worker_id,
+        "pbs_job_id": str(pbs_job_id),
+        "pbs_queue": str(os.environ[required["pbs_queue"]]),
+        "compute_architecture": str(os.environ[required["compute_architecture"]]),
+        **values,
+        "mpi_ranks": mpi_ranks,
+        "compute_node_names": list(node_names),
+    }
 
 
 def _copy_or_gzip(source: Path, destination: Path, *, gzip_level: int | None) -> None:
@@ -180,15 +242,9 @@ def _successful_result_exists(
 ) -> bool:
     """result commit 뒤 queue update 전에 죽은 task의 성공 정본을 찾는다."""
 
-    table = repository.read_vasp_results()
-    if table.num_rows == 0:
+    row = repository.read_vasp_result_part(text_sha256(reference.task_id))
+    if row is None:
         return False
-    rows = [row for row in table.to_pylist() if row["task_id"] == reference.task_id]
-    if len(rows) > 1:
-        raise ValueError(f"duplicate successful VASP results for task {reference.task_id}")
-    if not rows:
-        return False
-    row = rows[0]
     if row["frame_id"] != reference.frame_id or row["status"] != "success":
         raise ValueError("existing VASP result identity/status is inconsistent")
     return True
@@ -204,20 +260,27 @@ def _run_claimed_task(
     runtime_snapshot: Mapping[str, Any],
     potcar_snapshot: Mapping[str, Any],
     mpi_ranks: int,
+    execution_provenance: Mapping[str, Any],
 ) -> None:
     """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
 
     if _successful_result_exists(repository, reference):
+        if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+            task_work_directory = campaign / "work" / text_sha256(reference.task_id)
+            if task_work_directory.exists():
+                shutil.rmtree(task_work_directory)
         queue.mark_done(reference, worker_id)
         return
     try:
-        row = repository.read_prepared_frame(reference.frame_id)
+        row = repository.read_prepared_frame(
+            reference.frame_id,
+            reference.input_part_reference,
+        )
         structure = structure_from_prepared_frame_row(row)
     except Exception as exc:
         raise TowerVaspWorkerError("input", False, exc) from exc
     run_id = make_run_id(reference.task_id, reference.attempt)
     task_key = text_sha256(reference.task_id)
-    run_key = text_sha256(run_id)
     work_directory = campaign / "work" / task_key / f"attempt-{reference.attempt:02d}"
     work_directory.mkdir(parents=True, exist_ok=False)
     try:
@@ -278,41 +341,54 @@ def _run_claimed_task(
             config.nurion.artifacts,
         )
         repository.write_vasp_result_part(
-        run_key,
-        {
-            "campaign_id": config.energy_force.campaign_id,
-            "task_id": reference.task_id,
-            "run_id": run_id,
-            "frame_id": reference.frame_id,
-            "attempt": reference.attempt,
-            "worker_id": worker_id,
-            "pbs_job_id": str(os.environ.get("PBS_JOBID", "local-unset")),
-            "status": "success",
-            "vasp_e0_eV": parsed.e0_energy_eV,
-            "vasp_free_energy_eV": parsed.free_energy_eV,
-            "vasp_e0_minus_free_energy_eV": parsed.e0_minus_free_energy_eV,
-            "forces_poscar_order_eV_A": forces_poscar.reshape(-1).tolist(),
-            "forces_arcas_order_eV_A": forces_arcas.reshape(-1).tolist(),
-            "poscar_to_arcas_atom_index": list(input_record.poscar_to_arcas_atom_index),
-            "arcas_to_poscar_atom_index": list(input_record.arcas_to_poscar_atom_index),
-            "source_to_comparison_cell_basis_permutation": list(
-                input_record.source_to_comparison_cell_basis_permutation
-            ),
-            "electronic_converged": parsed.electronic_converged,
-            "normal_termination": parsed.normal_termination,
-            "electronic_step_count": parsed.electronic_step_count,
-            "vasp_version": parsed.vasp_version,
-            "return_code": process.return_code,
-            "walltime_s": process.walltime_s,
-            "poscar_sha256": input_record.poscar_sha256,
-            "incar_sha256": input_record.incar_sha256,
-            "kpoints_sha256": input_record.kpoints_sha256,
-            "potcar_sha256": input_record.potcar_sha256,
-            "potcar_component_symbols": list(input_record.potcar_component_symbols),
-            "potcar_component_variants": list(input_record.potcar_component_variants),
-            "potcar_component_titles": list(input_record.potcar_component_titles),
-            "potcar_component_sha256": list(input_record.potcar_component_sha256),
-            "artifact_path": artifact.relative_to(campaign).as_posix(),
+            task_key,
+            {
+                "campaign_id": config.energy_force.campaign_id,
+                "task_id": reference.task_id,
+                "run_id": run_id,
+                "frame_id": reference.frame_id,
+                "attempt": reference.attempt,
+                **execution_provenance,
+                "status": "success",
+                "vasp_e0_eV": parsed.e0_energy_eV,
+                "vasp_free_energy_eV": parsed.free_energy_eV,
+                "vasp_e0_minus_free_energy_eV": parsed.e0_minus_free_energy_eV,
+                "forces_poscar_order_eV_A": forces_poscar.reshape(-1).tolist(),
+                "forces_arcas_order_eV_A": forces_arcas.reshape(-1).tolist(),
+                "poscar_to_arcas_atom_index": list(
+                    input_record.poscar_to_arcas_atom_index
+                ),
+                "arcas_to_poscar_atom_index": list(
+                    input_record.arcas_to_poscar_atom_index
+                ),
+                "source_to_comparison_cell_basis_permutation": list(
+                    input_record.source_to_comparison_cell_basis_permutation
+                ),
+                "electronic_converged": parsed.electronic_converged,
+                "normal_termination": parsed.normal_termination,
+                "electronic_step_count": parsed.electronic_step_count,
+                "vasp_version": parsed.vasp_version,
+                "return_code": process.return_code,
+                "walltime_s": process.walltime_s,
+                "outcar_maximum_memory_kB": parsed.outcar_maximum_memory_kB,
+                "vasp_mpi_rank0_memory_kB": parsed.vasp_mpi_rank0_memory_kB,
+                "poscar_sha256": input_record.poscar_sha256,
+                "incar_sha256": input_record.incar_sha256,
+                "kpoints_sha256": input_record.kpoints_sha256,
+                "potcar_sha256": input_record.potcar_sha256,
+                "potcar_component_symbols": list(
+                    input_record.potcar_component_symbols
+                ),
+                "potcar_component_variants": list(
+                    input_record.potcar_component_variants
+                ),
+                "potcar_component_titles": list(
+                    input_record.potcar_component_titles
+                ),
+                "potcar_component_sha256": list(
+                    input_record.potcar_component_sha256
+                ),
+                "artifact_path": artifact.relative_to(campaign).as_posix(),
             },
         )
     except Exception as exc:
@@ -323,6 +399,8 @@ def _run_claimed_task(
     ):
         if bool(config.nurion.artifacts[enabled_key]):
             (work_directory / name).unlink(missing_ok=True)
+    if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+        shutil.rmtree(campaign / "work" / task_key)
     queue.mark_done(reference, worker_id)
 
 
@@ -358,8 +436,12 @@ def run_tower_vasp_worker(
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
     repository = VaspValidationRepository.open_existing(campaign)
-    queue = TowerVaspFileQueue(campaign)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+    )
     runtime = _read_yaml_mapping(campaign / "provenance/runtime_snapshot.yaml")
+    verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
     try:
         mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
@@ -372,6 +454,7 @@ def run_tower_vasp_worker(
         tower_config.nurion.worker["minimum_remaining_walltime_s"]
     )
     maximum_attempts = int(tower_config.nurion.worker["maximum_attempts"])
+    execution = _execution_provenance(worker_id, mpi_ranks)
 
     for _ in range(maximum_tasks):
         if deadline is not None and deadline - time.time() < minimum_remaining:
@@ -390,6 +473,7 @@ def run_tower_vasp_worker(
                 runtime,
                 potcar,
                 mpi_ranks,
+                execution,
             )
         except Exception as exc:
             run_id = make_run_id(reference.task_id, reference.attempt)
@@ -411,6 +495,7 @@ def run_tower_vasp_worker(
                         "task_id": reference.task_id,
                         "frame_id": reference.frame_id,
                         "attempt": reference.attempt,
+                        **execution,
                         "retryable": retryable,
                         "exception_type": exception_type,
                         "message": str(exc),

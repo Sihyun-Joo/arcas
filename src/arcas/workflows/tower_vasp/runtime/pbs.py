@@ -155,6 +155,13 @@ def write_worker_pbs_script(
         [
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
+            f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
+            "export ARCAS_TOWER_VASP_ARCHITECTURE="
+            f"{shlex.quote(str(queue['architecture']))}",
+            f"export ARCAS_TOWER_VASP_SELECT={int(queue['select'])}",
+            "export ARCAS_TOWER_VASP_MPIPROCS_PER_NODE="
+            f"{int(queue['mpiprocs'])}",
+            f"export ARCAS_TOWER_VASP_OMPTHREADS={int(queue['ompthreads'])}",
             f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
             f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
@@ -216,6 +223,7 @@ def write_controller_pbs_script(
         [
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
+            f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
             f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
             " ".join(

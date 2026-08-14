@@ -122,7 +122,10 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     task_rows = build_vasp_task_rows(structures, config)
     repository.write_prepared_frames("prepare", frame_rows)
     repository.write_tasks("prepare", task_rows)
-    queue = TowerVaspFileQueue(campaign)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    )
     task = task_rows[0]
     queue.register(
         [
@@ -156,6 +159,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
             "mpi_launcher": "/usr/bin/true",
             "vasp_binary": "/usr/bin/true",
             "potcar_root": str(potcar_root),
+            "arcas_source_directory": str(tmp_path / "source"),
             "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
         },
         replace_existing=False,
@@ -186,6 +190,11 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         )
 
     monkeypatch.setattr(tower_vasp_worker, "run_vasp_single_point", fake_runner)
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "verify_arcas_source_snapshot",
+        lambda _path: {},
+    )
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "4")
     monkeypatch.delenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", raising=False)
     tower_vasp_worker.run_tower_vasp_worker(campaign, "worker-1", config)

@@ -54,6 +54,7 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     """controller/worker resource가 섞이지 않고 shell command가 token quoting된다."""
 
     queue = {
+        "architecture": "knl",
         "select": 2,
         "ncpus": 68,
         "mpiprocs": 64,

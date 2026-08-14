@@ -188,14 +188,22 @@ def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, mon
     write_atomic_yaml(
         config_path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "campaign_id": "energy-force-pilot-test",
             "input": {"reference_pool_directory": str(pool)},
             "selection": {
                 "datapoints_per_adsorbate": {"H": 1},
                 "selection_seed": 20260813,
+                "frame_ids_path": None,
             },
-            "nurion": {"config_path": str(config.nurion.source_path)},
+            "nurion": {
+                "config_path": str(config.nurion.source_path),
+                "worker_queues": [
+                    {"queue_name": "flat", "maximum_active_worker_jobs": 2}
+                ],
+                "maximum_tasks_per_worker": 10,
+            },
+            "storage": {"prepared_frames_per_part": 100},
             "output": {
                 "local_run_directory": str(tmp_path / "runs"),
                 "outgoing_directory": str(tmp_path / "outgoing"),

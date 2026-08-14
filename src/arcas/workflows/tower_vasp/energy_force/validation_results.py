@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import shutil
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -487,12 +489,95 @@ def _normal_metric_rows(
     return tuple(output)
 
 
+def _write_artifact_archive(
+    artifact_directories: Sequence[Path],
+    output_path: Path,
+) -> None:
+    """성공 artifact 묶음을 고정 경로·mtime·owner의 tar.gz 한 개로 보존한다."""
+
+    with output_path.open("xb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+            with tarfile.open(
+                fileobj=compressed,
+                mode="w",
+                format=tarfile.PAX_FORMAT,
+            ) as archive:
+                for root in artifact_directories:
+                    for path in (root, *sorted(root.rglob("*"))):
+                        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                            raise ValueError(f"unsupported success artifact type: {path}")
+                        relative = Path("artifacts") / path.relative_to(root.parent)
+                        info = archive.gettarinfo(str(path), arcname=relative.as_posix())
+                        info.uid = 0
+                        info.gid = 0
+                        info.uname = ""
+                        info.gname = ""
+                        info.mtime = 0
+                        if path.is_file():
+                            with path.open("rb") as source:
+                                archive.addfile(info, source)
+                        else:
+                            archive.addfile(info)
+
+
+def _pack_success_artifacts(
+    campaign: Path,
+    staged: Path,
+    tasks_per_archive: int,
+    expected_artifact_paths: Sequence[str],
+) -> None:
+    """task별 artifact directory를 YAML 크기로 묶어 filesystem file 수를 줄인다."""
+
+    source = campaign / "artifacts"
+    destination = staged / "artifact_archives"
+    destination.mkdir(exist_ok=True)
+    if any(destination.iterdir()):
+        raise FileExistsError(f"artifact archive directory is not empty: {destination}")
+    artifact_directories = tuple(sorted(path for path in source.iterdir() if path.is_dir()))
+    unexpected = [path.name for path in source.iterdir() if not path.is_dir()]
+    if unexpected:
+        raise ValueError(f"unexpected files in success artifact directory: {unexpected[:5]}")
+    expected = {
+        (campaign / relative).resolve()
+        for relative in expected_artifact_paths
+    }
+    actual = {path.resolve() for path in artifact_directories}
+    if actual != expected or any(
+        not path.is_relative_to(source.resolve()) for path in expected
+    ):
+        raise ValueError("successful VASP results and artifact directories do not match")
+    archive_records = []
+    for start in range(0, len(artifact_directories), tasks_per_archive):
+        members = artifact_directories[start : start + tasks_per_archive]
+        name = f"artifacts-{start // tasks_per_archive:05d}.tar.gz"
+        output = destination / name
+        _write_artifact_archive(members, output)
+        archive_records.append(
+            {
+                "archive": name,
+                "task_count": len(members),
+                "task_directory_names": [path.name for path in members],
+                "sha256": file_sha256(output),
+            }
+        )
+    write_atomic_yaml(
+        destination / "manifest.yaml",
+        {
+            "schema_version": 1,
+            "tasks_per_archive": tasks_per_archive,
+            "artifact_task_count": len(artifact_directories),
+            "archives": archive_records,
+        },
+        replace_existing=False,
+    )
+
+
 def _create_result_bundle(
     campaign: Path,
     output_tgz: Path,
     config: TowerVaspConfig,
 ) -> Path:
-    """raw work를 제외한 campaign snapshot을 검증된 deterministic tgz로 만든다."""
+    """raw work·per-task part를 compact한 뒤 검증된 deterministic tgz를 만든다."""
 
     temporary_parent = Path(
         tempfile.mkdtemp(prefix=".tower-vasp-result-", dir=campaign.parent)
@@ -502,7 +587,34 @@ def _create_result_bundle(
         shutil.copytree(
             campaign,
             staged,
-            ignore=shutil.ignore_patterns("work", "checksums.sha256", "finalization.yaml"),
+            ignore=shutil.ignore_patterns(
+                "work",
+                "checksums.sha256",
+                "finalization.yaml",
+                "artifacts",
+                "artifact_archives",
+                "vasp_parts",
+                "failure_parts",
+            ),
+        )
+        (staged / "artifacts").mkdir()
+        (staged / "artifact_archives").mkdir()
+        (staged / "work").mkdir()
+        (staged / "results/vasp_parts").mkdir()
+        (staged / "results/failure_parts").mkdir()
+        staged_repository = VaspValidationRepository.open_existing(staged)
+        source_repository = VaspValidationRepository.open_existing(campaign)
+        vasp_rows = source_repository.read_vasp_results().to_pylist()
+        if vasp_rows:
+            staged_repository.write_vasp_results("finalized", vasp_rows)
+        failure_rows = source_repository.read_failures().to_pylist()
+        if failure_rows:
+            staged_repository.write_failures("finalized", failure_rows)
+        _pack_success_artifacts(
+            campaign,
+            staged,
+            int(config.nurion.artifacts["tasks_per_archive"]),
+            [str(row["artifact_path"]) for row in vasp_rows],
         )
         return create_nurion_bundle(staged, output_tgz, config)
     finally:
@@ -525,7 +637,10 @@ def finalize_energy_force_validation(
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
     repository = VaspValidationRepository.open_existing(campaign)
-    queue = TowerVaspFileQueue(campaign)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+    )
     result_bundle = campaign.parent / f"{campaign.name}_result.tgz"
     finalization_path = campaign / "finalization.yaml"
     if finalization_path.is_file():

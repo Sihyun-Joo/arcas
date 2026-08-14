@@ -35,6 +35,7 @@ from arcas.workflows.tower_vasp.bundle import (
 from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     order_frame_rows,
     select_frame_rows_by_adsorbate,
+    select_frame_rows_by_ids,
 )
 from arcas.workflows.tower_vasp.configuration import (
     EnergyForceVaspBundleConfig,
@@ -291,8 +292,9 @@ def build_vasp_task_rows(
     config: TowerVaspConfig,
     *,
     campaign_id: str | None = None,
+    input_part_reference_by_frame_id: Mapping[str, str] | None = None,
 ):
-    """comparison structure마다 VASP static task/run ID를 한 번 고정한다."""
+    """comparison structure마다 VASP static task/run ID와 정확한 input part를 고정한다."""
 
     selected_campaign_id = config.energy_force.campaign_id if campaign_id is None else campaign_id
     if not selected_campaign_id:
@@ -301,6 +303,17 @@ def build_vasp_task_rows(
     for structure in structures:
         if structure.structure_id is None:
             raise ValueError("Tower VASP comparison structure requires structure_id")
+        if input_part_reference_by_frame_id is None:
+            input_part_reference = "inputs/prepared_frames/part-prepare.parquet"
+        else:
+            try:
+                input_part_reference = str(
+                    input_part_reference_by_frame_id[structure.structure_id]
+                )
+            except KeyError as exc:
+                raise ValueError(
+                    f"prepared-frame part is missing for {structure.structure_id}"
+                ) from exc
         task_id = make_calculation_id(
             structure.structure_id,
             CalculationTask.SINGLE_POINT_WITH_FORCES,
@@ -316,13 +329,40 @@ def build_vasp_task_rows(
                 "frame_id": structure.structure_id,
                 "vasp_protocol_id": config.vasp_protocol.protocol_id,
                 "attempt": 1,
-                "input_part_reference": (
-                    "inputs/prepared_frames/part-prepare.parquet#"
-                    f"frame_id={structure.structure_id}"
-                ),
+                "input_part_reference": input_part_reference,
             }
         )
     return tuple(rows)
+
+
+def _prepared_frame_part_plan(
+    rows: Sequence[Mapping[str, Any]],
+    rows_per_part: int,
+) -> tuple[tuple[str, tuple[dict[str, Any], ...]], ...]:
+    """prepared frame을 YAML 크기대로 나누고 part 이름을 결정론적으로 부여한다."""
+
+    if rows_per_part < 1:
+        raise ValueError("prepared frame rows_per_part must be positive")
+    ordered = order_frame_rows(rows)
+    return tuple(
+        (
+            f"prepare-{start // rows_per_part:05d}",
+            tuple(ordered[start : start + rows_per_part]),
+        )
+        for start in range(0, len(ordered), rows_per_part)
+    )
+
+
+def _load_explicit_frame_ids(path: Path) -> tuple[str, ...]:
+    """paired benchmark용 명시적 frame ID YAML을 엄격한 단일 schema로 읽는다."""
+
+    document = load_yaml_mapping(path)
+    if document.get("schema_version") != 1:
+        raise ValueError("explicit frame ID YAML requires schema_version: 1")
+    values = document.get("frame_ids")
+    if not isinstance(values, list):
+        raise ValueError("explicit frame ID YAML requires a frame_ids list")
+    return tuple(str(value) for value in values)
 
 
 def _write_vasp_bundle_config_snapshots(
@@ -340,6 +380,8 @@ def _write_vasp_bundle_config_snapshots(
     if any(destination.iterdir()):
         raise FileExistsError(f"config snapshot directory is not empty: {destination}")
     shutil.copyfile(bundle_config.source_path, destination / "bundle_config.yaml")
+    if bundle_config.frame_ids_path is not None:
+        shutil.copyfile(bundle_config.frame_ids_path, destination / "frame_ids.yaml")
 
     energy_document = load_yaml_mapping(tower_config.energy_force.source_path)
     energy_document["campaign_id"] = bundle_config.campaign_id
@@ -358,7 +400,6 @@ def _write_vasp_bundle_config_snapshots(
     )
 
     sources = {
-        "nurion.yaml": bundle_config.nurion_config_path,
         "oc20_rpbe_d3_static.yaml": tower_config.vasp_protocol.source_path,
         "execution.yaml": tower_config.calculation_source_path,
         "anomalies.yaml": tower_config.anomaly_source_path,
@@ -367,6 +408,24 @@ def _write_vasp_bundle_config_snapshots(
     }
     for name, source in sources.items():
         shutil.copyfile(source, destination / name)
+
+    # 공통 누리온 YAML은 site의 실제 resource/PBS 사실을 소유하고, 이번 bundle YAML은
+    # 어떤 worker queue를 몇 개 쓸지만 소유합니다. 두 책임을 여기서 한 번 합쳐 이후
+    # controller와 worker가 같은 immutable snapshot을 읽게 합니다.
+    nurion_document = load_yaml_mapping(bundle_config.nurion_config_path)
+    worker = nurion_document.get("worker")
+    if not isinstance(worker, dict):
+        raise ValueError("Nurion config has no worker mapping")
+    nurion_document["worker"] = {
+        **worker,
+        "queue_plan": [dict(item) for item in bundle_config.worker_queues],
+        "maximum_tasks_per_worker": bundle_config.maximum_tasks_per_worker,
+    }
+    write_atomic_yaml(
+        destination / "nurion.yaml",
+        nurion_document,
+        replace_existing=False,
+    )
     return {
         path.name: file_sha256(path)
         for path in sorted(destination.iterdir())
@@ -532,14 +591,30 @@ def _selected_bundle_rows(
     tuple[dict[str, Any], ...],
     tuple[dict[str, Any], ...],
     tuple[dict[str, Any], ...],
+    tuple[tuple[str, tuple[dict[str, Any], ...]], ...],
 ]:
     """고정 pool에서 표본을 고르고 세 table의 campaign ID를 새 ID로 맞춘다."""
 
-    selected_source_frames = select_frame_rows_by_adsorbate(
-        frame_rows,
-        bundle_config.datapoints_per_adsorbate,
-        bundle_config.selection_seed,
-    )
+    if bundle_config.frame_ids_path is None:
+        selected_source_frames = select_frame_rows_by_adsorbate(
+            frame_rows,
+            bundle_config.datapoints_per_adsorbate,
+            bundle_config.selection_seed,
+        )
+    else:
+        selected_source_frames = select_frame_rows_by_ids(
+            frame_rows,
+            _load_explicit_frame_ids(bundle_config.frame_ids_path),
+        )
+        selected_counts = Counter(
+            str(row["adsorbate"]) for row in selected_source_frames
+        )
+        if dict(selected_counts) != dict(bundle_config.datapoints_per_adsorbate):
+            raise ValueError(
+                "explicit frame IDs do not match datapoints_per_adsorbate: "
+                f"selected={dict(selected_counts)}, "
+                f"requested={dict(bundle_config.datapoints_per_adsorbate)}"
+            )
     selected_frames = tuple(
         {**row, "campaign_id": bundle_config.campaign_id}
         for row in selected_source_frames
@@ -555,12 +630,22 @@ def _selected_bundle_rows(
     structures = tuple(
         structure_from_prepared_frame_row(row) for row in selected_frames
     )
+    part_plan = _prepared_frame_part_plan(
+        selected_frames,
+        bundle_config.prepared_frames_per_part,
+    )
+    part_reference_by_frame_id = {
+        str(row["frame_id"]): f"inputs/prepared_frames/part-{part_name}.parquet"
+        for part_name, part_rows in part_plan
+        for row in part_rows
+    }
     tasks = build_vasp_task_rows(
         structures,
         tower_config,
         campaign_id=bundle_config.campaign_id,
+        input_part_reference_by_frame_id=part_reference_by_frame_id,
     )
-    return selected_frames, selected_results, tasks
+    return selected_frames, selected_results, tasks, part_plan
 
 
 def create_energy_force_vasp_bundle(
@@ -613,7 +698,7 @@ def create_energy_force_vasp_bundle(
         pool_manifest,
         pool_input_hashes,
     ) = _validate_reference_pool(bundle_config, source_tower_config)
-    selected_frames, selected_results, task_rows = _selected_bundle_rows(
+    selected_frames, selected_results, task_rows, prepared_frame_parts = _selected_bundle_rows(
         frame_rows,
         result_rows,
         bundle_config,
@@ -666,7 +751,8 @@ def create_energy_force_vasp_bundle(
                 staged_campaign / "configs/execution_batch_profiles.yaml"
             ),
         )
-        repository.write_prepared_frames("prepare", selected_frames)
+        for part_name, part_rows in prepared_frame_parts:
+            repository.write_prepared_frames(part_name, part_rows)
         repository.write_sevennet_results("prepare", selected_results)
         repository.write_tasks("prepare", task_rows)
 
@@ -753,9 +839,16 @@ def create_energy_force_vasp_bundle(
             },
             "sampling": {
                 "selection_policy": (
-                    "deterministic_per_adsorbate_without_replacement"
+                    "explicit_frame_ids"
+                    if bundle_config.frame_ids_path is not None
+                    else "deterministic_per_adsorbate_without_replacement"
                 ),
                 "selection_seed": bundle_config.selection_seed,
+                "frame_ids_source_sha256": (
+                    None
+                    if bundle_config.frame_ids_path is None
+                    else file_sha256(bundle_config.frame_ids_path)
+                ),
                 "requested_datapoints_per_adsorbate": dict(
                     bundle_config.datapoints_per_adsorbate
                 ),

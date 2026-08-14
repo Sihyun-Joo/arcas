@@ -15,6 +15,7 @@ from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     partition_frame_rows,
     select_energy_force_frames,
     select_frame_rows_by_adsorbate,
+    select_frame_rows_by_ids,
 )
 from arcas.workflows.tower_vasp.configuration import EnergyForceValidationConfig
 
@@ -207,6 +208,9 @@ def test_frame_pool_partition_and_adsorbate_subset_are_reproducible() -> None:
     }
     assert sum(row["adsorbate"] == "H" for row in subset) == 3
     assert sum(row["adsorbate"] == "O" for row in subset) == 2
+
+    explicit = select_frame_rows_by_ids(rows, ["O-04", "H-02"])
+    assert [row["frame_id"] for row in explicit] == ["O-04", "H-02"]
 
 
 def test_frame_id_contains_source_and_trajectory_campaign() -> None:

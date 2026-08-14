@@ -7,6 +7,7 @@ from typing import Any, Mapping, Sequence
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import yaml
 
 from arcas.storage.parquet_parts import read_dataset, write_part
@@ -133,6 +134,13 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("attempt", pa.int16()),
         ("worker_id", pa.string()),
         ("pbs_job_id", pa.string()),
+        ("pbs_queue", pa.string()),
+        ("compute_architecture", pa.string()),
+        ("pbs_select", pa.int16()),
+        ("mpiprocs_per_node", pa.int16()),
+        ("ompthreads", pa.int16()),
+        ("mpi_ranks", pa.int32()),
+        ("compute_node_names", _LIST_TEXT),
         ("status", pa.string()),
         ("vasp_e0_eV", pa.float64()),
         ("vasp_free_energy_eV", pa.float64()),
@@ -148,6 +156,8 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("vasp_version", pa.string()),
         ("return_code", pa.int32()),
         ("walltime_s", pa.float64()),
+        ("outcar_maximum_memory_kB", pa.float64()),
+        ("vasp_mpi_rank0_memory_kB", pa.float64()),
         ("poscar_sha256", pa.string()),
         ("incar_sha256", pa.string()),
         ("kpoints_sha256", pa.string()),
@@ -158,7 +168,7 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("potcar_component_sha256", _LIST_TEXT),
         ("artifact_path", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_results_v1"},
+    metadata={b"schema_name": b"arcas_tower_vasp_results_v2"},
 )
 
 FAILURE_SCHEMA = pa.schema(
@@ -168,12 +178,21 @@ FAILURE_SCHEMA = pa.schema(
         ("task_id", pa.string()),
         ("frame_id", pa.string()),
         ("attempt", pa.int16()),
+        ("worker_id", pa.string()),
+        ("pbs_job_id", pa.string()),
+        ("pbs_queue", pa.string()),
+        ("compute_architecture", pa.string()),
+        ("pbs_select", pa.int16()),
+        ("mpiprocs_per_node", pa.int16()),
+        ("ompthreads", pa.int16()),
+        ("mpi_ranks", pa.int32()),
+        ("compute_node_names", _LIST_TEXT),
         ("retryable", pa.bool_()),
         ("exception_type", pa.string()),
         ("message", pa.string()),
         ("work_path", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_failures_v1"},
+    metadata={b"schema_name": b"arcas_tower_vasp_failures_v2"},
 )
 
 ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
@@ -264,7 +283,10 @@ class VaspValidationRepository:
         "inputs/tasks",
     )
     _COMMON_DIRECTORIES = (
-        "queue/task_claims",
+        "queue/pending",
+        "queue/claimed",
+        "queue/done",
+        "queue/failed",
         "queue/worker_logs",
         "results/vasp_parts",
         "results/failure_parts",
@@ -273,10 +295,12 @@ class VaspValidationRepository:
         "results/anomaly_audit",
         "work",
         "artifacts",
+        "artifact_archives",
         "reports",
         "provenance",
         "launchers",
         "configs",
+        "runtime",
     )
 
     def __init__(
@@ -395,14 +419,31 @@ class VaspValidationRepository:
             PREPARED_FRAME_SCHEMA,
         )
 
-    def read_prepared_frame(self, frame_id: str) -> dict[str, Any]:
-        """frame ID 하나와 정확히 일치하는 prepared row를 반환한다."""
+    def read_prepared_frame(
+        self,
+        frame_id: str,
+        input_part_reference: str,
+    ) -> dict[str, Any]:
+        """task가 명시한 prepared-frame part 하나에서 정확한 row를 반환한다.
 
-        table = self.read_prepared_frames()
+        12,000-row 전체 dataset을 task마다 다시 읽지 않도록 task table의 part reference를
+        권위 경로로 사용합니다. 경로가 prepared-frame directory를 벗어나면 읽기 전에
+        거부하여 bundle 내부 path traversal도 막습니다.
+        """
+
+        relative = Path(str(input_part_reference))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("prepared-frame part reference must be bundle-relative")
+        directory = (self.campaign_directory / self._prepared_frames_directory).resolve()
+        part = (self.campaign_directory / relative).resolve()
+        if not part.is_relative_to(directory) or not part.is_file():
+            raise FileNotFoundError(f"prepared-frame part is outside/missing: {relative}")
+        table = pq.read_table(part, schema=PREPARED_FRAME_SCHEMA)
         selected = table.filter(pc.equal(table["frame_id"], frame_id))
         if selected.num_rows != 1:
             raise ValueError(
-                f"prepared frame lookup requires one row for {frame_id!r}; found={selected.num_rows}"
+                "prepared frame lookup requires one row for "
+                f"{frame_id!r}; found={selected.num_rows}"
             )
         return selected.to_pylist()[0]
 
@@ -438,6 +479,30 @@ class VaspValidationRepository:
 
         return self._write("results/vasp_parts", VASP_RESULT_SCHEMA, part_name, [row])
 
+    def write_vasp_results(self, part_name: str, rows) -> Path:
+        """finalize 시 성공 결과 여러 건을 동일 schema의 compact part로 쓴다."""
+
+        return self._write("results/vasp_parts", VASP_RESULT_SCHEMA, part_name, rows)
+
+    def vasp_result_part_path(self, part_name: str) -> Path:
+        """task ID에서 정한 성공 result part의 예상 경로를 반환한다."""
+
+        from arcas.storage.parquet_parts import validate_part_name
+
+        validate_part_name(part_name)
+        return self.campaign_directory / "results/vasp_parts" / f"part-{part_name}.parquet"
+
+    def read_vasp_result_part(self, part_name: str) -> dict[str, Any] | None:
+        """전체 result dataset을 스캔하지 않고 예상 part 한 건만 읽는다."""
+
+        path = self.vasp_result_part_path(part_name)
+        if not path.is_file():
+            return None
+        table = pq.read_table(path, schema=VASP_RESULT_SCHEMA)
+        if table.num_rows != 1:
+            raise ValueError(f"VASP result part must contain one row: {path}")
+        return table.to_pylist()[0]
+
     def read_vasp_results(self) -> pa.Table:
         """성공한 VASP result part 전체를 읽는다."""
 
@@ -447,6 +512,11 @@ class VaspValidationRepository:
         """worker attempt 하나의 stage/retry 실패 record를 새 part로 쓴다."""
 
         return self._write("results/failure_parts", FAILURE_SCHEMA, part_name, [row])
+
+    def write_failures(self, part_name: str, rows) -> Path:
+        """finalize 시 attempt 실패 여러 건을 동일 schema의 compact part로 쓴다."""
+
+        return self._write("results/failure_parts", FAILURE_SCHEMA, part_name, rows)
 
     def read_failures(self) -> pa.Table:
         """모든 attempt failure part를 읽어 audit 분모를 보존한다."""

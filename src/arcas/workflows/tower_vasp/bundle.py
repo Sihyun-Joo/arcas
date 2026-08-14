@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -104,6 +106,119 @@ def git_remote_repository_name(remote_url: str) -> str:
     if len(pieces) < 2:
         raise ValueError(f"cannot identify Git repository from remote: {remote_url!r}")
     return "/".join(pieces[-2:])
+
+
+def verify_arcas_source_snapshot(
+    source_directory: str | Path,
+) -> dict[str, object]:
+    """campaign source snapshot의 파일 집합과 모든 SHA256을 다시 검사한다."""
+
+    source = Path(source_directory).expanduser().resolve()
+    metadata_path = source.parent / "arcas_source_snapshot.yaml"
+    if not source.is_dir() or not metadata_path.is_file():
+        raise FileNotFoundError(source if not source.is_dir() else metadata_path)
+    metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    entries = metadata.get("file_sha256") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("schema_version") != 1
+        or not isinstance(entries, dict)
+    ):
+        raise ValueError("invalid ARCAS runtime source snapshot metadata")
+    actual_files = {
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*")
+        if path.is_file()
+    }
+    if actual_files != set(entries):
+        raise RuntimeError("ARCAS runtime source snapshot has wrong files")
+    for relative, expected in entries.items():
+        if file_sha256(source / relative) != expected:
+            raise RuntimeError(f"ARCAS runtime source file changed: {relative}")
+    canonical = "\n".join(f"{name}\0{entries[name]}" for name in sorted(entries))
+    actual_tree = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if actual_tree != metadata.get("source_tree_sha256"):
+        raise RuntimeError("ARCAS runtime source tree hash is inconsistent")
+    return metadata
+
+
+def copy_arcas_source_snapshot(
+    repository_directory: str | Path,
+    destination_directory: str | Path,
+    *,
+    expected_commit: str,
+) -> tuple[Path, dict[str, str]]:
+    """검증된 commit의 Git-tracked ``src/arcas``만 campaign runtime에 고정한다.
+
+    누리온 clone을 계산 도중 ``git pull``하면 이미 제출된 PBS job도 새 코드를 import할 수
+    있습니다. Controller/worker는 이 snapshot만 PYTHONPATH로 사용하므로 campaign 시작 뒤
+    live checkout 변경과 분리됩니다.
+    """
+
+    repository = Path(repository_directory).expanduser().resolve()
+    destination = Path(destination_directory).expanduser().resolve()
+    identity = read_clean_arcas_git_identity(repository)
+    if identity["commit"] != expected_commit:
+        raise RuntimeError("ARCAS source snapshot commit differs from campaign manifest")
+    completed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "src/arcas"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    relative_paths = tuple(
+        Path(value.decode("utf-8"))
+        for value in completed.stdout.split(b"\0")
+        if value
+    )
+    if not relative_paths:
+        raise RuntimeError("Git has no tracked src/arcas files")
+    entries = {
+        path.relative_to("src").as_posix(): file_sha256(repository / path)
+        for path in relative_paths
+    }
+    canonical = "\n".join(f"{name}\0{entries[name]}" for name in sorted(entries))
+    tree_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    metadata = {
+        "schema_version": 1,
+        "commit": expected_commit,
+        "source_tree_sha256": tree_sha256,
+        "file_sha256": entries,
+    }
+    metadata_path = destination.parent / "arcas_source_snapshot.yaml"
+    if destination.is_dir():
+        if metadata_path.is_file():
+            existing = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+            if existing != metadata:
+                raise RuntimeError("existing ARCAS runtime source snapshot has changed")
+        else:
+            from arcas.storage import write_atomic_yaml
+
+            write_atomic_yaml(metadata_path, metadata, replace_existing=False)
+        verify_arcas_source_snapshot(destination)
+        return destination, entries
+    if destination.exists() or metadata_path.exists():
+        raise RuntimeError("ARCAS runtime source snapshot is incomplete")
+    temporary = Path(
+        tempfile.mkdtemp(prefix=".arcas-source-", dir=destination.parent)
+    )
+    try:
+        for source_relative in relative_paths:
+            relative = source_relative.relative_to("src")
+            target = temporary / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repository / source_relative, target)
+        for relative, digest in entries.items():
+            if file_sha256(temporary / relative) != digest:
+                raise RuntimeError(f"ARCAS source changed while copying: {relative}")
+        os.replace(temporary, destination)
+        from arcas.storage import write_atomic_yaml
+
+        write_atomic_yaml(metadata_path, metadata, replace_existing=False)
+    except Exception:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return destination, entries
 
 
 def _campaign_files(campaign_directory: Path) -> tuple[Path, ...]:

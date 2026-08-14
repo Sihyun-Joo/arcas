@@ -94,7 +94,10 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
     state = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert state["status"] == "submitted"
     assert state["controller_job_id"] == "12345.server"
-    assert TowerVaspFileQueue(campaign).counts()["total"] == 1
+    assert TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    ).counts()["total"] == 1
     assert (campaign / "launchers/controller-00001.pbs").is_file()
 
 

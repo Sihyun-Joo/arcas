@@ -67,4 +67,5 @@ class VaspSinglePointResult:
     electronic_converged: bool
     normal_termination: bool
     vasp_version: str
-
+    outcar_maximum_memory_kB: float | None
+    vasp_mpi_rank0_memory_kB: float | None

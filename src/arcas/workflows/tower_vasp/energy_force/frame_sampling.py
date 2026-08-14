@@ -203,6 +203,28 @@ def select_frame_rows_by_adsorbate(
     return tuple(selected)
 
 
+def select_frame_rows_by_ids(
+    rows: Sequence[Mapping[str, Any]],
+    frame_ids: Sequence[str],
+) -> tuple[dict[str, Any], ...]:
+    """명시한 frame ID를 입력 순서 그대로, 누락·중복 없이 선택한다.
+
+    KNL/SKL처럼 같은 구조를 1:1 비교할 때 seed 재추첨은 충분하지 않습니다. 이 함수는
+    첫 campaign에서 고정한 ID 목록 자체를 다음 campaign의 입력으로 사용하게 합니다.
+    """
+
+    requested = tuple(str(value) for value in frame_ids)
+    if not requested or any(not value for value in requested):
+        raise ValueError("explicit frame_ids must contain non-empty strings")
+    if len(requested) != len(set(requested)):
+        raise ValueError("explicit frame_ids contain duplicates")
+    available = {str(row["frame_id"]): dict(row) for row in order_frame_rows(rows)}
+    missing = [frame_id for frame_id in requested if frame_id not in available]
+    if missing:
+        raise ValueError(f"explicit frame_ids are missing from ReferencePool: {missing[:5]}")
+    return tuple(available[frame_id] for frame_id in requested)
+
+
 def select_energy_force_frames(
     repository: AdsorptionTrajectoryRepository,
     validation_config: EnergyForceValidationConfig,

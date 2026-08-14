@@ -17,6 +17,7 @@ from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
+    copy_arcas_source_snapshot,
     extract_nurion_bundle,
     find_arcas_git_repository,
     git_remote_repository_name,
@@ -91,6 +92,11 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
     from ase.data import chemical_symbols
 
     arcas_repository, arcas_git = _verified_arcas_checkout(campaign)
+    source_snapshot, _source_entries = copy_arcas_source_snapshot(
+        arcas_repository,
+        campaign / "runtime/arcas_source",
+        expected_commit=str(arcas_git["commit"]),
+    )
     configured_python = _required_executable(
         str(config.nurion.runtime["python_executable"]), "Python"
     )
@@ -159,7 +165,7 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         "python_prefix": sys.prefix,
         "arcas_version": importlib.metadata.version("arcas"),
         "arcas_repository_directory": str(arcas_repository),
-        "arcas_source_directory": str(arcas_repository / "src"),
+        "arcas_source_directory": str(source_snapshot),
         "arcas_git": arcas_git,
         "vasp_binary": str(vasp_binary),
         "vasp_binary_sha256": file_sha256(vasp_binary),
@@ -197,7 +203,7 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
     return runtime_snapshot
 
 
-def _register_bundle_tasks(campaign: Path) -> None:
+def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     """입력 task table을 file queue에 정확히 한 번 등록한다."""
 
     from arcas.workflows.tower_vasp.runtime.task_queue import (
@@ -205,9 +211,10 @@ def _register_bundle_tasks(campaign: Path) -> None:
         TowerVaspTaskReference,
     )
 
-    queue = TowerVaspFileQueue(campaign)
-    if queue.counts()["total"]:
-        return
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    )
     repository = VaspValidationRepository.open_existing(campaign)
     references = [
         TowerVaspTaskReference(
@@ -227,7 +234,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
 
     from arcas.workflows.tower_vasp.runtime.controller import (
         make_tower_vasp_job_name,
-        select_nurion_queue,
+        select_nurion_controller_queue,
     )
     from arcas.workflows.tower_vasp.runtime.pbs import (
         query_nurion_jobs,
@@ -238,7 +245,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
     campaign = Path(campaign_directory).expanduser().resolve()
     config = load_bundled_tower_vasp_config(campaign)
     runtime = _nurion_preflight(campaign, config)
-    _register_bundle_tasks(campaign)
+    _register_bundle_tasks(campaign, config)
     submission_path = campaign / "submission.yaml"
     maximum_name = int(config.nurion.pbs["job_name_maximum_length"])
     job_name = make_tower_vasp_job_name(
@@ -288,7 +295,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
         raise RuntimeError(f"Tower VASP submission is not resumable: {state.get('status')}")
 
     jobs = query_nurion_jobs(str(runtime["qstat_executable"]), user=getpass.getuser())
-    selected_queue = select_nurion_queue(jobs, config)
+    selected_queue = select_nurion_controller_queue(jobs, config)
     if selected_queue is None:
         raise RuntimeError("no configured Nurion queue has room for the controller")
     launch_claim = campaign / "queue/submission_claim"

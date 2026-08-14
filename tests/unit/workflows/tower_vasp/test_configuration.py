@@ -53,14 +53,22 @@ def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path
     write_atomic_yaml(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "campaign_id": "pilot-v1",
             "input": {"reference_pool_directory": "pool"},
             "selection": {
                 "datapoints_per_adsorbate": {"H": 2},
                 "selection_seed": 7,
+                "frame_ids_path": None,
             },
-            "nurion": {"config_path": str(source_config.nurion.source_path)},
+            "nurion": {
+                "config_path": str(source_config.nurion.source_path),
+                "worker_queues": [
+                    {"queue_name": "flat", "maximum_active_worker_jobs": 2}
+                ],
+                "maximum_tasks_per_worker": 10,
+            },
+            "storage": {"prepared_frames_per_part": 100},
             "output": {
                 "local_run_directory": "runs",
                 "outgoing_directory": "outgoing",

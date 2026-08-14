@@ -18,6 +18,13 @@ _FORCE_ROW = re.compile(
 )
 _VASP_VERSION = re.compile(r"\bvasp\.([0-9][^\s]*)", re.IGNORECASE)
 _ITERATION = re.compile(r"\bIteration\s+\d+\s*\(\s*\d+\s*\)", re.IGNORECASE)
+_MAXIMUM_MEMORY_KB = re.compile(
+    r"Maximum memory used\s*\(kb\)\s*:\s*([-+0-9.Ee]+)", re.IGNORECASE
+)
+_MPI_RANK0_MEMORY_KB = re.compile(
+    r"total amount of memory used by VASP MPI-rank0\s+([-+0-9.Ee]+)\.?\s*kBytes",
+    re.IGNORECASE,
+)
 
 
 def _parse_final_oszicar(path: Path) -> tuple[float, float]:
@@ -40,7 +47,15 @@ def _parse_final_oszicar(path: Path) -> tuple[float, float]:
 def _parse_outcar(
     path: Path,
     expected_natoms: int,
-) -> tuple[tuple[tuple[float, float, float], ...], int, bool, bool, str]:
+) -> tuple[
+    tuple[tuple[float, float, float], ...],
+    int,
+    bool,
+    bool,
+    str,
+    float | None,
+    float | None,
+]:
     """OUTCAR를 한 번 streaming해 마지막 force와 수렴/종료 근거를 읽는다."""
 
     if not path.is_file():
@@ -52,10 +67,18 @@ def _parse_outcar(
     convergence_message_count = 0
     normal_termination = False
     version: str | None = None
+    maximum_memory_kB: float | None = None
+    mpi_rank0_memory_kB: float | None = None
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
             lower = line.lower()
+            maximum_memory_match = _MAXIMUM_MEMORY_KB.search(line)
+            if maximum_memory_match:
+                maximum_memory_kB = float(maximum_memory_match.group(1))
+            mpi_rank0_memory_match = _MPI_RANK0_MEMORY_KB.search(line)
+            if mpi_rank0_memory_match:
+                mpi_rank0_memory_kB = float(mpi_rank0_memory_match.group(1))
             if version is None:
                 match = _VASP_VERSION.search(line)
                 if match:
@@ -102,6 +125,8 @@ def _parse_outcar(
         last_electronic_converged is True,
         normal_termination,
         version or "unknown",
+        maximum_memory_kB,
+        mpi_rank0_memory_kB,
     )
 
 
@@ -144,7 +169,15 @@ def parse_vasp_single_point(
     if not directory.is_dir():
         raise FileNotFoundError(directory)
     free_energy, e0_energy = _parse_final_oszicar(directory / "OSZICAR")
-    forces, step_count, converged, normal, version = _parse_outcar(
+    (
+        forces,
+        step_count,
+        converged,
+        normal,
+        version,
+        maximum_memory_kB,
+        mpi_rank0_memory_kB,
+    ) = _parse_outcar(
         directory / "OUTCAR",
         expected_natoms,
     )
@@ -161,4 +194,6 @@ def parse_vasp_single_point(
         electronic_converged=True,
         normal_termination=True,
         vasp_version=version,
+        outcar_maximum_memory_kB=maximum_memory_kB,
+        vasp_mpi_rank0_memory_kB=mpi_rank0_memory_kB,
     )
