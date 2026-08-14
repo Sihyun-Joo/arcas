@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
+from typing import Any, Mapping
 
 import yaml
 
@@ -313,7 +314,7 @@ def verify_nurion_bundle(
         "manifest.yaml",
         "configs/bundle_config.yaml",
         "configs/energy_force.yaml",
-        "configs/nurion.yaml",
+        "configs/nurion_template.yaml",
         "configs/oc20_rpbe_d3_static.yaml",
         "configs/execution.yaml",
         "configs/anomalies.yaml",
@@ -464,8 +465,15 @@ def _safe_member_path(member_name: str) -> PurePosixPath:
 def extract_nurion_bundle(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
+    *,
+    bundle_validation: Mapping[str, Any] | None = None,
 ) -> Path:
-    """tgz를 path traversal/link/size 검사 후 새 campaign directory에만 푼다."""
+    """tgz를 path traversal/link/size 검사 후 새 campaign directory에만 푼다.
+
+    누리온 공개 제출은 archive 내부 값을 신뢰하지 않고 사용자가 지정한 외부 runtime YAML의
+    bundle-validation 한도를 전달합니다. None fallback은 현재 서버에서 방금 만든 bundle을
+    다시 여는 자체 검증에만 사용합니다.
+    """
 
     bundle = Path(bundle_path).expanduser().resolve()
     parent = Path(campaign_parent_directory).expanduser().resolve()
@@ -482,26 +490,33 @@ def extract_nurion_bundle(
         for member in members:
             if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
                 raise ValueError(f"unsupported archive member type: {member.name}")
-        nurion_members = [
+        template_members = [
             member
             for member, path in zip(members, safe_paths, strict=True)
-            if tuple(path.parts[-2:]) == ("configs", "nurion.yaml")
+            if tuple(path.parts[-2:]) == ("configs", "nurion_template.yaml")
         ]
-        if len(nurion_members) != 1:
-            raise ValueError("archive requires exactly one configs/nurion.yaml")
-        nurion_member = nurion_members[0]
-        if nurion_member.size > _BOOTSTRAP_NURION_YAML_MAX_BYTES:
-            raise ValueError("bundled nurion.yaml exceeds bootstrap size limit")
-        handle = archive.extractfile(nurion_member)
-        if handle is None:
-            raise ValueError("cannot read bundled nurion.yaml")
-        nurion_document = yaml.safe_load(handle.read().decode("utf-8"))
+        if len(template_members) != 1:
+            raise ValueError(
+                "archive requires exactly one configs/nurion_template.yaml"
+            )
         try:
-            limits = nurion_document["bundle_validation"]
+            if bundle_validation is None:
+                template_member = template_members[0]
+                if template_member.size > _BOOTSTRAP_NURION_YAML_MAX_BYTES:
+                    raise ValueError(
+                        "bundled Nurion template exceeds bootstrap size limit"
+                    )
+                handle = archive.extractfile(template_member)
+                if handle is None:
+                    raise ValueError("cannot read bundled Nurion template")
+                template_document = yaml.safe_load(handle.read().decode("utf-8"))
+                limits = template_document["bundle_validation"]
+            else:
+                limits = bundle_validation
             maximum_members = int(limits["maximum_archive_members"])
             maximum_bytes = int(limits["maximum_uncompressed_bytes"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("bundled nurion.yaml has invalid archive limits") from exc
+            raise ValueError("Nurion bundle-validation limits are invalid") from exc
         if len(members) > maximum_members:
             raise ValueError("archive member count exceeds bundled Nurion limit")
         if sum(member.size for member in members if member.isfile()) > maximum_bytes:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -93,3 +94,29 @@ def test_runner_timeout_stops_process(tmp_path) -> None:
             poll_interval_s=0.01,
             termination_grace_s=0.01,
         )
+
+
+def test_runner_timeout_stops_mpi_child_process_group(tmp_path) -> None:
+    """launcher timeout이 부모만 죽이고 계산 rank를 고아 process로 남기지 않는다."""
+
+    marker = tmp_path / "orphan-child-finished"
+    child_code = (
+        "import pathlib,time; "
+        "time.sleep(0.2); "
+        f"pathlib.Path({str(marker)!r}).write_text('orphan')"
+    )
+    launcher_code = (
+        "import subprocess,sys,time; "
+        f"subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
+        "time.sleep(5)"
+    )
+    with pytest.raises(TimeoutError):
+        run_vasp_single_point(
+            [sys.executable, "-c", launcher_code],
+            tmp_path,
+            timeout_s=0.05,
+            poll_interval_s=0.01,
+            termination_grace_s=0.01,
+        )
+    time.sleep(0.3)
+    assert not marker.exists()

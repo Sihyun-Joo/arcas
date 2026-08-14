@@ -15,7 +15,7 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
 from arcas.workflows.tower_vasp.runtime.submission import (
-    load_bundled_tower_vasp_config,
+    load_campaign_tower_vasp_config,
     run_energy_force_validation,
     submit_energy_force_validation_campaign,
 )
@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         submit_bundle.add_argument("--bundle", required=True)
         submit_bundle.add_argument("--campaign-parent", required=True)
+        submit_bundle.add_argument("--nurion-config", required=True)
     arguments = parser.parse_args(arguments_list)
     if arguments.command == "create-bundle":
         print(create_energy_force_vasp_bundle(config_path=arguments.config))
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             run_energy_force_validation(
                 arguments.bundle,
                 arguments.campaign_parent,
+                arguments.nurion_config,
             )
         )
         return 0
@@ -73,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "_submit":
         submit_energy_force_validation_campaign(campaign)
         return 0
-    config = load_bundled_tower_vasp_config(campaign)
+    config = load_campaign_tower_vasp_config(campaign)
     if arguments.command == "_worker":
         run_tower_vasp_worker(campaign, arguments.worker_id, config)
         return 0

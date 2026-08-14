@@ -7,9 +7,10 @@ import yaml
 
 import arcas.workflows.tower_vasp.runtime.submission as energy_force_run
 import arcas.workflows.tower_vasp.runtime.pbs as tower_vasp_pbs
+from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.configuration import NurionConfig, TowerVaspConfig
 from arcas.workflows.tower_vasp.runtime.controller import make_tower_vasp_job_name
 from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
 
@@ -33,7 +34,7 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     )
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion.yaml": config.nurion.source_path,
+        "nurion_template.yaml": config.nurion.source_path,
         "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -42,6 +43,7 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     }
     for name, source in sources.items():
         shutil.copyfile(source, campaign / "configs" / name)
+    shutil.copyfile(config.nurion.source_path, campaign / "runtime/nurion.yaml")
     repository.write_tasks(
         "prepare",
         [
@@ -170,3 +172,68 @@ def test_nurion_checkout_rejects_a_different_git_commit(tmp_path, monkeypatch) -
 
     with pytest.raises(RuntimeError, match="commit does not match"):
         energy_force_run._verified_arcas_checkout(campaign)
+
+
+def test_external_nurion_yaml_is_fixed_byte_exactly_for_campaign(tmp_path) -> None:
+    """외부 YAML은 최초 제출 때 고정되고 같은 campaign의 정책 교체를 거부한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    (campaign / "runtime/nurion.yaml").unlink()
+    external = tmp_path / "tower_vasp_nurion.yaml"
+    shutil.copyfile(config.nurion.source_path, external)
+
+    snapshot = energy_force_run._snapshot_nurion_config(
+        campaign,
+        NurionConfig.from_yaml(external),
+    )
+    target = campaign / "runtime/nurion.yaml"
+    assert target.read_bytes() == external.read_bytes()
+    assert snapshot.source_sha256 == file_sha256(external)
+
+    changed = yaml.safe_load(external.read_text())
+    changed["controller"]["walltime"] = "11:00:00"
+    write_atomic_yaml(external, changed, replace_existing=True)
+    with pytest.raises(RuntimeError, match="different Nurion"):
+        energy_force_run._snapshot_nurion_config(
+            campaign,
+            NurionConfig.from_yaml(external),
+        )
+
+
+def test_public_submission_uses_trusted_external_archive_limits(
+    tmp_path, monkeypatch
+) -> None:
+    """archive 해제 상한은 tgz 내부 template이 아니라 명시한 누리온 YAML에서 가져온다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = tmp_path / "campaign"
+    observed = {}
+
+    def fake_extract(bundle, parent, *, bundle_validation):
+        observed["limits"] = dict(bundle_validation)
+        return campaign
+
+    monkeypatch.setattr(energy_force_run, "extract_nurion_bundle", fake_extract)
+    monkeypatch.setattr(
+        energy_force_run,
+        "_verified_arcas_checkout",
+        lambda _campaign: None,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_snapshot_nurion_config",
+        lambda _campaign, source_config: source_config,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "submit_energy_force_validation_campaign",
+        lambda _campaign: _campaign,
+    )
+
+    assert energy_force_run.run_energy_force_validation(
+        tmp_path / "bundle.tgz",
+        tmp_path,
+        config.nurion.source_path,
+    ) == campaign
+    assert observed["limits"] == dict(config.nurion.bundle_validation)

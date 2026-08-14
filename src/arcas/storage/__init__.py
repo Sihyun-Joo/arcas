@@ -13,7 +13,7 @@ from arcas.storage.adsorption_manifest import (
     AdsorptionManifestRepository,
     ManifestEntry,
 )
-from arcas.storage.atomic_documents import write_atomic_yaml
+from arcas.storage.atomic_documents import copy_atomic_file, write_atomic_yaml
 from arcas.storage.bulk_repository import AseBulkRepository
 from arcas.storage.calculation_repository import CalculationRunRepository, StoredRun
 from arcas.storage.fingerprints import atoms_fingerprint
@@ -41,6 +41,7 @@ __all__ = [
     "default_adsorbate_database_path",
     "default_reference_energy_path",
     "CalculationRunRepository",
+    "copy_atomic_file",
     "HullReferenceEntry",
     "HullReferenceRepository",
     "LEGACY_MIXED_PBC",

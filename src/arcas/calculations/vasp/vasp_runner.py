@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import time
 from collections.abc import Callable, Sequence
@@ -15,6 +17,34 @@ def _utc_now_text() -> str:
     """timezone이 명시된 ISO-8601 UTC 시각을 반환한다."""
 
     return datetime.now(timezone.utc).isoformat()
+
+
+def _terminate_process_group(
+    process: subprocess.Popen,
+    *,
+    termination_grace_s: float,
+) -> None:
+    """MPI launcher와 그 자식 rank를 같은 process group 단위로 종료한다.
+
+    mpirun 부모 process만 terminate하면 계산 rank가 node에 남을 수 있습니다. VASP를 독립
+    session으로 시작한 뒤 SIGTERM과 YAML grace를 적용하고, 끝나지 않을 때만 SIGKILL을
+    보내 timeout·PBS deadline 뒤 orphan MPI process가 다음 task를 방해하지 않게 합니다.
+    """
+
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=termination_grace_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
 
 
 def run_vasp_single_point(
@@ -75,17 +105,18 @@ def run_vasp_single_point(
             stdout=stdout_handle,
             stderr=stderr_handle,
             shell=False,
+            # mpirun만 죽고 VASP rank가 남는 일을 막기 위해 task마다 독립 process group을
+            # 만듭니다. 누리온은 Linux/PBS 환경이므로 session group 종료를 사용할 수 있습니다.
+            start_new_session=True,
         )
         try:
             while process.poll() is None:
                 elapsed = time.monotonic() - start
                 if elapsed >= timeout_s:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=min(poll_interval_s, termination_grace_s))
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                    _terminate_process_group(
+                        process,
+                        termination_grace_s=termination_grace_s,
+                    )
                     raise TimeoutError(
                         f"VASP process exceeded timeout_s={timeout_s:g}"
                     )
@@ -94,12 +125,10 @@ def run_vasp_single_point(
                 time.sleep(min(poll_interval_s, max(timeout_s - elapsed, 0.0)))
         except BaseException:
             if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=min(poll_interval_s, termination_grace_s))
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                _terminate_process_group(
+                    process,
+                    termination_grace_s=termination_grace_s,
+                )
             raise
 
     finished_at = _utc_now_text()

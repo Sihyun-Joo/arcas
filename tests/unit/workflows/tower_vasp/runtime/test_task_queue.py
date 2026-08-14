@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 import yaml
 
 from arcas.storage import write_atomic_yaml
@@ -40,8 +41,19 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
     queue = _queue(campaign)
     queue.register([_task("b"), _task("a")])
 
-    first = queue.claim("worker-1")
+    first = queue.claim(
+        "worker-1",
+        execution_provenance={
+            "pbs_job_id": "1.server",
+            "pbs_queue": "flat",
+        },
+    )
     assert first in {_task("a"), _task("b")}
+    claimed_state = yaml.safe_load(
+        (queue._claim_directory(first.task_id) / "state.yaml").read_text()
+    )
+    assert claimed_state["heartbeat_epoch_s"] == claimed_state["claimed_epoch_s"]
+    assert claimed_state["execution_provenance"]["pbs_job_id"] == "1.server"
     assert queue.counts() == {
         "pending": 1,
         "claimed": 1,
@@ -54,7 +66,9 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
         first,
         "worker-1",
         retryable=True,
-        maximum_attempts=3,
+        failure_category="calculation",
+        maximum_calculation_attempts=3,
+        maximum_infrastructure_retries=5,
         reason="fake failure",
     )
     retried = queue.claim("worker-2")
@@ -63,6 +77,8 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
         retried = queue.claim("worker-2")
     assert retried is not None and retried.task_id == first.task_id
     assert retried.attempt == 2
+    assert retried.calculation_failure_count == 1
+    assert retried.infrastructure_retry_count == 0
     queue.mark_done(retried, "worker-2")
 
     remaining = queue.claim("worker-3")
@@ -72,8 +88,8 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
     assert _queue(campaign).counts()["done"] == 2
 
 
-def test_expired_claim_increments_attempt_but_active_claim_is_untouched(tmp_path) -> None:
-    """YAML lease보다 오래된 claim만 회수해 새 attempt로 되돌린다."""
+def test_expired_claim_increments_only_infrastructure_retry_count(tmp_path) -> None:
+    """lease 만료는 실행 번호를 올리되 계산 실패 예산을 소비하지 않는다."""
 
     campaign = tmp_path / "campaign"
     VaspValidationRepository.create_new(campaign)
@@ -87,16 +103,55 @@ def test_expired_claim_increments_attempt_but_active_claim_is_untouched(tmp_path
 
     assert queue.recover_expired(
         lease_s=100,
-        maximum_attempts=3,
+        maximum_infrastructure_retries=5,
         now_epoch_s=heartbeat + 50,
-    ) == 0
-    assert queue.recover_expired(
+    ) == ()
+    recovered_records = queue.recover_expired(
         lease_s=100,
-        maximum_attempts=3,
+        maximum_infrastructure_retries=5,
         now_epoch_s=heartbeat + 101,
-    ) == 1
+    )
+    assert len(recovered_records) == 1
+    assert recovered_records[0]["failure_category"] == "infrastructure"
     recovered = queue.claim("worker-new")
     assert recovered is not None and recovered.attempt == 2
+    assert recovered.calculation_failure_count == 0
+    assert recovered.infrastructure_retry_count == 1
+
+
+def test_expired_claim_stays_claimed_when_audit_callback_fails(tmp_path) -> None:
+    """audit 저장 실패 시 claim을 먼저 옮겨 복구 기록을 잃어버리지 않는다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("audit-first")])
+    claimed = queue.claim("worker-old")
+    assert claimed is not None
+    claim_path = queue._claim_directory(claimed.task_id)
+    state = yaml.safe_load((claim_path / "state.yaml").read_text())
+
+    def fail_audit(_record) -> None:
+        raise RuntimeError("simulated audit storage failure")
+
+    with pytest.raises(RuntimeError, match="audit storage failure"):
+        queue.recover_expired(
+            lease_s=10,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=float(state["heartbeat_epoch_s"]) + 11,
+            recovery_callback=fail_audit,
+        )
+
+    assert claim_path.is_dir()
+    assert queue.counts()["claimed"] == 1
+    records = queue.recover_expired(
+        lease_s=10,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=float(state["heartbeat_epoch_s"]) + 11,
+        recovery_callback=lambda _record: None,
+    )
+    assert len(records) == 1
+    assert queue.counts()["pending"] == 1
 
 
 def test_orphan_claim_directory_is_identified_by_stable_hash(tmp_path) -> None:
@@ -113,9 +168,9 @@ def test_orphan_claim_directory_is_identified_by_stable_hash(tmp_path) -> None:
 
     assert queue.recover_expired(
         lease_s=5,
-        maximum_attempts=3,
+        maximum_infrastructure_retries=5,
         now_epoch_s=20.0,
-    ) == 1
+    ) == ()
     assert queue.claim("worker") is not None
 
 
@@ -132,6 +187,34 @@ def test_two_workers_cannot_claim_the_same_task(tmp_path) -> None:
     with ThreadPoolExecutor(max_workers=2) as executor:
         claimed = list(executor.map(claim, ("worker-a", "worker-b")))
     assert sum(value is not None for value in claimed) == 1
+
+
+def test_calculation_failures_use_their_own_terminal_budget(tmp_path) -> None:
+    """인프라 count와 무관하게 세 번째 실제 계산 실패에서만 terminal 처리한다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("calculation-budget")])
+
+    for expected_attempt in (1, 2, 3):
+        reference = queue.claim(f"worker-{expected_attempt}")
+        assert reference is not None
+        assert reference.attempt == expected_attempt
+        queue.mark_failed(
+            reference,
+            f"worker-{expected_attempt}",
+            retryable=True,
+            failure_category="calculation",
+            maximum_calculation_attempts=3,
+            maximum_infrastructure_retries=5,
+            reason="SCF did not converge",
+        )
+    assert queue.counts()["failed"] == 1
+    failed_path = queue._state_file("failed", reference.task_id)
+    failed = yaml.safe_load(failed_path.read_text())
+    assert failed["reference"]["calculation_failure_count"] == 3
+    assert failed["reference"]["infrastructure_retry_count"] == 0
 
 
 def test_result_done_state_crash_window_does_not_requeue_task(tmp_path) -> None:
@@ -154,8 +237,8 @@ def test_result_done_state_crash_window_does_not_requeue_task(tmp_path) -> None:
     )
     assert queue.recover_expired(
         lease_s=1,
-        maximum_attempts=3,
+        maximum_infrastructure_retries=5,
         now_epoch_s=10**12,
-    ) == 1
+    ) == ()
     assert queue.counts()["done"] == 1
     assert queue.claim("another-worker") is None

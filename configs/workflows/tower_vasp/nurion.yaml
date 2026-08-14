@@ -1,4 +1,4 @@
-schema_version: 2
+schema_version: 3
 # 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot입니다.
 policy_snapshot_date: 2026-08-14
 
@@ -26,7 +26,7 @@ controller:
   # Controller는 VASP를 실행하지 않습니다. worker queue 우선순위와 분리합니다.
   queue_priority: [debug, flat, normal]
   self_reserve: 2
-  walltime: "06:00:00"
+  walltime: "12:00:00"
   polling_interval_s: 120
   lease_s: 1800
   resubmit_margin_s: 900
@@ -34,19 +34,27 @@ controller:
   submission_recovery_polling_s: 10
 
 worker:
-  # 이 기본 계획은 일반 KNL 실행용입니다. 실제 bundle은 자신의 worker_queues 값으로
-  # 이 두 항목을 snapshot 안에서 명시적으로 대체합니다.
+  # 누리온 제출 시 외부 YAML 전체를 campaign runtime snapshot으로 고정합니다.
+  # 아래 순서는 worker queue 우선순위이며 값은 Q/R/H/W/T 상태를 합친 campaign 상한입니다.
   queue_plan:
+    - queue_name: norm_skl
+      maximum_active_worker_jobs: 6
     - queue_name: flat
-      maximum_active_worker_jobs: 15
+      maximum_active_worker_jobs: 50
     - queue_name: normal
+      maximum_active_worker_jobs: 300
+    - queue_name: long
       maximum_active_worker_jobs: 30
   lease_s: 7200
   heartbeat_s: 3600
-  maximum_attempts: 3
-  maximum_tasks_per_worker: 100
+  # 계산 자체의 실패와 PBS/worker 중단을 다른 예산으로 관리합니다.
+  maximum_calculation_attempts: 3
+  maximum_infrastructure_retries: 5
+  maximum_tasks_per_worker: 300
   minimum_remaining_walltime_s: 7200
-  task_timeout_s: 172800
+  # PBS 종료 전에 VASP process와 결과 저장을 정리할 시간입니다.
+  worker_walltime_reserve_s: 900
+  task_timeout_s: 21600
   process_polling_interval_s: 10
   process_termination_grace_s: 10
   queue_state_shard_count: 64
@@ -59,7 +67,7 @@ queues:
     ncpus: 40
     mpiprocs: 40
     ompthreads: 1
-    walltime: "08:00:00"
+    walltime: "24:00:00"
     maximum_queued_jobs_per_user: 6
     maximum_running_jobs_per_user: 3
     placement: scatter
@@ -70,7 +78,7 @@ queues:
     ncpus: 68
     mpiprocs: 64
     ompthreads: 1
-    walltime: "08:00:00"
+    walltime: "12:00:00"
     maximum_queued_jobs_per_user: 2
     maximum_running_jobs_per_user: 2
     placement: scatter:shared
@@ -81,7 +89,7 @@ queues:
     ncpus: 68
     mpiprocs: 64
     ompthreads: 1
-    walltime: "08:00:00"
+    walltime: "24:00:00"
     maximum_queued_jobs_per_user: 50
     maximum_running_jobs_per_user: 40
     placement: scatter
@@ -92,7 +100,7 @@ queues:
     ncpus: 68
     mpiprocs: 64
     ompthreads: 1
-    walltime: "08:00:00"
+    walltime: "24:00:00"
     maximum_queued_jobs_per_user: 1000
     maximum_running_jobs_per_user: 700
     placement: scatter
@@ -103,7 +111,7 @@ queues:
     ncpus: 68
     mpiprocs: 64
     ompthreads: 1
-    walltime: "120:00:00"
+    walltime: "72:00:00"
     maximum_queued_jobs_per_user: 30
     maximum_running_jobs_per_user: 30
     placement: scatter

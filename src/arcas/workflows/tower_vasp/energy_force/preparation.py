@@ -370,7 +370,7 @@ def _write_vasp_bundle_config_snapshots(
     bundle_config: EnergyForceVaspBundleConfig,
     destination: Path,
 ) -> dict[str, str]:
-    """이번 VASP campaign이 실제 사용할 설정 여덟 개를 한 directory에 고정한다.
+    """이번 VASP campaign의 계산 설정과 누리온 template을 한 directory에 고정한다.
 
     ReferencePool의 energy-force YAML에서 구조 source·비교 protocol은 그대로 가져오되,
     campaign ID·VASP 표본 수·selection seed만 이번 bundle YAML 값으로 바꿉니다. 이 세 값은
@@ -409,22 +409,12 @@ def _write_vasp_bundle_config_snapshots(
     for name, source in sources.items():
         shutil.copyfile(source, destination / name)
 
-    # 공통 누리온 YAML은 site의 실제 resource/PBS 사실을 소유하고, 이번 bundle YAML은
-    # 어떤 worker queue를 몇 개 쓸지만 소유합니다. 두 책임을 여기서 한 번 합쳐 이후
-    # controller와 worker가 같은 immutable snapshot을 읽게 합니다.
-    nurion_document = load_yaml_mapping(bundle_config.nurion_config_path)
-    worker = nurion_document.get("worker")
-    if not isinstance(worker, dict):
-        raise ValueError("Nurion config has no worker mapping")
-    nurion_document["worker"] = {
-        **worker,
-        "queue_plan": [dict(item) for item in bundle_config.worker_queues],
-        "maximum_tasks_per_worker": bundle_config.maximum_tasks_per_worker,
-    }
-    write_atomic_yaml(
-        destination / "nurion.yaml",
-        nurion_document,
-        replace_existing=False,
+    # 이 파일은 archive 생성·자체 검증에 쓰는 준비 시점 template입니다. 누리온에서 실제로
+    # 사용할 PBS/runtime 정책은 submit-bundle의 외부 YAML을 runtime/nurion.yaml로 따로
+    # 고정합니다. 두 파일의 역할을 이름으로 구분해 live site 설정을 bundle이 덮지 못하게 합니다.
+    shutil.copyfile(
+        tower_config.nurion.source_path,
+        destination / "nurion_template.yaml",
     )
     return {
         path.name: file_sha256(path)
@@ -686,7 +676,6 @@ def create_energy_force_vasp_bundle(
         raise FileNotFoundError(pool_energy_config)
     source_tower_config = TowerVaspConfig.from_yaml_paths(
         energy_force_config_path=pool_energy_config,
-        nurion_config_path=bundle_config.nurion_config_path,
     )
     starting_source_hash, source_entries = calculate_arcas_source_tree_fingerprint(
         source_tower_config
@@ -738,7 +727,7 @@ def create_energy_force_vasp_bundle(
         )
         runtime_tower_config = TowerVaspConfig.from_yaml_paths(
             energy_force_config_path=staged_campaign / "configs/energy_force.yaml",
-            nurion_config_path=staged_campaign / "configs/nurion.yaml",
+            nurion_config_path=staged_campaign / "configs/nurion_template.yaml",
             vasp_protocol_config_path=(
                 staged_campaign / "configs/oc20_rpbe_d3_static.yaml"
             ),

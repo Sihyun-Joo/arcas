@@ -10,6 +10,69 @@ from typing import Any, Mapping
 import yaml
 
 
+def copy_atomic_file(
+    source_path: str | Path,
+    destination_path: str | Path,
+    *,
+    replace_existing: bool,
+) -> Path:
+    """작은 설정 파일의 원문 bytes를 같은 filesystem에서 원자적으로 복사한다.
+
+    입력값
+    ------
+    source_path, destination_path
+        읽을 원본과 최종 snapshot 경로입니다. 최종 경로의 부모 directory는 미리 있어야 합니다.
+    replace_existing
+        immutable snapshot은 False, 의도적으로 갱신하는 파일만 True를 사용합니다.
+
+    기능
+    ----
+    YAML을 다시 직렬화하지 않고 주석·순서까지 같은 원문 bytes를 임시 파일에 쓰고 fsync한 뒤
+    os.replace로 commit합니다. 누리온 외부 설정을 campaign 시작 시 그대로 고정하기 위해
+    필요하며, 물리·runtime 설정을 두 가지 표현으로 만들지 않습니다.
+    """
+
+    source = Path(source_path).expanduser().resolve()
+    target = Path(destination_path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    if not target.parent.is_dir():
+        raise FileNotFoundError(target.parent)
+    if target.exists() and not replace_existing:
+        raise FileExistsError(target)
+    handle = tempfile.NamedTemporaryFile(
+        mode="wb",
+        prefix=".arcas-",
+        suffix=".copy.tmp",
+        dir=target.parent,
+        delete=False,
+    )
+    temporary = Path(handle.name)
+    try:
+        with source.open("rb") as input_handle, handle:
+            while chunk := input_handle.read(1024 * 1024):
+                handle.write(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if temporary.read_bytes() != source.read_bytes():
+            raise RuntimeError("atomic file copy changed source bytes")
+        if target.exists() and not replace_existing:
+            raise FileExistsError(target)
+        os.replace(temporary, target)
+        try:
+            directory_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def _plain_yaml_value(value: Any) -> Any:
     """MappingProxyType/tuple/Path를 safe_dump 가능한 독립 값으로 바꾼다."""
 
@@ -100,4 +163,3 @@ def write_atomic_yaml(
         temporary.unlink(missing_ok=True)
         raise
     return target
-

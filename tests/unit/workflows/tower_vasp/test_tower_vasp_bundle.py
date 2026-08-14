@@ -38,7 +38,7 @@ def _campaign(tmp_path, config: TowerVaspConfig):
     )
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion.yaml": config.nurion.source_path,
+        "nurion_template.yaml": config.nurion.source_path,
         "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,

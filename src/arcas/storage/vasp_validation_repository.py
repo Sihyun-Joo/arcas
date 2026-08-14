@@ -175,9 +175,12 @@ FAILURE_SCHEMA = pa.schema(
     [
         ("campaign_id", pa.string()),
         ("stage", pa.string()),
+        ("failure_category", pa.string()),
         ("task_id", pa.string()),
         ("frame_id", pa.string()),
         ("attempt", pa.int16()),
+        ("calculation_failure_count", pa.int16()),
+        ("infrastructure_retry_count", pa.int16()),
         ("worker_id", pa.string()),
         ("pbs_job_id", pa.string()),
         ("pbs_queue", pa.string()),
@@ -192,7 +195,7 @@ FAILURE_SCHEMA = pa.schema(
         ("message", pa.string()),
         ("work_path", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_failures_v2"},
+    metadata={b"schema_name": b"arcas_tower_vasp_failures_v3"},
 )
 
 ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
@@ -519,9 +522,32 @@ class VaspValidationRepository:
         return read_dataset(self.campaign_directory / "results/vasp_parts", VASP_RESULT_SCHEMA)
 
     def write_failure_part(self, part_name: str, row) -> Path:
-        """worker attempt 하나의 stage/retry 실패 record를 새 part로 쓴다."""
+        """실패 record를 쓰되 같은 이름·같은 값의 recovery 재호출은 멱등 허용한다.
 
-        return self._write("results/failure_parts", FAILURE_SCHEMA, part_name, [row])
+        controller가 lease 회수 record를 쓴 직후 종료되면 다음 controller가 같은 회수를
+        재확인할 수 있습니다. 기존 값이 완전히 같을 때만 재사용하고 다른 값이면 append-only
+        원칙대로 오류를 내어 실패 audit 충돌을 숨기지 않습니다.
+        """
+
+        from arcas.storage.parquet_parts import validate_part_name
+
+        validate_part_name(part_name)
+        table = self._table([row], FAILURE_SCHEMA)
+        target = (
+            self.campaign_directory
+            / "results/failure_parts"
+            / f"part-{part_name}.parquet"
+        )
+        if target.is_file():
+            existing = pq.read_table(target, schema=FAILURE_SCHEMA)
+            if existing.to_pylist() != table.to_pylist():
+                raise ValueError(f"existing failure part differs: {target}")
+            return target
+        return write_part(
+            table,
+            self.campaign_directory / "results/failure_parts",
+            part_name,
+        )
 
     def write_failures(self, part_name: str, rows) -> Path:
         """finalize 시 attempt 실패 여러 건을 동일 schema의 compact part로 쓴다."""

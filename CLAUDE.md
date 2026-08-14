@@ -433,6 +433,19 @@ workflows/tower_vasp/runtime/              제출·controller·worker·queue·PB
 Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.py` 검토는 이 작업 범위에
 포함하지 않았으므로 별도 승인 전 수정하지 않는다.
 
+#### Tower VASP v4 runtime 계약 — 2026-08-14
+
+- bundle config와 누리온 runtime config를 분리한다. 제출 공개 API는 외부
+  `tower_vasp_nurion.yaml` 경로를 필수로 받고 campaign `runtime/nurion.yaml`에 원문 그대로
+  고정한다.
+- 계산 실패 횟수와 인프라 복구 횟수를 합치지 않는다. walltime/worker kill은 계산 실패 예산을
+  소비하지 않는다.
+- claim 직후 heartbeat와 실행 provenance를 기록하고, lease 복구 audit을 queue 이동보다 먼저
+  멱등 저장한다.
+- VASP timeout은 MPI process group 전체를 정리한다. walltime 뒤 불완전한 WAVECAR/CHGCAR를
+  재사용하지 않고 새 attempt에서 처음부터 계산한다.
+- OC20 INCAR/KPOINTS/POTCAR 물리 설정은 runtime hardening과 별개이며 임의로 바꾸지 않는다.
+
 ### [ ] 7. `FacetEnergy` 용어 정의 (대원칙 [6])
 
 `properties`의 `FacetEnergy`는 정의어 5개(Bulk/OrientedBulk/PrimitivePlane/Slab/AdsorbateSlab)에

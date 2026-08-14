@@ -12,6 +12,7 @@ import yaml
 
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
@@ -24,6 +25,61 @@ from arcas.workflows.tower_vasp.runtime.pbs import (
     write_worker_pbs_script,
 )
 from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+
+
+def _write_recovered_claim_failures(
+    repository: VaspValidationRepository,
+    campaign_id: str,
+    records: Sequence[Mapping[str, object]],
+) -> None:
+    """hard kill로 worker가 기록하지 못한 lease 만료를 failure part로 보충한다."""
+
+    for record in records:
+        reference = dict(record["reference"])
+        next_reference = dict(record["next_reference"])
+        execution = dict(record.get("execution_provenance") or {})
+        worker_id = str(record["worker_id"])
+        attempt = int(reference["attempt"])
+        task_id = str(reference["task_id"])
+        provenance = {
+            "worker_id": worker_id,
+            "pbs_job_id": str(execution.get("pbs_job_id", "unknown")),
+            "pbs_queue": str(execution.get("pbs_queue", "unknown")),
+            "compute_architecture": str(
+                execution.get("compute_architecture", "unknown")
+            ),
+            "pbs_select": int(execution.get("pbs_select", 0)),
+            "mpiprocs_per_node": int(execution.get("mpiprocs_per_node", 0)),
+            "ompthreads": int(execution.get("ompthreads", 0)),
+            "mpi_ranks": int(execution.get("mpi_ranks", 0)),
+            "compute_node_names": list(execution.get("compute_node_names", ())),
+        }
+        repository.write_failure_part(
+            text_sha256(
+                f"failure:{task_id}:attempt-{attempt}:expired_worker_lease"
+            ),
+            {
+                "campaign_id": campaign_id,
+                "stage": "worker_lease",
+                "failure_category": "infrastructure",
+                "task_id": task_id,
+                "frame_id": str(reference["frame_id"]),
+                "attempt": attempt,
+                "calculation_failure_count": int(
+                    next_reference["calculation_failure_count"]
+                ),
+                "infrastructure_retry_count": int(
+                    next_reference["infrastructure_retry_count"]
+                ),
+                **provenance,
+                "retryable": bool(record["retryable"]),
+                "exception_type": "WorkerLeaseExpired",
+                "message": "worker heartbeat lease expired before task commit",
+                "work_path": (
+                    f"work/{text_sha256(task_id)}/attempt-{attempt:02d}"
+                ),
+            },
+        )
 
 
 def _snapshot(path: Path) -> dict:
@@ -213,6 +269,7 @@ def run_tower_vasp_controller(
         campaign,
         shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
     )
+    repository = VaspValidationRepository.open_existing(campaign)
     runtime = _snapshot(campaign / "provenance/runtime_snapshot.yaml")
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     claim = campaign / "queue/controller_claim"
@@ -263,7 +320,14 @@ def run_tower_vasp_controller(
             )
             queue.recover_expired(
                 lease_s=int(tower_config.nurion.worker["lease_s"]),
-                maximum_attempts=int(tower_config.nurion.worker["maximum_attempts"]),
+                maximum_infrastructure_retries=int(
+                    tower_config.nurion.worker["maximum_infrastructure_retries"]
+                ),
+                recovery_callback=lambda record: _write_recovered_claim_failures(
+                    repository,
+                    tower_config.energy_force.campaign_id,
+                    (record,),
+                ),
             )
             counts = queue.counts()
             if counts["pending"] == 0 and counts["claimed"] == 0:

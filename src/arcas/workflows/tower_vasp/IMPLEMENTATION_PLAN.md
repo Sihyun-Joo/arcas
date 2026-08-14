@@ -1,6 +1,58 @@
 # ARCAS Tower VASP 구현 현황과 실행 계약
 
-## 2026-08-14 Production hardening 구현 계획
+## 2026-08-14 v4 현행 실행 계약
+
+이 절이 아래의 v2 hardening 기록보다 우선합니다. Production v2는 source snapshot 안에
+Python bytecode가 생기는 문제로 VASP 실행 전에 중단됐고, v3 bundle은 새 runtime 계약을
+도입하면서 제출하지 않습니다. 다음 Production은 새 Git commit으로 만드는 v4입니다.
+
+- bundle YAML(`EnergyForceVaspBundleConfig`, schema 3)은 구조 선택과 bundle 출력만 정의합니다.
+- 누리온 runtime/PBS 정책은 bundle 밖의 `tower_vasp_nurion.yaml`
+  (`NurionConfig`, schema 3)에서 읽습니다. 공개 제출 API가 이 경로를 필수로 받습니다.
+- 제출 때 외부 YAML을 검증한 후 byte-exact로
+  `campaign/runtime/nurion.yaml`에 한 번 고정합니다. 같은 campaign에 다른 내용의 YAML을
+  다시 전달하면 중단합니다.
+- bundle 안의 `configs/nurion_template.yaml`은 필요한 schema와 예시를 전달하는 template일
+  뿐, 실행 정본이 아닙니다.
+- controller walltime은 12시간입니다. worker는 `norm_skl`, `flat`, `normal`에서 24시간,
+  `long`에서 72시간이며 long도 공용 task queue를 소비합니다.
+- task 하나의 VASP 실행 제한은 6시간(`task_timeout_s: 21600`)입니다. 다만 PBS 종료 전에
+  worker가 확실히 정리할 수 있도록 실제 제한은
+  `min(6시간, worker deadline - 900초)`입니다.
+- worker는 남은 walltime이 2시간 미만이면 새 task를 claim하지 않습니다. 이미 claim한 task는
+  claim 직후 heartbeat와 PBS 실행 provenance가 기록됩니다.
+- 계산 자체 실패는 `maximum_calculation_attempts: 3`, PBS/worker/파일시스템 같은 인프라
+  복구는 `maximum_infrastructure_retries: 5`로 서로 분리합니다. 인프라 종료는 계산 실패
+  예산을 소비하지 않습니다.
+- walltime kill 뒤 WAVECAR/CHGCAR를 이어받지 않고 해당 고정 입력을 새 attempt directory에서
+  처음부터 계산합니다. 재시작 파일이 task 간에 섞이는 위험을 피하기 위한 계약입니다.
+- subprocess timeout은 단일 launcher만 죽이지 않고 MPI process group 전체를 TERM→KILL
+  순서로 정리합니다.
+- lease 만료 audit을 먼저 멱등 저장한 뒤 queue 상태를 이동합니다. controller가 두 동작 사이에
+  죽어도 claim이 남아 다음 controller가 기록을 다시 완료할 수 있습니다.
+- OC20 RPBE-D3의 INCAR/KPOINTS/POTCAR 물리 설정은 이 hardening에서 변경하지 않았습니다.
+
+현행 공개 호출은 다음과 같습니다.
+
+```python
+run_energy_force_validation(
+    bundle_path,
+    campaign_parent_directory,
+    nurion_config_path,
+)
+```
+
+```bash
+arcas-tower-vasp submit-bundle \
+  --bundle <bundle.tgz> \
+  --campaign-parent <campaign-parent> \
+  --nurion-config <tower_vasp_nurion.yaml>
+```
+
+검증 상태: conda `multi`에서 ARCAS 전체 시험 238개 통과.
+새 commit과 v4 bundle checksum은 최종 review 및 commit 뒤 인계 문서에 기록합니다.
+
+## 2026-08-14 v2 Production hardening 구현 기록
 
 > 구현 상태: 코드와 단위시험 반영 완료. 아래 A절의 “현재”는 수정 전 문제를 기록한
 > 기준선이며, 실제 현행 계약은 C절과 바로 아래 완료 내역입니다. 실행 중인 기존 KNL Pilot에는
@@ -251,7 +303,7 @@ from arcas.workflows import (
 - `create_energy_force_vasp_bundle(config_path=...)`
   - 현재 서버에서 ReferencePool을 검사하고 누리온 bundle을 만든다.
   - 반환값은 생성된 `.tgz`의 절대 경로다.
-- `run_energy_force_validation(bundle_path, campaign_parent)`
+- `run_energy_force_validation(bundle_path, campaign_parent, nurion_config_path)`
   - 누리온에서 bundle을 검증·해제하고 최초 controller를 제출한다.
   - 반환값은 누리온 campaign 디렉터리다.
 
@@ -261,7 +313,8 @@ from arcas.workflows import (
 arcas-tower-vasp create-bundle --config /path/to/energy_force_bundle.yaml
 arcas-tower-vasp submit-bundle \
   --bundle /path/to/bundle.tgz \
-  --campaign-parent /path/to/campaigns
+  --campaign-parent /path/to/campaigns \
+  --nurion-config /path/to/tower_vasp_nurion.yaml
 ```
 
 `_submit`, `_controller`, `_worker`, `_finalize`는 PBS가 사용하는 내부 명령이다. 사용자 help에는
@@ -403,7 +456,7 @@ Bundle 생성은 일부 표본만 검사하지 않고 pool 전체를 읽어 다�
 <campaign_id>/
 ├── configs/
 │   ├── energy_force.yaml
-│   ├── nurion.yaml
+│   ├── nurion_template.yaml
 │   ├── oc20_rpbe_d3_static.yaml
 │   ├── execution.yaml
 │   ├── anomalies.yaml

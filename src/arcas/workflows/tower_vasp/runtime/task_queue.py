@@ -7,7 +7,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import yaml
 
@@ -16,6 +16,7 @@ from arcas.storage import write_atomic_yaml
 
 
 _STATE_NAMES = ("pending", "claimed", "done", "failed")
+_FAILURE_CATEGORIES = ("calculation", "infrastructure", "input", "internal")
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +24,9 @@ class TowerVaspTaskReference:
     """queue가 보관하는 작은 VASP task 참조.
 
     원자 좌표는 prepared-frame part에만 두고 queue에는 ID와 정확한 part 경로만 둡니다.
-    ``attempt``는 1부터 시작하며 retry 때만 증가합니다.
+    ``attempt``는 1부터 시작하는 실제 실행 이력 번호입니다. 계산 실패뿐 아니라 PBS나
+    worker 중단 뒤 다시 실행할 때도 work directory와 run ID 충돌을 막기 위해 증가합니다.
+    실패 예산은 별도의 두 count가 담당합니다.
     """
 
     task_id: str
@@ -31,6 +34,8 @@ class TowerVaspTaskReference:
     vasp_protocol_id: str
     attempt: int
     input_part_reference: str
+    calculation_failure_count: int = 0
+    infrastructure_retry_count: int = 0
 
     def __post_init__(self) -> None:
         """빈 ID와 0-based attempt가 queue 경로까지 전파되지 않게 막는다."""
@@ -45,6 +50,42 @@ class TowerVaspTaskReference:
             raise ValueError("Tower VASP task reference text fields cannot be empty")
         if self.attempt < 1:
             raise ValueError("Tower VASP task attempt must be 1-based")
+        if min(self.calculation_failure_count, self.infrastructure_retry_count) < 0:
+            raise ValueError("Tower VASP failure/retry counts cannot be negative")
+
+    def after_failure(self, failure_category: str) -> "TowerVaspTaskReference":
+        """현재 실패 종류에 해당하는 count만 하나 증가시킨 참조를 반환한다."""
+
+        if failure_category not in _FAILURE_CATEGORIES:
+            raise ValueError(f"unsupported Tower VASP failure category: {failure_category}")
+        return TowerVaspTaskReference(
+            task_id=self.task_id,
+            frame_id=self.frame_id,
+            vasp_protocol_id=self.vasp_protocol_id,
+            attempt=self.attempt,
+            input_part_reference=self.input_part_reference,
+            calculation_failure_count=(
+                self.calculation_failure_count
+                + int(failure_category == "calculation")
+            ),
+            infrastructure_retry_count=(
+                self.infrastructure_retry_count
+                + int(failure_category == "infrastructure")
+            ),
+        )
+
+    def next_attempt(self) -> "TowerVaspTaskReference":
+        """실패 count는 보존하고 실제 재실행 번호만 하나 증가시킨다."""
+
+        return TowerVaspTaskReference(
+            task_id=self.task_id,
+            frame_id=self.frame_id,
+            vasp_protocol_id=self.vasp_protocol_id,
+            attempt=self.attempt + 1,
+            input_part_reference=self.input_part_reference,
+            calculation_failure_count=self.calculation_failure_count,
+            infrastructure_retry_count=self.infrastructure_retry_count,
+        )
 
 
 def _append_json_line(path: Path, document: dict[str, Any]) -> None:
@@ -223,8 +264,13 @@ class TowerVaspFileQueue:
             pattern = "*" if state == "claimed" else "*.yaml"
             yield from sorted(shard.glob(pattern))
 
-    def claim(self, worker_id: str) -> TowerVaspTaskReference | None:
-        """shard를 순환하며 pending task 하나를 atomic mkdir로 소유한다."""
+    def claim(
+        self,
+        worker_id: str,
+        *,
+        execution_provenance: dict[str, Any] | None = None,
+    ) -> TowerVaspTaskReference | None:
+        """shard를 순환하며 pending task 하나를 atomic mkdir로 즉시 소유·기록한다."""
 
         if not worker_id:
             raise ValueError("worker_id cannot be empty")
@@ -255,6 +301,7 @@ class TowerVaspFileQueue:
                         "worker_id": worker_id,
                         "claimed_epoch_s": epoch,
                         "heartbeat_epoch_s": epoch,
+                        "execution_provenance": dict(execution_provenance or {}),
                     },
                     replace_existing=True,
                 )
@@ -347,27 +394,41 @@ class TowerVaspFileQueue:
         worker_id: str,
         *,
         retryable: bool,
-        maximum_attempts: int,
+        failure_category: str,
+        maximum_calculation_attempts: int,
+        maximum_infrastructure_retries: int,
         reason: str,
     ) -> None:
-        """실패 attempt를 audit하고 retry 또는 terminal failed 상태로 이동한다."""
+        """실패 종류별 예산으로 retry 또는 terminal failed 상태로 이동한다."""
 
-        if maximum_attempts < 1 or not reason:
+        if (
+            maximum_calculation_attempts < 1
+            or maximum_infrastructure_retries < 1
+            or failure_category not in _FAILURE_CATEGORIES
+            or not reason
+        ):
             raise ValueError("failure policy and reason must be valid")
         epoch = time.time()
-        can_retry = retryable and reference.attempt < maximum_attempts
-        if can_retry:
-            next_reference = TowerVaspTaskReference(
-                task_id=reference.task_id,
-                frame_id=reference.frame_id,
-                vasp_protocol_id=reference.vasp_protocol_id,
-                attempt=reference.attempt + 1,
-                input_part_reference=reference.input_part_reference,
+        failed_reference = reference.after_failure(failure_category)
+        if failure_category == "calculation":
+            within_budget = (
+                failed_reference.calculation_failure_count
+                < maximum_calculation_attempts
             )
+        elif failure_category == "infrastructure":
+            within_budget = (
+                failed_reference.infrastructure_retry_count
+                <= maximum_infrastructure_retries
+            )
+        else:
+            within_budget = False
+        can_retry = retryable and within_budget
+        if can_retry:
+            next_reference = failed_reference.next_attempt()
             destination_state = "pending"
             status = "pending"
         else:
-            next_reference = reference
+            next_reference = failed_reference
             destination_state = "failed"
             status = "failed"
         self._move_claim_state(
@@ -381,6 +442,7 @@ class TowerVaspFileQueue:
                 "last_worker_id": worker_id,
                 "last_failure_epoch_s": epoch,
                 "retryable": bool(can_retry),
+                "failure_category": failure_category,
                 "reason": reason,
             },
         )
@@ -391,6 +453,7 @@ class TowerVaspFileQueue:
                 "epoch_s": epoch,
                 "task_id": reference.task_id,
                 "attempt": reference.attempt,
+                "failure_category": failure_category,
                 "reason": reason,
             },
         )
@@ -399,15 +462,23 @@ class TowerVaspFileQueue:
         self,
         *,
         lease_s: int,
-        maximum_attempts: int,
+        maximum_infrastructure_retries: int,
         now_epoch_s: float | None = None,
-    ) -> int:
-        """만료된 claimed shard만 보며 orphan/retry/terminal 상태를 회수한다."""
+        recovery_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        """만료된 claim을 인프라 중단으로 회수하고 audit용 record를 반환한다.
 
-        if lease_s < 1 or maximum_attempts < 1:
-            raise ValueError("lease_s and maximum_attempts must be positive")
+        ``recovery_callback``은 queue 상태를 옮기기 전에 호출합니다. 이 순서 덕분에
+        controller가 audit 저장 직후 중단되어도 다음 controller가 같은 claim을 다시
+        발견하며, audit 저장소의 멱등 쓰기로 누락이나 중복 없이 복구할 수 있습니다.
+        """
+
+        if lease_s < 1 or maximum_infrastructure_retries < 1:
+            raise ValueError(
+                "lease_s and maximum_infrastructure_retries must be positive"
+            )
         now = time.time() if now_epoch_s is None else float(now_epoch_s)
-        recovered = 0
+        recovered: list[dict[str, Any]] = []
         for claim in self._iter_state_entries("claimed"):
             if not claim.is_dir():
                 raise ValueError(f"unexpected file in claimed queue: {claim}")
@@ -415,7 +486,6 @@ class TowerVaspFileQueue:
             if not state_path.is_file():
                 if now - claim.stat().st_mtime > lease_s:
                     claim.rmdir()
-                    recovered += 1
                 continue
             document = self._read_document(state_path)
             heartbeat = float(document.get("heartbeat_epoch_s", state_path.stat().st_mtime))
@@ -427,18 +497,17 @@ class TowerVaspFileQueue:
             if status in {"done", "failed"}:
                 destination_state = status
                 next_reference = reference
-            elif reference.attempt < maximum_attempts:
-                destination_state = "pending"
-                next_reference = TowerVaspTaskReference(
-                    task_id=reference.task_id,
-                    frame_id=reference.frame_id,
-                    vasp_protocol_id=reference.vasp_protocol_id,
-                    attempt=reference.attempt + 1,
-                    input_part_reference=reference.input_part_reference,
-                )
             else:
-                destination_state = "failed"
-                next_reference = reference
+                failed_reference = reference.after_failure("infrastructure")
+                if (
+                    failed_reference.infrastructure_retry_count
+                    <= maximum_infrastructure_retries
+                ):
+                    destination_state = "pending"
+                    next_reference = failed_reference.next_attempt()
+                else:
+                    destination_state = "failed"
+                    next_reference = failed_reference
             recovered_document = {
                 "schema_version": 1,
                 "status": destination_state,
@@ -446,8 +515,28 @@ class TowerVaspFileQueue:
                 "last_worker_id": worker_id,
                 "last_failure_epoch_s": now,
                 "retryable": destination_state == "pending",
+                "failure_category": (
+                    "infrastructure" if status not in {"done", "failed"} else None
+                ),
                 "reason": "expired_worker_lease",
             }
+            recovery_record = None
+            if status not in {"done", "failed"}:
+                recovery_record = {
+                    "reference": asdict(reference),
+                    "next_reference": asdict(next_reference),
+                    "worker_id": worker_id,
+                    "execution_provenance": dict(
+                        document.get("execution_provenance") or {}
+                    ),
+                    "recovered_epoch_s": now,
+                    "retryable": destination_state == "pending",
+                    "next_status": destination_state,
+                    "failure_category": "infrastructure",
+                    "reason": "expired_worker_lease",
+                }
+                if recovery_callback is not None:
+                    recovery_callback(recovery_record)
             write_atomic_yaml(state_path, recovered_document, replace_existing=True)
             destination = self._state_file(destination_state, reference.task_id)
             if destination.exists():
@@ -465,8 +554,9 @@ class TowerVaspFileQueue:
                         "next_status": destination_state,
                     },
                 )
-            recovered += 1
-        return recovered
+            if recovery_record is not None:
+                recovered.append(recovery_record)
+        return tuple(recovered)
 
     def counts(self) -> dict[str, int]:
         """네 상태 directory의 file 수만 세어 campaign 진행 상태를 반환한다."""

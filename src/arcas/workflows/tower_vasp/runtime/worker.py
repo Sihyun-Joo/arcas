@@ -33,11 +33,18 @@ from arcas.workflows.tower_vasp.runtime.task_queue import (
 class TowerVaspWorkerError(RuntimeError):
     """한 task 실패의 stage와 동일 protocol retry 가능 여부를 함께 전달한다."""
 
-    def __init__(self, stage: str, retryable: bool, error: Exception) -> None:
-        """원본 오류 메시지·타입과 worker stage/retry 판정을 보존한다."""
+    def __init__(
+        self,
+        stage: str,
+        failure_category: str,
+        retryable: bool,
+        error: Exception,
+    ) -> None:
+        """원본 오류와 stage/category/retry 판정을 한 record로 보존한다."""
 
         super().__init__(str(error))
         self.stage = stage
+        self.failure_category = failure_category
         self.retryable = retryable
         self.original_exception_type = type(error).__name__
 
@@ -90,6 +97,32 @@ def _forces_in_arcas_order(forces_poscar, poscar_to_arcas) -> np.ndarray:
     restored = np.empty_like(forces)
     restored[mapping] = forces
     return restored
+
+
+def _effective_vasp_timeout_s(
+    configured_timeout_s: float,
+    worker_walltime_reserve_s: float,
+    worker_deadline_epoch_s: float | None,
+    *,
+    now_epoch_s: float | None = None,
+) -> tuple[float, bool]:
+    """task 제한과 PBS 잔여시간 중 먼저 오는 안전 종료 시각을 선택한다.
+
+    반환값의 boolean은 PBS deadline이 제한을 줄였는지 나타냅니다. 이 경우 timeout은 계산
+    발산이 아니라 infrastructure 중단으로 기록해야 과학적 retry 예산을 소비하지 않습니다.
+    """
+
+    if configured_timeout_s <= 0 or worker_walltime_reserve_s <= 0:
+        raise ValueError("VASP timeout and worker walltime reserve must be positive")
+    if worker_deadline_epoch_s is None:
+        return configured_timeout_s, False
+    now = time.time() if now_epoch_s is None else float(now_epoch_s)
+    available = worker_deadline_epoch_s - now - worker_walltime_reserve_s
+    if available <= 0:
+        raise RuntimeError("worker has no walltime left for a VASP task")
+    if available < configured_timeout_s:
+        return available, True
+    return configured_timeout_s, False
 
 
 def _execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
@@ -261,6 +294,7 @@ def _run_claimed_task(
     potcar_snapshot: Mapping[str, Any],
     mpi_ranks: int,
     execution_provenance: Mapping[str, Any],
+    worker_deadline_epoch_s: float | None,
 ) -> None:
     """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
 
@@ -278,7 +312,7 @@ def _run_claimed_task(
         )
         structure = structure_from_prepared_frame_row(row)
     except Exception as exc:
-        raise TowerVaspWorkerError("input", False, exc) from exc
+        raise TowerVaspWorkerError("input", "input", False, exc) from exc
     run_id = make_run_id(reference.task_id, reference.attempt)
     task_key = text_sha256(reference.task_id)
     work_directory = campaign / "work" / task_key / f"attempt-{reference.attempt:02d}"
@@ -295,7 +329,7 @@ def _run_claimed_task(
             ),
         )
     except Exception as exc:
-        raise TowerVaspWorkerError("input", False, exc) from exc
+        raise TowerVaspWorkerError("input", "input", False, exc) from exc
     try:
         last_heartbeat = time.monotonic()
 
@@ -308,25 +342,78 @@ def _run_claimed_task(
                 queue.heartbeat(reference, worker_id)
                 last_heartbeat = now
 
-        process = run_vasp_single_point(
-            _vasp_command(runtime_snapshot, mpi_ranks),
-            work_directory,
-            timeout_s=float(config.nurion.worker["task_timeout_s"]),
-            poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
-            termination_grace_s=float(
-                config.nurion.worker["process_termination_grace_s"]
-            ),
-            progress_callback=heartbeat_if_due,
-        )
+        configured_timeout = float(config.nurion.worker["task_timeout_s"])
+        try:
+            effective_timeout, deadline_limited = _effective_vasp_timeout_s(
+                configured_timeout,
+                float(config.nurion.worker["worker_walltime_reserve_s"]),
+                worker_deadline_epoch_s,
+            )
+        except RuntimeError as exc:
+            raise TowerVaspWorkerError(
+                "worker_walltime",
+                "infrastructure",
+                True,
+                exc,
+            ) from exc
+        try:
+            process = run_vasp_single_point(
+                _vasp_command(runtime_snapshot, mpi_ranks),
+                work_directory,
+                timeout_s=effective_timeout,
+                poll_interval_s=float(
+                    config.nurion.worker["process_polling_interval_s"]
+                ),
+                termination_grace_s=float(
+                    config.nurion.worker["process_termination_grace_s"]
+                ),
+                progress_callback=heartbeat_if_due,
+            )
+        except TimeoutError as exc:
+            raise TowerVaspWorkerError(
+                "worker_walltime" if deadline_limited else "task_timeout",
+                "infrastructure" if deadline_limited else "calculation",
+                True,
+                exc,
+            ) from exc
+        except TowerVaspWorkerError:
+            raise
+        except Exception as exc:
+            raise TowerVaspWorkerError(
+                "vasp_process",
+                "infrastructure",
+                True,
+                exc,
+            ) from exc
         if process.return_code != 0:
-            raise RuntimeError(f"VASP process returned non-zero code {process.return_code}")
+            error = RuntimeError(
+                f"VASP process returned non-zero code {process.return_code}"
+            )
+            raise TowerVaspWorkerError(
+                "vasp_process",
+                "calculation",
+                True,
+                error,
+            )
+    except TowerVaspWorkerError:
+        raise
     except Exception as exc:
-        raise TowerVaspWorkerError("run", True, exc) from exc
+        raise TowerVaspWorkerError(
+            "vasp_process",
+            "internal",
+            False,
+            exc,
+        ) from exc
     try:
         parsed = parse_vasp_single_point(work_directory, expected_natoms=len(structure))
     except Exception as exc:
-        stage = "convergence" if "EDIFF" in str(exc) else "parse"
-        raise TowerVaspWorkerError(stage, stage == "convergence", exc) from exc
+        convergence = "EDIFF" in str(exc)
+        raise TowerVaspWorkerError(
+            "electronic_convergence" if convergence else "parse",
+            "calculation" if convergence else "internal",
+            convergence,
+            exc,
+        ) from exc
     forces_poscar = np.asarray(parsed.forces_poscar_order_eV_A, dtype=float)
     forces_arcas = _forces_in_arcas_order(
         forces_poscar,
@@ -392,7 +479,7 @@ def _run_claimed_task(
             },
         )
     except Exception as exc:
-        raise TowerVaspWorkerError("storage", True, exc) from exc
+        raise TowerVaspWorkerError("storage", "infrastructure", True, exc) from exc
     for name, enabled_key in (
         ("WAVECAR", "remove_wavecar_after_success"),
         ("CHGCAR", "remove_chgcar_after_success"),
@@ -423,8 +510,8 @@ def run_tower_vasp_worker(
     기능
     ------
     queue claim → frame 복원 → VASP 입력/실행/파싱 → force 역순서 복원 → artifact/result
-    atomic commit → queue terminal 전이를 수행합니다. 실패는 별도 part에 남기고 YAML maximum
-    attempt까지 같은 수치 protocol로만 retry합니다.
+    atomic commit → queue terminal 전이를 수행합니다. 계산 실패와 PBS/worker 인프라 중단은
+    서로 다른 YAML retry 예산으로 관리하되 모든 재실행은 같은 수치 protocol을 사용합니다.
 
     주의
     ------
@@ -453,13 +540,21 @@ def run_tower_vasp_worker(
     minimum_remaining = float(
         tower_config.nurion.worker["minimum_remaining_walltime_s"]
     )
-    maximum_attempts = int(tower_config.nurion.worker["maximum_attempts"])
+    maximum_calculation_attempts = int(
+        tower_config.nurion.worker["maximum_calculation_attempts"]
+    )
+    maximum_infrastructure_retries = int(
+        tower_config.nurion.worker["maximum_infrastructure_retries"]
+    )
     execution = _execution_provenance(worker_id, mpi_ranks)
 
     for _ in range(maximum_tasks):
         if deadline is not None and deadline - time.time() < minimum_remaining:
             return
-        reference = queue.claim(worker_id)
+        reference = queue.claim(
+            worker_id,
+            execution_provenance=dict(execution),
+        )
         if reference is None:
             return
         try:
@@ -474,45 +569,60 @@ def run_tower_vasp_worker(
                 potcar,
                 mpi_ranks,
                 execution,
+                deadline,
             )
         except Exception as exc:
             run_id = make_run_id(reference.task_id, reference.attempt)
             if isinstance(exc, TowerVaspWorkerError):
                 stage = exc.stage
+                failure_category = exc.failure_category
                 retryable = exc.retryable
                 exception_type = exc.original_exception_type
             else:
-                stage = "storage"
-                retryable = True
+                stage = "internal"
+                failure_category = "internal"
+                retryable = False
                 exception_type = type(exc).__name__
+            failed_reference = reference.after_failure(failure_category)
             failure_key = text_sha256(f"failure:{run_id}")
-            try:
-                repository.write_failure_part(
-                    failure_key,
-                    {
-                        "campaign_id": tower_config.energy_force.campaign_id,
-                        "stage": stage,
-                        "task_id": reference.task_id,
-                        "frame_id": reference.frame_id,
-                        "attempt": reference.attempt,
-                        **execution,
-                        "retryable": retryable,
-                        "exception_type": exception_type,
-                        "message": str(exc),
-                        "work_path": (
-                            f"work/{text_sha256(reference.task_id)}/"
-                            f"attempt-{reference.attempt:02d}"
-                        ),
-                    },
-                )
-            finally:
-                queue.mark_failed(
-                    reference,
-                    worker_id,
-                    retryable=retryable,
-                    maximum_attempts=maximum_attempts,
-                    reason=f"{type(exc).__name__}: {exc}",
-                )
+            # 실패 audit이 저장되지 않았는데 task만 pending/failed로 옮기면 해당 attempt의
+            # 원인이 영구히 사라집니다. 따라서 audit commit이 성공한 뒤에만 queue를 옮깁니다.
+            # 저장 자체가 실패하면 claim을 남겨 controller lease recovery가 인프라 실패로
+            # 회수하도록 합니다.
+            repository.write_failure_part(
+                failure_key,
+                {
+                    "campaign_id": tower_config.energy_force.campaign_id,
+                    "stage": stage,
+                    "failure_category": failure_category,
+                    "task_id": reference.task_id,
+                    "frame_id": reference.frame_id,
+                    "attempt": reference.attempt,
+                    "calculation_failure_count": (
+                        failed_reference.calculation_failure_count
+                    ),
+                    "infrastructure_retry_count": (
+                        failed_reference.infrastructure_retry_count
+                    ),
+                    **execution,
+                    "retryable": retryable,
+                    "exception_type": exception_type,
+                    "message": str(exc),
+                    "work_path": (
+                        f"work/{text_sha256(reference.task_id)}/"
+                        f"attempt-{reference.attempt:02d}"
+                    ),
+                },
+            )
+            queue.mark_failed(
+                reference,
+                worker_id,
+                retryable=retryable,
+                failure_category=failure_category,
+                maximum_calculation_attempts=maximum_calculation_attempts,
+                maximum_infrastructure_retries=maximum_infrastructure_retries,
+                reason=f"{type(exc).__name__}: {exc}",
+            )
 
 
 __all__ = ["run_tower_vasp_worker"]

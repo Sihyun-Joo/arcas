@@ -14,7 +14,7 @@ import yaml
 
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.config import file_sha256
-from arcas.storage import write_atomic_yaml
+from arcas.storage import copy_atomic_file, write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
     copy_arcas_source_snapshot,
@@ -30,19 +30,57 @@ from arcas.workflows.tower_vasp.configuration import (
 )
 
 
-def load_bundled_tower_vasp_config(campaign: Path) -> TowerVaspConfig:
-    """추출된 bundle의 일곱 snapshot만 읽어 누리온 root config를 만든다."""
+def load_campaign_tower_vasp_config(campaign: Path) -> TowerVaspConfig:
+    """bundle 계산 설정과 campaign에 고정된 누리온 runtime 설정을 함께 읽는다.
+
+    누리온 외부 YAML 원본은 최초 제출 이후 다시 읽지 않습니다. controller와 worker가 같은
+    runtime/nurion.yaml을 사용해야 실행 중 파일 수정으로 queue·retry 정책이 섞이지 않습니다.
+    """
 
     config_directory = campaign / "configs"
     return TowerVaspConfig.from_yaml_paths(
         energy_force_config_path=config_directory / "energy_force.yaml",
-        nurion_config_path=config_directory / "nurion.yaml",
+        nurion_config_path=campaign / "runtime/nurion.yaml",
         vasp_protocol_config_path=config_directory / "oc20_rpbe_d3_static.yaml",
         calculation_config_path=config_directory / "execution.yaml",
         anomaly_config_path=config_directory / "anomalies.yaml",
         method_registry_path=config_directory / "calculation_methods.yaml",
         batch_profile_path=config_directory / "execution_batch_profiles.yaml",
     )
+
+
+def _snapshot_nurion_config(
+    campaign: Path,
+    source_config: NurionConfig,
+) -> NurionConfig:
+    """사용자가 지정한 누리온 YAML을 검증한 뒤 campaign에 byte-exact하게 고정한다."""
+
+    target = campaign / "runtime/nurion.yaml"
+    if target.is_file():
+        if file_sha256(target) != source_config.source_sha256:
+            raise RuntimeError(
+                "existing campaign uses a different Nurion runtime configuration"
+            )
+    else:
+        copy_atomic_file(source_config.source_path, target, replace_existing=False)
+    snapshot_config = NurionConfig.from_yaml(target)
+    if snapshot_config.source_sha256 != source_config.source_sha256:
+        raise RuntimeError("Nurion runtime configuration changed while snapshotting")
+    provenance_path = campaign / "provenance/nurion_config_snapshot.yaml"
+    document = {
+        "schema_version": 1,
+        "source_path_at_submission": str(source_config.source_path),
+        "campaign_snapshot_path": target.relative_to(campaign).as_posix(),
+        "sha256": source_config.source_sha256,
+        "policy_snapshot_date": source_config.policy_snapshot_date,
+    }
+    if provenance_path.is_file():
+        existing = yaml.safe_load(provenance_path.read_text(encoding="utf-8"))
+        if existing != document:
+            raise RuntimeError("Nurion runtime configuration provenance is inconsistent")
+    else:
+        write_atomic_yaml(provenance_path, document, replace_existing=False)
+    return snapshot_config
 
 
 def _required_executable(value: str | Path, name: str) -> Path:
@@ -243,7 +281,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
     )
 
     campaign = Path(campaign_directory).expanduser().resolve()
-    config = load_bundled_tower_vasp_config(campaign)
+    config = load_campaign_tower_vasp_config(campaign)
     runtime = _nurion_preflight(campaign, config)
     _register_bundle_tasks(campaign, config)
     submission_path = campaign / "submission.yaml"
@@ -356,17 +394,28 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
 def run_energy_force_validation(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
+    nurion_config_path: str | Path,
 ) -> Path:
-    """누리온에서 bundle과 Git checkout을 검증하고 controller 제출까지 수행한다.
+    """누리온에서 bundle·외부 runtime YAML·Git을 검증하고 controller를 제출한다.
 
     반환 시점은 비동기 PBS controller가 제출된 시점입니다. 최종 result tgz는 controller가
     모든 task를 terminal로 확인한 뒤 별도로 생성합니다.
     """
 
-    campaign = extract_nurion_bundle(bundle_path, campaign_parent_directory)
+    source_config = NurionConfig.from_yaml(nurion_config_path)
+    campaign = extract_nurion_bundle(
+        bundle_path,
+        campaign_parent_directory,
+        bundle_validation=source_config.bundle_validation,
+    )
     _verified_arcas_checkout(campaign)
+    _snapshot_nurion_config(campaign, source_config)
     return submit_energy_force_validation_campaign(campaign)
 
 
 
-__all__ = ["run_energy_force_validation", "submit_energy_force_validation_campaign"]
+__all__ = [
+    "load_campaign_tower_vasp_config",
+    "run_energy_force_validation",
+    "submit_energy_force_validation_campaign",
+]

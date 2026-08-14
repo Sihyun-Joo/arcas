@@ -697,6 +697,7 @@ def finalize_energy_force_validation(
             tower_config.energy_force.report,
         )
     failures = repository.read_failures()
+    failure_rows = failures.to_pylist()
     summary_path = campaign / "reports/summary.yaml"
     if not summary_path.is_file():
         write_atomic_yaml(
@@ -708,6 +709,20 @@ def finalize_energy_force_validation(
                 "successful_task_count": counts["done"],
                 "terminal_failed_task_count": counts["failed"],
                 "failure_attempt_record_count": failures.num_rows,
+                "calculation_failure_record_count": sum(
+                    row["failure_category"] == "calculation"
+                    for row in failure_rows
+                ),
+                "infrastructure_failure_record_count": sum(
+                    row["failure_category"] == "infrastructure"
+                    for row in failure_rows
+                ),
+                "input_failure_record_count": sum(
+                    row["failure_category"] == "input" for row in failure_rows
+                ),
+                "internal_failure_record_count": sum(
+                    row["failure_category"] == "internal" for row in failure_rows
+                ),
                 "paired_result_count": len(pairs),
                 "normal_primary_pair_count": sum(
                     bool(row["primary_parity_included"]) for row in pairs

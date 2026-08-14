@@ -299,8 +299,6 @@ class EnergyForceVaspBundleConfig:
         이미 SevenNet energy와 전체 원자 force 계산이 끝난 read-only ReferencePool입니다.
     datapoints_per_adsorbate, selection_seed
         흡착종별 VASP 표본 수와 그 부분집합을 재현할 seed입니다.
-    nurion_config_path
-        누리온 Python/PBS/보존 정책을 기록한 YAML입니다.
     local_run_directory, outgoing_directory
         현재 서버에 남길 campaign directory와 누리온으로 보낼 tgz의 상위 경로입니다.
 
@@ -317,9 +315,6 @@ class EnergyForceVaspBundleConfig:
     datapoints_per_adsorbate: Mapping[str, int]
     selection_seed: int
     frame_ids_path: Path | None
-    nurion_config_path: Path
-    worker_queues: tuple[Mapping[str, Any], ...]
-    maximum_tasks_per_worker: int
     prepared_frames_per_part: int
     local_run_directory: Path
     outgoing_directory: Path
@@ -345,34 +340,9 @@ class EnergyForceVaspBundleConfig:
             raise FileNotFoundError(self.source_path)
         if not self.reference_pool_directory.is_dir():
             raise FileNotFoundError(self.reference_pool_directory)
-        if not self.nurion_config_path.is_file():
-            raise FileNotFoundError(self.nurion_config_path)
-        if self.maximum_tasks_per_worker < 1:
-            raise ValueError("maximum_tasks_per_worker must be positive")
         if self.prepared_frames_per_part < 1:
             raise ValueError("prepared_frames_per_part must be positive")
-        queue_plan = tuple(dict(item) for item in self.worker_queues)
-        if not queue_plan:
-            raise ValueError("nurion.worker_queues cannot be empty")
-        queue_names = []
-        for item in queue_plan:
-            if set(item) != {"queue_name", "maximum_active_worker_jobs"}:
-                raise ValueError(
-                    "each worker queue requires queue_name and "
-                    "maximum_active_worker_jobs"
-                )
-            queue_name = str(item["queue_name"])
-            if not queue_name or int(item["maximum_active_worker_jobs"]) < 1:
-                raise ValueError("worker queue name and job limit must be positive")
-            queue_names.append(queue_name)
-        if len(queue_names) != len(set(queue_names)):
-            raise ValueError("nurion.worker_queues contains duplicate queue names")
         object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType(targets))
-        object.__setattr__(
-            self,
-            "worker_queues",
-            tuple(_immutable_mapping(item) for item in queue_plan),
-        )
 
     @property
     def campaign_directory(self) -> Path:
@@ -392,10 +362,10 @@ class EnergyForceVaspBundleConfig:
 
         source = Path(path).expanduser().resolve()
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 2:
+        if document.get("schema_version") != 3:
             raise ValueError("unsupported energy-force VASP bundle schema_version")
         sections: dict[str, dict[str, Any]] = {}
-        for name in ("input", "selection", "nurion", "storage", "output"):
+        for name in ("input", "selection", "storage", "output"):
             value = document.get(name)
             if not isinstance(value, dict):
                 raise ValueError(f"bundle YAML requires mapping section {name!r}")
@@ -403,10 +373,6 @@ class EnergyForceVaspBundleConfig:
         targets = sections["selection"].get("datapoints_per_adsorbate")
         if not isinstance(targets, dict):
             raise ValueError("selection.datapoints_per_adsorbate must be a mapping")
-        worker_queues = sections["nurion"].get("worker_queues")
-        if not isinstance(worker_queues, list):
-            raise ValueError("nurion.worker_queues must be a list")
-
         def resolved_path(section: str, key: str) -> Path:
             """빈 문자열을 거부하고 상대경로를 bundle YAML 옆에서 해석한다."""
 
@@ -440,11 +406,6 @@ class EnergyForceVaspBundleConfig:
             },
             selection_seed=int(sections["selection"]["selection_seed"]),
             frame_ids_path=frame_ids_path,
-            nurion_config_path=resolved_path("nurion", "config_path"),
-            worker_queues=tuple(worker_queues),
-            maximum_tasks_per_worker=int(
-                sections["nurion"]["maximum_tasks_per_worker"]
-            ),
             prepared_frames_per_part=int(
                 sections["storage"]["prepared_frames_per_part"]
             ),
@@ -456,7 +417,7 @@ class EnergyForceVaspBundleConfig:
         """manifest와 snapshot에 쓸 직렬화 가능한 설정 복사본을 반환한다."""
 
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "campaign_id": self.campaign_id,
             "input": {
                 "reference_pool_directory": str(self.reference_pool_directory),
@@ -467,11 +428,6 @@ class EnergyForceVaspBundleConfig:
                 "frame_ids_path": (
                     None if self.frame_ids_path is None else str(self.frame_ids_path)
                 ),
-            },
-            "nurion": {
-                "config_path": str(self.nurion_config_path),
-                "worker_queues": _plain_value(self.worker_queues),
-                "maximum_tasks_per_worker": self.maximum_tasks_per_worker,
             },
             "storage": {
                 "prepared_frames_per_part": self.prepared_frames_per_part,
@@ -549,9 +505,11 @@ class NurionConfig:
         if int(worker["lease_s"]) <= int(worker["heartbeat_s"]):
             raise ValueError("worker lease must exceed heartbeat interval")
         positive_worker = (
-            "maximum_attempts",
+            "maximum_calculation_attempts",
+            "maximum_infrastructure_retries",
             "maximum_tasks_per_worker",
             "minimum_remaining_walltime_s",
+            "worker_walltime_reserve_s",
             "task_timeout_s",
             "process_polling_interval_s",
             "process_termination_grace_s",
@@ -559,6 +517,12 @@ class NurionConfig:
         )
         if any(int(worker[name]) < 1 for name in positive_worker):
             raise ValueError("worker limits and time values must be positive")
+        if int(worker["worker_walltime_reserve_s"]) >= int(
+            worker["minimum_remaining_walltime_s"]
+        ):
+            raise ValueError(
+                "worker walltime reserve must be shorter than minimum remaining time"
+            )
 
         controller_queues = tuple(controller.get("queue_priority", ()))
         if not controller_queues:
@@ -605,6 +569,10 @@ class NurionConfig:
         for name in controller_queues:
             if name not in queues or not bool(queues[name]["enabled"]):
                 raise ValueError(f"controller candidate queue is missing or disabled: {name}")
+            if controller_walltime > pbs_walltime_seconds(str(queues[name]["walltime"])):
+                raise ValueError(
+                    f"controller walltime exceeds queue {name!r} maximum walltime"
+                )
         queue_plan = worker.get("queue_plan")
         if not isinstance(queue_plan, (list, tuple)) or not queue_plan:
             raise ValueError("worker.queue_plan must be a non-empty list")
@@ -657,7 +625,7 @@ class NurionConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 2:
+        if document.get("schema_version") != 3:
             raise ValueError("unsupported Nurion config schema_version")
         sections = {}
         for name in (
@@ -684,7 +652,7 @@ class NurionConfig:
         """bundle에 저장할 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "policy_snapshot_date": self.policy_snapshot_date,
             "runtime": _plain_value(self.runtime),
             "pbs": _plain_value(self.pbs),

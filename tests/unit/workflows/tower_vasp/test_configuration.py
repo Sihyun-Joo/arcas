@@ -27,6 +27,10 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
     assert config.energy_force.comparison_pbc == (True, True, True)
     assert config.vasp_protocol.method_id == "rpbe-d3"
     assert config.nurion.queues["normal"]["select"] == 2
+    assert config.nurion.controller["walltime"] == "12:00:00"
+    assert config.nurion.worker["task_timeout_s"] == 21600
+    assert config.nurion.worker["maximum_calculation_attempts"] == 3
+    assert config.nurion.worker["maximum_infrastructure_retries"] == 5
     with pytest.raises(TypeError):
         config.nurion.queues["normal"]["select"] = 1  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
@@ -48,25 +52,17 @@ def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path
 
     pool = tmp_path / "pool"
     pool.mkdir()
-    source_config = TowerVaspConfig.from_yaml_paths()
     path = tmp_path / "bundle.yaml"
     write_atomic_yaml(
         path,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "campaign_id": "pilot-v1",
             "input": {"reference_pool_directory": "pool"},
             "selection": {
                 "datapoints_per_adsorbate": {"H": 2},
                 "selection_seed": 7,
                 "frame_ids_path": None,
-            },
-            "nurion": {
-                "config_path": str(source_config.nurion.source_path),
-                "worker_queues": [
-                    {"queue_name": "flat", "maximum_active_worker_jobs": 2}
-                ],
-                "maximum_tasks_per_worker": 10,
             },
             "storage": {"prepared_frames_per_part": 100},
             "output": {

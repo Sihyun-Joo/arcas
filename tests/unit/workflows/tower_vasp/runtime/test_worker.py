@@ -102,6 +102,23 @@ def _fake_potcar(root, variant: str) -> None:
     )
 
 
+def test_effective_timeout_distinguishes_task_limit_from_worker_deadline() -> None:
+    """PBS 잔여시간 제한만 infrastructure timeout으로 표시한다."""
+
+    assert tower_vasp_worker._effective_vasp_timeout_s(
+        21600,
+        900,
+        None,
+        now_epoch_s=1000,
+    ) == (21600, False)
+    assert tower_vasp_worker._effective_vasp_timeout_s(
+        21600,
+        900,
+        8000,
+        now_epoch_s=1000,
+    ) == (6100, True)
+
+
 def test_worker_restores_force_order_and_commits_terminal_result(
     tmp_path, monkeypatch
 ) -> None:
