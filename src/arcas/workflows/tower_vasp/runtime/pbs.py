@@ -96,6 +96,7 @@ def _pbs_lines(
     job_name: str,
     queue_name: str,
     account: str,
+    core_dump_limit_blocks: int,
     queue: Mapping[str, Any],
     module_loads: Sequence[str],
 ) -> list[str]:
@@ -117,6 +118,7 @@ def _pbs_lines(
         f"#PBS -l walltime={queue['walltime']}",
         f"#PBS -l place={queue['placement']}",
         "set -euo pipefail",
+        f"ulimit -c {int(core_dump_limit_blocks)}",
         # runtime source snapshot은 읽기 전용 실행 입력입니다. 각 PBS process가 같은
         # Lustre directory에 __pycache__를 만들지 않게 Python bytecode 쓰기를 막습니다.
         "export PYTHONDONTWRITEBYTECODE=1",
@@ -132,10 +134,13 @@ def write_worker_pbs_script(
     job_name: str,
     queue_name: str,
     account: str,
+    core_dump_limit_blocks: int,
     queue: Mapping[str, Any],
     module_loads: Sequence[str],
     python_executable: str | Path,
     arcas_source_directory: str | Path,
+    runtime_snapshot_path: str | Path,
+    nurion_config_path: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     worker_id: str,
@@ -151,12 +156,17 @@ def write_worker_pbs_script(
         job_name=job_name,
         queue_name=queue_name,
         account=account,
+        core_dump_limit_blocks=core_dump_limit_blocks,
         queue=queue,
         module_loads=module_loads,
     )
     lines.extend(
         [
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
+            "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
+            f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
+            "export ARCAS_TOWER_VASP_NURION_CONFIG="
+            f"{shlex.quote(str(Path(nurion_config_path).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
             f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
             "export ARCAS_TOWER_VASP_ARCHITECTURE="
@@ -192,14 +202,18 @@ def write_controller_pbs_script(
     job_name: str,
     queue_name: str,
     account: str,
+    core_dump_limit_blocks: int,
     queue: Mapping[str, Any],
     controller_resources: Mapping[str, Any],
     module_loads: Sequence[str],
     python_executable: str | Path,
     arcas_source_directory: str | Path,
+    runtime_snapshot_path: str | Path,
+    nurion_config_path: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     walltime_seconds: int,
+    automatic_restart_count: int = 0,
 ) -> Path:
     """controller entrypoint만 호출하는 얇은 PBS script를 쓴다."""
 
@@ -219,12 +233,19 @@ def write_controller_pbs_script(
         job_name=job_name,
         queue_name=queue_name,
         account=account,
+        core_dump_limit_blocks=core_dump_limit_blocks,
         queue=controller_queue,
         module_loads=module_loads,
     )
     lines.extend(
         [
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
+            "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
+            f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
+            "export ARCAS_TOWER_VASP_NURION_CONFIG="
+            f"{shlex.quote(str(Path(nurion_config_path).resolve()))}",
+            "export ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT="
+            f"{int(automatic_restart_count)}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
             f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",

@@ -75,6 +75,10 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
         "qsub_executable": "/bin/true",
         "python_executable": "/bin/true",
         "arcas_source_directory": str(tmp_path / "arcas/src"),
+        "runtime_snapshot_path": str(
+            campaign / "provenance/runtime_snapshot.yaml"
+        ),
+        "nurion_config_path": str(campaign / "runtime/nurion.yaml"),
     }
     submissions: list[str] = []
     monkeypatch.setattr(
@@ -237,3 +241,94 @@ def test_public_submission_uses_trusted_external_archive_limits(
         config.nurion.source_path,
     ) == campaign
     assert observed["limits"] == dict(config.nurion.bundle_validation)
+
+
+def test_resume_can_abandon_expired_claim_and_submit_new_generation(
+    tmp_path, monkeypatch
+) -> None:
+    """공개 resume가 고아 claim을 실패 확정하고 generation 2 controller를 제출한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    )
+    energy_force_run._register_bundle_tasks(campaign, config)
+    reference = queue.claim("dead-worker")
+    claim_state = queue._claim_directory(reference.task_id) / "state.yaml"
+    state = yaml.safe_load(claim_state.read_text())
+    state["heartbeat_epoch_s"] = 0.0
+    write_atomic_yaml(claim_state, state, replace_existing=True)
+    write_atomic_yaml(
+        campaign / "provenance/runtime_snapshot.yaml",
+        {"schema_version": 1, "qstat_executable": "/bin/true"},
+        replace_existing=False,
+    )
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {"schema_version": 1, "status": "submitted", "controller_job_id": "old"},
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_verified_recovery_checkout",
+        lambda _campaign: (
+            tmp_path,
+            {
+                "commit": "2" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+                "branch": "main",
+                "worktree_clean": True,
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "load_campaign_runtime_snapshot",
+        lambda _campaign, **_kwargs: {"qstat_executable": "/bin/true"},
+    )
+    generation_runtime = {
+        "runtime_snapshot_path": str(
+            campaign / "provenance/runtime_generations/generation-0002.yaml"
+        ),
+        "nurion_config_path": str(
+            campaign / "runtime/nurion_config_generations/generation-0002.yaml"
+        ),
+    }
+    monkeypatch.setattr(
+        energy_force_run,
+        "_create_recovery_runtime_generation",
+        lambda *args: (2, config, generation_runtime),
+    )
+    monkeypatch.setattr(tower_vasp_pbs, "query_nurion_jobs", lambda *a, **k: ())
+    import arcas.workflows.tower_vasp.runtime.controller as controller
+
+    monkeypatch.setattr(
+        controller,
+        "select_nurion_controller_queue",
+        lambda _jobs, _config: "debug",
+    )
+    monkeypatch.setattr(
+        controller,
+        "_submit_next_controller",
+        lambda *a, **k: "new.server",
+    )
+
+    assert energy_force_run.resume_energy_force_validation_campaign(
+        campaign,
+        config.nurion.source_path,
+        expired_claim_action="fail",
+    ) == campaign
+    assert queue.counts() == {
+        "pending": 0,
+        "claimed": 0,
+        "done": 0,
+        "failed": 1,
+        "total": 1,
+    }
+    failure = VaspValidationRepository.open_existing(campaign).read_failures().to_pylist()[0]
+    assert failure["message"] == "expired claim was abandoned by explicit resume policy"
+    submission = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert submission["controller_job_id"] == "new.server"
+    assert submission["latest_runtime_generation"] == 2

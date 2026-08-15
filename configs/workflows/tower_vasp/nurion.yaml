@@ -1,4 +1,4 @@
-schema_version: 3
+schema_version: 4
 # 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot입니다.
 policy_snapshot_date: 2026-08-14
 
@@ -12,6 +12,8 @@ runtime:
 
 pbs:
   account: vasp
+  # VASP/MPI 비정상 종료가 수십 GB core dump를 남기지 않도록 PBS shell에 적용합니다.
+  core_dump_limit_blocks: 0
   controller_job_name_prefix: arcas_tv_ctrl
   worker_job_name_prefix: arcas_tv_worker
   job_name_maximum_length: 15
@@ -32,6 +34,8 @@ controller:
   resubmit_margin_s: 900
   submission_recovery_grace_s: 300
   submission_recovery_polling_s: 10
+  # 예상하지 못한 controller 종료는 이 횟수까지만 자동 후속 제출하고 이후 수동 resume합니다.
+  maximum_automatic_restarts: 2
 
 worker:
   # 누리온 제출 시 외부 YAML 전체를 campaign runtime snapshot으로 고정합니다.
@@ -122,10 +126,13 @@ artifacts:
   gzip_outcar: true
   gzip_vasprun_xml: true
   gzip_compression_level: 6
-  outcar_tail_lines: 300
-  stdout_tail_lines: 300
-  stderr_tail_lines: 300
-  keep_failed_work_directory: true
+  # stdout은 계속 drain하되 head+tail만 남겨 SCF 발산의 디스크 폭증을 막습니다.
+  maximum_retained_stdout_bytes: 268435456
+  retained_stdout_head_bytes: 16777216
+  retained_stdout_tail_bytes: 251654144
+  # 현재 campaign은 진단이 끝날 때까지 실패 파일을 삭제하지 않습니다.
+  delete_failed_stdout_after_audit: false
+  delete_failed_work_directory_after_audit: false
   remove_successful_work_directory: true
   tasks_per_archive: 100
   remove_wavecar_after_success: true

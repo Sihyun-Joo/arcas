@@ -1,5 +1,55 @@
 # ARCAS Tower VASP 구현 현황과 실행 계약
 
+## 2026-08-16 v5 복구·운영 안전 계약
+
+이 절이 아래 v4 및 v2 기록보다 우선합니다. v4 Production은 VASP 계산 자체는
+`done=11,974`, `failed=25`까지 진행했지만 controller가 실행 중 queue directory 네 곳을
+서로 다른 시각에 읽어 정상 상태 이동을 중복으로 오인해 종료했습니다. Worker 1건이
+`claimed`로 남았고 finalize는 실행되지 않았습니다. 기존 campaign과 약 905 GB의 실패
+`vasp.stdout`은 진단이 끝날 때까지 삭제하지 않습니다.
+
+### 현행 수정 사항
+
+- 실행 중 `counts()`는 `terminal > claimed > pending` 우선순위로 순간적인 상태 중복을
+  정규화합니다. 서로 전이할 수 없는 `done`/`failed` 중복만 손상으로 거부합니다.
+- finalize 직전에는 별도 `validate_terminal()`이 pending/claimed 부재, terminal 중복 부재,
+  등록 task ID 집합과 SHA256 일치를 엄격히 검사합니다. 실행 중 근사 집계를 최종 검증에
+  재사용하지 않습니다.
+- `claim()`의 pending file이 다른 worker에게 먼저 이동된 TOCTOU는 정상 경쟁으로 보고 다음
+  task를 찾습니다.
+- 공개 `resume-campaign`은 기존 `runtime/arcas_source`, `runtime/nurion.yaml`, 최초 runtime
+  snapshot을 덮어쓰지 않습니다. 새 코드와 YAML을 `generation-0002`처럼 별도 보존하고 PBS
+  script가 정확한 generation 경로를 환경변수로 받습니다.
+- 재개 전 같은 campaign의 controller/worker job이 하나라도 활성 상태면 중단합니다.
+  만료 claim은 사용자가 `retry` 또는 `fail`을 명시해야 합니다. `fail`은 계산 재시도 없이
+  인프라 실패 audit을 먼저 저장한 후 terminal failed로 옮깁니다.
+- 예상하지 못한 controller/finalize 예외는 별도 failure receipt를 남기고
+  `maximum_automatic_restarts` 횟수까지만 후속 controller를 제출합니다. 한도 소진 후에는
+  공개 `resume-campaign`이 필요합니다. 정상 walltime handoff는 이 횟수를 소비하지 않습니다.
+- 모든 PBS shell은 `ulimit -c 0`과 `PYTHONDONTWRITEBYTECODE=1`을 사용합니다. Source hash 검증은
+  혹시 생긴 `__pycache__`만 제외하고 tracked source의 추가·누락·byte 변경은 계속 거부합니다.
+- VASP stdout은 pipe를 끝까지 drain하여 계산을 막지 않되, YAML이 지정한 head와 circular
+  tail만 남깁니다. 파일 크기는 `maximum_retained_stdout_bytes` 이하입니다.
+- 실패 audit 이후 `vasp.stdout`만 삭제하거나 task work directory 전체를 삭제하는 두 옵션을
+  제공합니다. 둘 다 기본값은 `false`이며 현재 v4 복구에서도 삭제하지 않습니다.
+- schema 3에 있었으나 코드가 실제로 읽지 않았던 `outcar_tail_lines`, `stdout_tail_lines`,
+  `stderr_tail_lines`, `keep_failed_work_directory`는 제거했습니다. 새 누리온 YAML은 schema 4입니다.
+
+현재 v4 campaign 회수 명령은 다음과 같습니다.
+
+```bash
+arcas-tower-vasp resume-campaign \
+  --campaign <existing-v4-campaign> \
+  --nurion-config /scratch/r935a05/02_GEN/01_ARCAS_vasp/02_src/configs/tower_vasp_nurion.yaml \
+  --expired-claim-action fail
+```
+
+이 명령은 고아 1건을 실패 확정하여 예상 최종 상태를 `done=11,974`, `failed=26`,
+`total=12,000`으로 만든 뒤 generation 2 controller가 strict validation과 finalize를 수행하게
+합니다. 기존 25건 및 고아 1건을 새 protocol로 재계산하지 않습니다.
+
+검증 상태: conda `multi`에서 ARCAS 전체 시험 245개 통과.
+
 ## 2026-08-14 v4 현행 실행 계약
 
 이 절이 아래의 v2 hardening 기록보다 우선합니다. Production v2는 source snapshot 안에

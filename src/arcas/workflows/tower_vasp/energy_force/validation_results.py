@@ -655,9 +655,7 @@ def finalize_energy_force_validation(
             raise ValueError("Tower VASP finalization state is inconsistent")
         return result_bundle
 
-    counts = queue.counts()
-    if counts["pending"] or counts["claimed"]:
-        raise RuntimeError(f"cannot finalize non-terminal Tower VASP queue: {counts}")
+    counts = queue.validate_terminal()
     if counts["total"] == 0:
         raise RuntimeError("cannot finalize a campaign with no registered tasks")
     tasks = repository.read_tasks()

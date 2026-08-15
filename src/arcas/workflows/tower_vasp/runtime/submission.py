@@ -5,10 +5,11 @@ from __future__ import annotations
 import getpass
 import importlib.metadata
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -26,27 +27,10 @@ from arcas.workflows.tower_vasp.bundle import (
 from arcas.workflows.tower_vasp.configuration import (
     NurionConfig,
     TowerVaspConfig,
+    load_campaign_runtime_snapshot,
+    load_campaign_tower_vasp_config,
     pbs_walltime_seconds,
 )
-
-
-def load_campaign_tower_vasp_config(campaign: Path) -> TowerVaspConfig:
-    """bundle 계산 설정과 campaign에 고정된 누리온 runtime 설정을 함께 읽는다.
-
-    누리온 외부 YAML 원본은 최초 제출 이후 다시 읽지 않습니다. controller와 worker가 같은
-    runtime/nurion.yaml을 사용해야 실행 중 파일 수정으로 queue·retry 정책이 섞이지 않습니다.
-    """
-
-    config_directory = campaign / "configs"
-    return TowerVaspConfig.from_yaml_paths(
-        energy_force_config_path=config_directory / "energy_force.yaml",
-        nurion_config_path=campaign / "runtime/nurion.yaml",
-        vasp_protocol_config_path=config_directory / "oc20_rpbe_d3_static.yaml",
-        calculation_config_path=config_directory / "execution.yaml",
-        anomaly_config_path=config_directory / "anomalies.yaml",
-        method_registry_path=config_directory / "calculation_methods.yaml",
-        batch_profile_path=config_directory / "execution_batch_profiles.yaml",
-    )
 
 
 def _snapshot_nurion_config(
@@ -121,6 +105,118 @@ def _verified_arcas_checkout(campaign: Path) -> tuple[Path, dict[str, object]]:
     ):
         raise RuntimeError("ARCAS Git origin repository does not match the VASP bundle")
     return repository, actual
+
+
+def _verified_recovery_checkout(campaign: Path) -> tuple[Path, dict[str, object]]:
+    """원 campaign과 같은 Git repository의 clean 최신 checkout인지 검사한다.
+
+    복구 목적은 수정된 새 commit을 별도 generation으로 고정하는 것이므로 최초 bundle
+    commit과 같을 필요는 없습니다. Repository origin과 실제 import 위치는 엄격히 유지합니다.
+    """
+
+    import arcas
+
+    manifest = yaml.safe_load((campaign / "manifest.yaml").read_text(encoding="utf-8"))
+    expected = manifest.get("arcas_source") if isinstance(manifest, dict) else None
+    if not isinstance(expected, dict):
+        raise ValueError("Tower VASP manifest lacks ARCAS Git provenance")
+    arcas_path = Path(arcas.__file__).resolve()
+    repository = find_arcas_git_repository(arcas_path)
+    if not arcas_path.is_relative_to((repository / "src/arcas").resolve()):
+        raise RuntimeError("resume-campaign requires ARCAS from the active Git checkout")
+    actual = read_clean_arcas_git_identity(repository)
+    if git_remote_repository_name(str(actual["remote_url"])) != (
+        git_remote_repository_name(str(expected.get("remote_url", "")))
+    ):
+        raise RuntimeError("ARCAS Git origin repository does not match the campaign")
+    return repository, actual
+
+
+def _next_runtime_generation(campaign: Path) -> int:
+    """최초 runtime을 generation 1로 보고 아직 쓰이지 않은 다음 번호를 반환한다."""
+
+    root = campaign / "provenance/runtime_generations"
+    observed = []
+    if root.is_dir():
+        for path in root.glob("generation-*.yaml"):
+            try:
+                observed.append(int(path.stem.removeprefix("generation-")))
+            except ValueError as exc:
+                raise ValueError(f"invalid runtime generation filename: {path}") from exc
+    return max((1, *observed)) + 1
+
+
+def _create_recovery_runtime_generation(
+    campaign: Path,
+    source_config: NurionConfig,
+    repository: Path,
+    git_identity: dict[str, object],
+) -> tuple[int, TowerVaspConfig, dict[str, Any]]:
+    """새 코드·누리온 YAML·runtime 신원을 기존 generation과 분리해 고정한다."""
+
+    source_document = yaml.safe_load(source_config.source_path.read_text(encoding="utf-8"))
+    if not isinstance(source_document, dict) or source_document.get("schema_version") != 4:
+        raise ValueError("resume-campaign requires a Nurion schema_version 4 YAML")
+    original_path = campaign / "provenance/runtime_snapshot.yaml"
+    original = yaml.safe_load(original_path.read_text(encoding="utf-8"))
+    if not isinstance(original, dict) or original.get("schema_version") != 1:
+        raise ValueError("campaign original runtime snapshot is invalid")
+    configured_python = Path(str(source_config.runtime["python_executable"])).resolve()
+    if configured_python != Path(str(original["python_executable"])).resolve():
+        raise RuntimeError("recovery cannot change the campaign Python executable")
+    if Path(sys.executable).resolve() != configured_python:
+        raise RuntimeError("resume-campaign is not running with configured Nurion Python")
+    if str(source_config.runtime["mpi_launcher"]) != str(original["mpi_launcher"]):
+        raise RuntimeError("recovery cannot change the campaign MPI launcher")
+    if list(source_config.runtime["mpi_arguments"]) != list(original["mpi_arguments"]):
+        raise RuntimeError("recovery cannot change the campaign MPI command template")
+
+    generation = _next_runtime_generation(campaign)
+    name = f"generation-{generation:04d}"
+    source_root = campaign / "runtime/arcas_source_generations" / name
+    source_root.mkdir(parents=True, exist_ok=False)
+    config_path: Path | None = None
+    runtime_path: Path | None = None
+    try:
+        source_snapshot, _entries = copy_arcas_source_snapshot(
+            repository,
+            source_root / "arcas_source",
+            expected_commit=str(git_identity["commit"]),
+        )
+        config_root = campaign / "runtime/nurion_config_generations"
+        config_root.mkdir(parents=True, exist_ok=True)
+        config_path = config_root / f"{name}.yaml"
+        copy_atomic_file(source_config.source_path, config_path, replace_existing=False)
+        generation_config = load_campaign_tower_vasp_config(
+            campaign,
+            nurion_config_path=config_path,
+        )
+
+        runtime = {
+            **original,
+            "arcas_version": importlib.metadata.version("arcas"),
+            "arcas_repository_directory": str(repository),
+            "arcas_source_directory": str(source_snapshot),
+            "arcas_git": git_identity,
+            "runtime_generation": generation,
+            "parent_runtime_snapshot": original_path.relative_to(campaign).as_posix(),
+        }
+        runtime_root = campaign / "provenance/runtime_generations"
+        runtime_root.mkdir(parents=True, exist_ok=True)
+        runtime_path = runtime_root / f"{name}.yaml"
+        write_atomic_yaml(runtime_path, runtime, replace_existing=False)
+    except Exception:
+        if runtime_path is not None:
+            runtime_path.unlink(missing_ok=True)
+        if config_path is not None:
+            config_path.unlink(missing_ok=True)
+        shutil.rmtree(source_root, ignore_errors=True)
+        raise
+    return generation, generation_config, {
+        **runtime,
+        "runtime_snapshot_path": str(runtime_path),
+        "nurion_config_path": str(config_path),
+    }
 
 
 def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
@@ -238,7 +334,11 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
             raise RuntimeError("Nurion runtime identity changed after preflight")
     else:
         write_atomic_yaml(runtime_path, runtime_snapshot, replace_existing=False)
-    return runtime_snapshot
+    return {
+        **runtime_snapshot,
+        "runtime_snapshot_path": str(runtime_path),
+        "nurion_config_path": str(campaign / "runtime/nurion.yaml"),
+    }
 
 
 def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
@@ -349,16 +449,22 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
             job_name=job_name,
             queue_name=selected_queue,
             account=str(config.nurion.pbs["account"]),
+            core_dump_limit_blocks=int(
+                config.nurion.pbs["core_dump_limit_blocks"]
+            ),
             queue=config.nurion.queues[selected_queue],
             controller_resources=controller_resources,
             module_loads=config.nurion.runtime["module_loads"],
             python_executable=str(runtime["python_executable"]),
             arcas_source_directory=runtime["arcas_source_directory"],
+            runtime_snapshot_path=runtime["runtime_snapshot_path"],
+            nurion_config_path=runtime["nurion_config_path"],
             config_root=campaign / "configs",
             campaign_directory=campaign,
             walltime_seconds=pbs_walltime_seconds(
                 str(config.nurion.controller["walltime"])
             ),
+            automatic_restart_count=0,
         )
         write_atomic_yaml(
             submission_path,
@@ -391,6 +497,163 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
     return campaign
 
 
+def resume_energy_force_validation_campaign(
+    campaign_directory: str | Path,
+    nurion_config_path: str | Path,
+    *,
+    expired_claim_action: Literal["retry", "fail"],
+) -> Path:
+    """멈춘 campaign을 새 runtime generation으로 안전하게 재개한다.
+
+    ``retry``는 만료 claim을 새 attempt로 되돌리고, ``fail``은 사용자가 포기한 인프라
+    실패로 확정합니다. 기존 source/config/runtime snapshot은 수정하지 않습니다.
+    """
+
+    from arcas.workflows.tower_vasp.runtime.controller import (
+        _submit_next_controller,
+        _write_recovered_claim_failures,
+        make_tower_vasp_job_name,
+        select_nurion_controller_queue,
+    )
+    from arcas.workflows.tower_vasp.runtime.pbs import query_nurion_jobs
+    from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+
+    if expired_claim_action not in {"retry", "fail"}:
+        raise ValueError("expired_claim_action must be 'retry' or 'fail'")
+    campaign = Path(campaign_directory).expanduser().resolve()
+    if not campaign.is_dir():
+        raise FileNotFoundError(campaign)
+    source_config = NurionConfig.from_yaml(nurion_config_path)
+    repository_root, git_identity = _verified_recovery_checkout(campaign)
+    original_config = load_campaign_tower_vasp_config(
+        campaign,
+        nurion_config_path=campaign / "runtime/nurion.yaml",
+    )
+    original_runtime = load_campaign_runtime_snapshot(
+        campaign,
+        runtime_snapshot_path=campaign / "provenance/runtime_snapshot.yaml",
+        nurion_config_path=campaign / "runtime/nurion.yaml",
+    )
+    jobs = query_nurion_jobs(
+        str(original_runtime["qstat_executable"]),
+        user=getpass.getuser(),
+    )
+    maximum_name = int(source_config.pbs["job_name_maximum_length"])
+    expected_names = {
+        make_tower_vasp_job_name(
+            str(original_config.nurion.pbs[key]),
+            original_config.energy_force.campaign_id,
+            int(original_config.nurion.pbs["job_name_maximum_length"]),
+        )
+        for key in ("controller_job_name_prefix", "worker_job_name_prefix")
+    }
+    expected_names.update(
+        make_tower_vasp_job_name(
+            str(source_config.pbs[key]),
+            original_config.energy_force.campaign_id,
+            maximum_name,
+        )
+        for key in ("controller_job_name_prefix", "worker_job_name_prefix")
+    )
+    active_states = {"Q", "R", "H", "W", "T"}
+    active_campaign_jobs = [
+        job
+        for job in jobs
+        if job.get("Job_Name") in expected_names
+        and job.get("job_state") in active_states
+    ]
+    if active_campaign_jobs:
+        identifiers = [str(job.get("job_id")) for job in active_campaign_jobs]
+        raise RuntimeError(
+            "cannot resume while Tower VASP controller/worker jobs are active: "
+            f"{identifiers}"
+        )
+
+    resume_claim = campaign / "queue/resume_claim"
+    try:
+        resume_claim.mkdir()
+    except FileExistsError as exc:
+        raise RuntimeError("another resume-campaign process owns this campaign") from exc
+    try:
+        generation, config, runtime = _create_recovery_runtime_generation(
+            campaign,
+            source_config,
+            repository_root,
+            git_identity,
+        )
+        queue = TowerVaspFileQueue(
+            campaign,
+            shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        )
+        result_repository = VaspValidationRepository.open_existing(campaign)
+        recovered = queue.recover_expired(
+            lease_s=int(config.nurion.worker["lease_s"]),
+            maximum_infrastructure_retries=int(
+                config.nurion.worker["maximum_infrastructure_retries"]
+            ),
+            expired_claim_action=expired_claim_action,
+            recovery_callback=lambda record: _write_recovered_claim_failures(
+                result_repository,
+                config.energy_force.campaign_id,
+                (record,),
+            ),
+        )
+        selected_queue = select_nurion_controller_queue(jobs, config)
+        if selected_queue is None:
+            raise RuntimeError("no configured Nurion queue has room for resumed controller")
+        receipt_root = campaign / "provenance/resume_submissions"
+        receipt_root.mkdir(parents=True, exist_ok=True)
+        receipt_path = receipt_root / f"generation-{generation:04d}.yaml"
+        receipt = {
+            "schema_version": 1,
+            "status": "submitting",
+            "runtime_generation": generation,
+            "expired_claim_action": expired_claim_action,
+            "recovered_claim_count": len(recovered),
+            "arcas_git": git_identity,
+            "runtime_snapshot": Path(
+                str(runtime["runtime_snapshot_path"])
+            ).relative_to(campaign).as_posix(),
+            "nurion_config": Path(
+                str(runtime["nurion_config_path"])
+            ).relative_to(campaign).as_posix(),
+            "controller_queue": selected_queue,
+        }
+        write_atomic_yaml(receipt_path, receipt, replace_existing=False)
+        job_id = _submit_next_controller(
+            campaign,
+            selected_queue,
+            config,
+            runtime,
+            automatic_restart_count=0,
+        )
+        completed_receipt = {
+            **receipt,
+            "status": "submitted",
+            "controller_job_id": job_id,
+        }
+        write_atomic_yaml(receipt_path, completed_receipt, replace_existing=True)
+        submission_path = campaign / "submission.yaml"
+        previous = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            raise ValueError("invalid Tower VASP submission state")
+        write_atomic_yaml(
+            submission_path,
+            {
+                **previous,
+                "status": "resumed",
+                "latest_runtime_generation": generation,
+                "controller_job_id": job_id,
+                "controller_queue": selected_queue,
+                "latest_resume_receipt": receipt_path.relative_to(campaign).as_posix(),
+            },
+            replace_existing=True,
+        )
+    finally:
+        resume_claim.rmdir()
+    return campaign
+
+
 def run_energy_force_validation(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
@@ -415,7 +678,9 @@ def run_energy_force_validation(
 
 
 __all__ = [
+    "load_campaign_runtime_snapshot",
     "load_campaign_tower_vasp_config",
     "run_energy_force_validation",
+    "resume_energy_force_validation_campaign",
     "submit_energy_force_validation_campaign",
 ]

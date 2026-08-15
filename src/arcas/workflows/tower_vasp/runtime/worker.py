@@ -23,7 +23,10 @@ from arcas.storage.vasp_validation_repository import (
     structure_from_prepared_frame_row,
 )
 from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
-from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+from arcas.workflows.tower_vasp.configuration import (
+    TowerVaspConfig,
+    load_campaign_runtime_snapshot,
+)
 from arcas.workflows.tower_vasp.runtime.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
@@ -367,6 +370,15 @@ def _run_claimed_task(
                 termination_grace_s=float(
                     config.nurion.worker["process_termination_grace_s"]
                 ),
+                stdout_maximum_bytes=int(
+                    config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                ),
+                stdout_head_bytes=int(
+                    config.nurion.artifacts["retained_stdout_head_bytes"]
+                ),
+                stdout_tail_bytes=int(
+                    config.nurion.artifacts["retained_stdout_tail_bytes"]
+                ),
                 progress_callback=heartbeat_if_due,
             )
         except TimeoutError as exc:
@@ -527,7 +539,7 @@ def run_tower_vasp_worker(
         campaign,
         shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
     )
-    runtime = _read_yaml_mapping(campaign / "provenance/runtime_snapshot.yaml")
+    runtime = load_campaign_runtime_snapshot(campaign)
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
     try:
@@ -614,6 +626,21 @@ def run_tower_vasp_worker(
                     ),
                 },
             )
+            task_work_directory = campaign / "work" / text_sha256(reference.task_id)
+            if bool(
+                tower_config.nurion.artifacts[
+                    "delete_failed_work_directory_after_audit"
+                ]
+            ):
+                shutil.rmtree(task_work_directory, ignore_errors=False)
+            elif bool(
+                tower_config.nurion.artifacts["delete_failed_stdout_after_audit"]
+            ):
+                (
+                    task_work_directory
+                    / f"attempt-{reference.attempt:02d}"
+                    / "vasp.stdout"
+                ).unlink(missing_ok=True)
             queue.mark_failed(
                 reference,
                 worker_id,

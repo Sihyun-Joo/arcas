@@ -5,6 +5,7 @@ from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.runtime.controller import (
     _write_recovered_claim_failures,
+    resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
     select_nurion_worker_queue,
 )
@@ -143,3 +144,57 @@ def test_expired_worker_claim_is_written_as_infrastructure_failure(
     assert failure["infrastructure_retry_count"] == 1
     assert failure["calculation_failure_count"] == 0
     assert failure["pbs_job_id"] == "123.server"
+
+
+def test_controller_failure_restart_is_bounded_and_audited(
+    tmp_path, monkeypatch
+) -> None:
+    """예상 밖 controller 오류는 YAML 횟수까지만 후속 job을 제출한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    monkeypatch.setenv("PBS_JOBID", "123.server")
+    monkeypatch.setenv("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
+    monkeypatch.setattr(
+        tower_vasp_controller,
+        "load_campaign_runtime_snapshot",
+        lambda _campaign: {"qstat_executable": "/bin/true"},
+    )
+    monkeypatch.setattr(tower_vasp_controller, "query_nurion_jobs", lambda *a, **k: ())
+    monkeypatch.setattr(
+        tower_vasp_controller,
+        "select_nurion_controller_queue",
+        lambda _jobs, _config: "debug",
+    )
+    observed = []
+    monkeypatch.setattr(
+        tower_vasp_controller,
+        "_submit_next_controller",
+        lambda *a, **k: observed.append(k["automatic_restart_count"])
+        or "456.server",
+    )
+
+    assert (
+        resubmit_tower_vasp_controller_after_failure(
+            campaign, config, RuntimeError("boom")
+        )
+        == "456.server"
+    )
+    assert observed == [1]
+    receipt = yaml.safe_load(
+        next((campaign / "provenance/controller_failures").glob("*.yaml")).read_text()
+    )
+    assert receipt["status"] == "automatic_restart_submitted"
+
+    monkeypatch.setenv(
+        "ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT",
+        str(config.nurion.controller["maximum_automatic_restarts"]),
+    )
+    assert (
+        resubmit_tower_vasp_controller_after_failure(
+            campaign, config, RuntimeError("again")
+        )
+        is None
+    )
+    assert observed == [1]

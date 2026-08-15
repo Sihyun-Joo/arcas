@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -486,6 +487,8 @@ class NurionConfig:
             raise ValueError("PBS account cannot be empty")
         if int(pbs.get("job_name_maximum_length", 0)) < 1:
             raise ValueError("PBS job-name maximum length must be positive")
+        if int(pbs.get("core_dump_limit_blocks", -1)) < 0:
+            raise ValueError("PBS core-dump limit must be zero or positive")
 
         controller_walltime = pbs_walltime_seconds(str(controller["walltime"]))
         controller_resources = (
@@ -502,6 +505,8 @@ class NurionConfig:
             raise ValueError("controller resubmit margin must be shorter than walltime")
         if int(controller["lease_s"]) <= int(controller["polling_interval_s"]):
             raise ValueError("controller lease must exceed its polling interval")
+        if int(controller.get("maximum_automatic_restarts", -1)) < 0:
+            raise ValueError("controller automatic restart limit cannot be negative")
         if int(worker["lease_s"]) <= int(worker["heartbeat_s"]):
             raise ValueError("worker lease must exceed heartbeat interval")
         positive_worker = (
@@ -600,13 +605,61 @@ class NurionConfig:
             bundle.get("maximum_uncompressed_bytes", 0)
         ) < 1:
             raise ValueError("bundle archive limits must be positive")
+        artifact_names = {
+            "keep_successful_inputs",
+            "keep_successful_light_outputs",
+            "gzip_outcar",
+            "gzip_vasprun_xml",
+            "gzip_compression_level",
+            "maximum_retained_stdout_bytes",
+            "retained_stdout_head_bytes",
+            "retained_stdout_tail_bytes",
+            "delete_failed_stdout_after_audit",
+            "delete_failed_work_directory_after_audit",
+            "remove_successful_work_directory",
+            "tasks_per_archive",
+            "remove_wavecar_after_success",
+            "remove_chgcar_after_success",
+        }
+        if set(artifacts) != artifact_names:
+            raise ValueError(
+                "Nurion artifacts keys differ from the supported contract: "
+                f"missing={sorted(artifact_names.difference(artifacts))}, "
+                f"unexpected={sorted(set(artifacts).difference(artifact_names))}"
+            )
         if not 1 <= int(artifacts.get("gzip_compression_level", 0)) <= 9:
             raise ValueError("gzip compression level must be between 1 and 9")
         if int(artifacts.get("tasks_per_archive", 0)) < 1:
             raise ValueError("artifacts.tasks_per_archive must be positive")
-        if not isinstance(artifacts.get("remove_successful_work_directory"), bool):
-            raise TypeError("artifacts.remove_successful_work_directory must be boolean")
-
+        boolean_artifacts = (
+            "keep_successful_inputs",
+            "keep_successful_light_outputs",
+            "gzip_outcar",
+            "gzip_vasprun_xml",
+            "delete_failed_stdout_after_audit",
+            "delete_failed_work_directory_after_audit",
+            "remove_successful_work_directory",
+            "remove_wavecar_after_success",
+            "remove_chgcar_after_success",
+        )
+        for name in boolean_artifacts:
+            if not isinstance(artifacts.get(name), bool):
+                raise TypeError(f"artifacts.{name} must be boolean")
+        if (
+            artifacts["delete_failed_stdout_after_audit"]
+            and artifacts["delete_failed_work_directory_after_audit"]
+        ):
+            raise ValueError("choose only one failed-artifact deletion policy")
+        stdout_maximum = int(artifacts.get("maximum_retained_stdout_bytes", 0))
+        stdout_head = int(artifacts.get("retained_stdout_head_bytes", 0))
+        stdout_tail = int(artifacts.get("retained_stdout_tail_bytes", 0))
+        if (
+            min(stdout_maximum, stdout_head, stdout_tail) < 1
+            or stdout_head + stdout_tail >= stdout_maximum
+        ):
+            raise ValueError(
+                "retained stdout head+tail must fit below the configured maximum"
+            )
         object.__setattr__(self, "runtime", _immutable_mapping(runtime))
         object.__setattr__(self, "pbs", _immutable_mapping(pbs))
         object.__setattr__(self, "controller", _immutable_mapping(controller))
@@ -625,8 +678,41 @@ class NurionConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 3:
+        schema_version = document.get("schema_version")
+        if schema_version not in {3, 4}:
             raise ValueError("unsupported Nurion config schema_version")
+        # v4 campaign 복구 시 기존 schema 3 snapshot을 읽어야 합니다. 이 호환 분기는
+        # 계산 설정을 바꾸지 않고 새 운영 안전값만 보수적으로 채우며, 새 YAML은 schema 4만 씁니다.
+        if schema_version == 3:
+            document = dict(document)
+            document["pbs"] = {
+                **dict(document["pbs"]),
+                "core_dump_limit_blocks": 0,
+            }
+            document["controller"] = {
+                **dict(document["controller"]),
+                "maximum_automatic_restarts": 0,
+            }
+            legacy_artifacts = dict(document["artifacts"])
+            # schema 3에 있었지만 실제 코드가 한 번도 읽지 않았던 dead option입니다.
+            # 복구 호환성은 유지하되 새 immutable 설정에는 존재하는 척 남기지 않습니다.
+            for unused_name in (
+                "outcar_tail_lines",
+                "stdout_tail_lines",
+                "stderr_tail_lines",
+                "keep_failed_work_directory",
+            ):
+                legacy_artifacts.pop(unused_name, None)
+            legacy_artifacts.update(
+                {
+                    "maximum_retained_stdout_bytes": 268435456,
+                    "retained_stdout_head_bytes": 16777216,
+                    "retained_stdout_tail_bytes": 251654144,
+                    "delete_failed_stdout_after_audit": False,
+                    "delete_failed_work_directory_after_audit": False,
+                }
+            )
+            document["artifacts"] = legacy_artifacts
         sections = {}
         for name in (
             "runtime",
@@ -652,7 +738,7 @@ class NurionConfig:
         """bundle에 저장할 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "policy_snapshot_date": self.policy_snapshot_date,
             "runtime": _plain_value(self.runtime),
             "pbs": _plain_value(self.pbs),
@@ -745,3 +831,81 @@ class TowerVaspConfig:
             anomaly_source_path=anomaly_source,
             anomaly_source_sha256=file_sha256(anomaly_source),
         )
+
+
+def load_campaign_tower_vasp_config(
+    campaign_directory: str | Path,
+    *,
+    nurion_config_path: str | Path | None = None,
+) -> TowerVaspConfig:
+    """campaign에 고정된 계산 설정과 지정 runtime 정책을 한 번 읽는다.
+
+    PBS generation은 환경변수로 자기 누리온 YAML을 명시합니다. 수동 복구 준비 단계는
+    ``nurion_config_path``를 직접 넘겨 live shell 환경과 무관하게 같은 loader를 재사용합니다.
+    """
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    configured = (
+        os.environ.get("ARCAS_TOWER_VASP_NURION_CONFIG")
+        if nurion_config_path is None
+        else str(nurion_config_path)
+    )
+    nurion_path = (
+        campaign / "runtime/nurion.yaml"
+        if configured is None
+        else Path(configured).expanduser().resolve()
+    )
+    if not nurion_path.is_relative_to(campaign):
+        raise ValueError("campaign Nurion config must stay inside the campaign directory")
+    config_directory = campaign / "configs"
+    return TowerVaspConfig.from_yaml_paths(
+        energy_force_config_path=config_directory / "energy_force.yaml",
+        nurion_config_path=nurion_path,
+        vasp_protocol_config_path=config_directory / "oc20_rpbe_d3_static.yaml",
+        calculation_config_path=config_directory / "execution.yaml",
+        anomaly_config_path=config_directory / "anomalies.yaml",
+        method_registry_path=config_directory / "calculation_methods.yaml",
+        batch_profile_path=config_directory / "execution_batch_profiles.yaml",
+    )
+
+
+def load_campaign_runtime_snapshot(
+    campaign_directory: str | Path,
+    *,
+    runtime_snapshot_path: str | Path | None = None,
+    nurion_config_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """현재 PBS generation이 명시한 runtime snapshot을 campaign 안에서 읽는다."""
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    configured = (
+        os.environ.get("ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT")
+        if runtime_snapshot_path is None
+        else str(runtime_snapshot_path)
+    )
+    path = (
+        campaign / "provenance/runtime_snapshot.yaml"
+        if configured is None
+        else Path(configured).expanduser().resolve()
+    )
+    if not path.is_relative_to(campaign) or not path.is_file():
+        raise FileNotFoundError(path)
+    document = load_yaml_mapping(path)
+    if document.get("schema_version") != 1:
+        raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
+    configured_nurion_value = (
+        os.environ.get(
+            "ARCAS_TOWER_VASP_NURION_CONFIG",
+            str(campaign / "runtime/nurion.yaml"),
+        )
+        if nurion_config_path is None
+        else str(nurion_config_path)
+    )
+    configured_nurion = Path(configured_nurion_value).expanduser().resolve()
+    if not configured_nurion.is_relative_to(campaign):
+        raise ValueError("campaign Nurion config must stay inside the campaign directory")
+    return {
+        **document,
+        "runtime_snapshot_path": str(path),
+        "nurion_config_path": str(configured_nurion),
+    }

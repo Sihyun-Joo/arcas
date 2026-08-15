@@ -189,6 +189,122 @@ def test_two_workers_cannot_claim_the_same_task(tmp_path) -> None:
     assert sum(value is not None for value in claimed) == 1
 
 
+def test_claim_skips_pending_file_taken_after_directory_scan(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """glob 뒤 사라진 pending file은 정상 경쟁으로 보고 다음 task를 찾는다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("lost-race"), _task("available")])
+    original = queue._read_document
+    vanished_once = False
+
+    def lose_first_read(path):
+        nonlocal vanished_once
+        if not vanished_once and path.parent.parent.name == "pending":
+            vanished_once = True
+            path.unlink()
+            raise FileNotFoundError(path)
+        return original(path)
+
+    monkeypatch.setattr(queue, "_read_document", lose_first_read)
+    claimed = queue.claim("worker")
+    assert vanished_once is True
+    assert claimed is not None
+
+
+def test_live_counts_normalize_forward_transition_overlap(tmp_path, monkeypatch) -> None:
+    """순차 scan 중 pending과 claimed에 보인 task를 손상으로 오인하지 않는다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("moving")])
+    task_hash = queue._state_file("pending", "task-moving").stem
+
+    def observed(state):
+        if state == "pending":
+            return iter([queue._state_file("pending", "task-moving")])
+        if state == "claimed":
+            return iter([queue._claim_directory("task-moving")])
+        return iter(())
+
+    claim = queue._claim_directory("task-moving")
+    claim.mkdir()
+    write_atomic_yaml(
+        claim / "state.yaml",
+        {
+            "schema_version": 1,
+            "status": "claimed",
+            "reference": _task("moving").__dict__
+            if hasattr(_task("moving"), "__dict__")
+            else {
+                "task_id": "task-moving",
+                "frame_id": "frame-moving",
+                "vasp_protocol_id": "protocol-v1",
+                "attempt": 1,
+                "input_part_reference": "inputs/prepared_frames/part.parquet#moving",
+                "calculation_failure_count": 0,
+                "infrastructure_retry_count": 0,
+            },
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(queue, "_iter_state_entries", observed)
+    assert queue.counts() == {
+        "pending": 0,
+        "claimed": 1,
+        "done": 0,
+        "failed": 0,
+        "total": 1,
+    }
+    assert task_hash == claim.name
+
+
+def test_validate_terminal_checks_registration_receipt(tmp_path) -> None:
+    """finalize용 검증은 정확한 terminal task 집합만 허용한다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("terminal")])
+    claimed = queue.claim("worker")
+    assert claimed is not None
+    queue.mark_done(claimed, "worker")
+    assert queue.validate_terminal()["done"] == 1
+
+
+def test_expired_claim_can_be_abandoned_as_terminal_infrastructure_failure(
+    tmp_path,
+) -> None:
+    """사용자가 포기한 고아 claim은 계산 실패 예산 없이 terminal failed가 된다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(campaign)
+    queue = _queue(campaign)
+    queue.register([_task("abandon")])
+    claimed = queue.claim("worker-old")
+    assert claimed is not None
+    state = yaml.safe_load(
+        (queue._claim_directory(claimed.task_id) / "state.yaml").read_text()
+    )
+    records = queue.recover_expired(
+        lease_s=10,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=float(state["heartbeat_epoch_s"]) + 11,
+        expired_claim_action="fail",
+    )
+    assert records[0]["reason"] == "expired_claim_abandoned_by_user"
+    terminal = queue.validate_terminal()
+    assert terminal["failed"] == 1
+    failed = yaml.safe_load(queue._state_file("failed", claimed.task_id).read_text())
+    assert failed["reference"]["calculation_failure_count"] == 0
+    assert failed["reference"]["infrastructure_retry_count"] == 1
+
+
 def test_calculation_failures_use_their_own_terminal_budget(tmp_path) -> None:
     """인프라 count와 무관하게 세 번째 실제 계산 실패에서만 terminal 처리한다."""
 

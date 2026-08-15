@@ -7,7 +7,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Literal
 
 import yaml
 
@@ -274,12 +274,20 @@ class TowerVaspFileQueue:
 
         if not worker_id:
             raise ValueError("worker_id cannot be empty")
-        start = (int(text_sha256(worker_id)[:16], 16) + self._claim_cursor) % self.shard_count
+        start = (
+            int(text_sha256(worker_id)[:16], 16) + self._claim_cursor
+        ) % self.shard_count
         for offset in range(self.shard_count):
             index = (start + offset) % self.shard_count
             shard = self._roots["pending"] / f"{index:04d}"
             for pending_path in sorted(shard.glob("*.yaml")):
-                document = self._read_document(pending_path)
+                # glob 뒤 다른 worker가 먼저 os.replace하는 것은 정상적인 claim 경쟁입니다.
+                # 목록에 보였다는 이유만으로 파일이 아직 있다고 가정하면 대규모 worker에서
+                # FileNotFoundError가 worker process 전체를 종료시킵니다.
+                try:
+                    document = self._read_document(pending_path)
+                except FileNotFoundError:
+                    continue
                 reference = self._reference(document)
                 claim = self._claim_directory(reference.task_id)
                 try:
@@ -465,6 +473,7 @@ class TowerVaspFileQueue:
         maximum_infrastructure_retries: int,
         now_epoch_s: float | None = None,
         recovery_callback: Callable[[dict[str, Any]], None] | None = None,
+        expired_claim_action: Literal["retry", "fail"] = "retry",
     ) -> tuple[dict[str, Any], ...]:
         """만료된 claim을 인프라 중단으로 회수하고 audit용 record를 반환한다.
 
@@ -473,9 +482,13 @@ class TowerVaspFileQueue:
         발견하며, audit 저장소의 멱등 쓰기로 누락이나 중복 없이 복구할 수 있습니다.
         """
 
-        if lease_s < 1 or maximum_infrastructure_retries < 1:
+        if (
+            lease_s < 1
+            or maximum_infrastructure_retries < 1
+            or expired_claim_action not in {"retry", "fail"}
+        ):
             raise ValueError(
-                "lease_s and maximum_infrastructure_retries must be positive"
+                "lease/retry policy and expired_claim_action must be valid"
             )
         now = time.time() if now_epoch_s is None else float(now_epoch_s)
         recovered: list[dict[str, Any]] = []
@@ -488,7 +501,9 @@ class TowerVaspFileQueue:
                     claim.rmdir()
                 continue
             document = self._read_document(state_path)
-            heartbeat = float(document.get("heartbeat_epoch_s", state_path.stat().st_mtime))
+            heartbeat = float(
+                document.get("heartbeat_epoch_s", state_path.stat().st_mtime)
+            )
             if now - heartbeat <= lease_s:
                 continue
             reference = self._reference(document)
@@ -500,7 +515,8 @@ class TowerVaspFileQueue:
             else:
                 failed_reference = reference.after_failure("infrastructure")
                 if (
-                    failed_reference.infrastructure_retry_count
+                    expired_claim_action == "retry"
+                    and failed_reference.infrastructure_retry_count
                     <= maximum_infrastructure_retries
                 ):
                     destination_state = "pending"
@@ -508,6 +524,12 @@ class TowerVaspFileQueue:
                 else:
                     destination_state = "failed"
                     next_reference = failed_reference
+            reason = (
+                "expired_claim_abandoned_by_user"
+                if status not in {"done", "failed"}
+                and expired_claim_action == "fail"
+                else "expired_worker_lease"
+            )
             recovered_document = {
                 "schema_version": 1,
                 "status": destination_state,
@@ -518,7 +540,7 @@ class TowerVaspFileQueue:
                 "failure_category": (
                     "infrastructure" if status not in {"done", "failed"} else None
                 ),
-                "reason": "expired_worker_lease",
+                "reason": reason,
             }
             recovery_record = None
             if status not in {"done", "failed"}:
@@ -533,7 +555,7 @@ class TowerVaspFileQueue:
                     "retryable": destination_state == "pending",
                     "next_status": destination_state,
                     "failure_category": "infrastructure",
-                    "reason": "expired_worker_lease",
+                    "reason": reason,
                 }
                 if recovery_callback is not None:
                     recovery_callback(recovery_record)
@@ -558,8 +580,8 @@ class TowerVaspFileQueue:
                 recovered.append(recovery_record)
         return tuple(recovered)
 
-    def counts(self) -> dict[str, int]:
-        """네 상태 directory의 file 수만 세어 campaign 진행 상태를 반환한다."""
+    def _state_identifiers(self) -> dict[str, set[str]]:
+        """각 상태를 순차 관측한 task hash 집합을 반환한다."""
 
         state_ids: dict[str, set[str]] = {}
         for name in ("pending", "done", "failed"):
@@ -569,17 +591,75 @@ class TowerVaspFileQueue:
             for path in self._iter_state_entries("claimed")
             if path.is_dir() and (path / "state.yaml").is_file()
         }
-        all_ids: set[str] = set()
-        for name, identifiers in state_ids.items():
-            overlap = all_ids.intersection(identifiers)
-            if overlap:
-                raise ValueError(f"queue task exists in multiple states: {sorted(overlap)[:3]}")
-            all_ids.update(identifiers)
+        return state_ids
+
+    def counts(self) -> dict[str, int]:
+        """실행 중 상태 이동을 허용하는 controller용 근사 진행 수를 반환한다.
+
+        네 directory는 하나의 filesystem snapshot으로 읽히지 않습니다. Pending을 읽은 뒤
+        claimed/done을 읽는 사이 정상 전이가 일어나면 같은 task가 두 집합에 보일 수 있으므로,
+        terminal → claimed → pending 순으로 더 진행된 상태를 채택합니다. Done과 failed는 서로
+        전이하지 않는 terminal 상태이므로 그 둘의 중복만 실제 손상으로 거부합니다.
+        """
+
+        observed = self._state_identifiers()
+        terminal_overlap = observed["done"].intersection(observed["failed"])
+        if terminal_overlap:
+            raise ValueError(
+                "queue task exists in both terminal states: "
+                f"{sorted(terminal_overlap)[:3]}"
+            )
+        terminal = observed["done"].union(observed["failed"])
+        claimed = observed["claimed"].difference(terminal)
+        pending = observed["pending"].difference(terminal, claimed)
+        all_ids = terminal.union(claimed, pending)
         return {
-            "pending": len(state_ids["pending"]),
-            "claimed": len(state_ids["claimed"]),
-            "done": len(state_ids["done"]),
-            "failed": len(state_ids["failed"]),
+            "pending": len(pending),
+            "claimed": len(claimed),
+            "done": len(observed["done"]),
+            "failed": len(observed["failed"]),
+            "total": len(all_ids),
+        }
+
+    def validate_terminal(self) -> dict[str, int]:
+        """정지한 campaign의 모든 등록 task가 정확히 한 terminal 상태인지 검증한다.
+
+        Controller의 실행 중 근사 집계와 달리 finalize 직전에만 호출합니다. Pending/claimed,
+        상태 중복, 등록 receipt와 다른 task 집합을 하나라도 발견하면 파생 결과 생성을 막습니다.
+        """
+
+        state_ids = self._state_identifiers()
+        if state_ids["pending"] or state_ids["claimed"]:
+            raise RuntimeError(
+                "cannot validate non-terminal Tower VASP queue: "
+                f"pending={len(state_ids['pending'])}, "
+                f"claimed={len(state_ids['claimed'])}"
+            )
+        terminal_task_ids: dict[str, set[str]] = {"done": set(), "failed": set()}
+        for name in terminal_task_ids:
+            for path in self._iter_state_entries(name):
+                reference = self._reference(self._read_document(path))
+                if path.stem != text_sha256(reference.task_id):
+                    raise ValueError(f"terminal queue path hash mismatch: {path}")
+                terminal_task_ids[name].add(reference.task_id)
+        overlap = terminal_task_ids["done"].intersection(terminal_task_ids["failed"])
+        if overlap:
+            raise ValueError(
+                f"queue task exists in multiple terminal states: {sorted(overlap)[:3]}"
+            )
+        all_ids = terminal_task_ids["done"].union(terminal_task_ids["failed"])
+        receipt = self._read_document(self.registration_path)
+        digest = text_sha256("\n".join(sorted(all_ids)))
+        if (
+            receipt.get("task_count") != len(all_ids)
+            or receipt.get("task_ids_sha256") != digest
+        ):
+            raise ValueError("terminal queue task set differs from registration receipt")
+        return {
+            "pending": 0,
+            "claimed": 0,
+            "done": len(terminal_task_ids["done"]),
+            "failed": len(terminal_task_ids["failed"]),
             "total": len(all_ids),
         }
 

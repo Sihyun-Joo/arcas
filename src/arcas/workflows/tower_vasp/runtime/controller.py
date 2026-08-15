@@ -16,6 +16,7 @@ from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
+    load_campaign_runtime_snapshot,
     pbs_walltime_seconds,
 )
 from arcas.workflows.tower_vasp.runtime.pbs import (
@@ -54,9 +55,10 @@ def _write_recovered_claim_failures(
             "mpi_ranks": int(execution.get("mpi_ranks", 0)),
             "compute_node_names": list(execution.get("compute_node_names", ())),
         }
+        reason = str(record.get("reason", "expired_worker_lease"))
         repository.write_failure_part(
             text_sha256(
-                f"failure:{task_id}:attempt-{attempt}:expired_worker_lease"
+                f"failure:{task_id}:attempt-{attempt}:{reason}"
             ),
             {
                 "campaign_id": campaign_id,
@@ -74,21 +76,16 @@ def _write_recovered_claim_failures(
                 **provenance,
                 "retryable": bool(record["retryable"]),
                 "exception_type": "WorkerLeaseExpired",
-                "message": "worker heartbeat lease expired before task commit",
+                "message": (
+                    "expired claim was abandoned by explicit resume policy"
+                    if reason == "expired_claim_abandoned_by_user"
+                    else "worker heartbeat lease expired before task commit"
+                ),
                 "work_path": (
                     f"work/{text_sha256(task_id)}/attempt-{attempt:02d}"
                 ),
             },
         )
-
-
-def _snapshot(path: Path) -> dict:
-    """preflight runtime snapshot을 schema 확인 후 읽는다."""
-
-    document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or document.get("schema_version") != 1:
-        raise ValueError(f"invalid runtime snapshot: {path}")
-    return document
 
 
 def make_tower_vasp_job_name(
@@ -203,10 +200,13 @@ def _write_next_worker_script(
         ),
         queue_name=queue_name,
         account=str(config.nurion.pbs["account"]),
+        core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
         queue=queue,
         module_loads=config.nurion.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
         arcas_source_directory=str(runtime["arcas_source_directory"]),
+        runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
+        nurion_config_path=str(runtime["nurion_config_path"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         worker_id=worker_id,
@@ -220,6 +220,8 @@ def _submit_next_controller(
     queue_name: str,
     config: TowerVaspConfig,
     runtime: Mapping[str, object],
+    *,
+    automatic_restart_count: int = 0,
 ) -> str:
     """walltime handoff용 새 controller script/job을 제출한다."""
 
@@ -238,18 +240,104 @@ def _submit_next_controller(
         ),
         queue_name=queue_name,
         account=str(config.nurion.pbs["account"]),
+        core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
         queue=config.nurion.queues[queue_name],
         controller_resources=resources,
         module_loads=config.nurion.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
         arcas_source_directory=str(runtime["arcas_source_directory"]),
+        runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
+        nurion_config_path=str(runtime["nurion_config_path"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         walltime_seconds=pbs_walltime_seconds(
             str(config.nurion.controller["walltime"])
         ),
+        automatic_restart_count=automatic_restart_count,
     )
     return submit_nurion_job(str(runtime["qsub_executable"]), script)
+
+
+def resubmit_tower_vasp_controller_after_failure(
+    campaign_directory: str | Path,
+    tower_config: TowerVaspConfig,
+    error: Exception,
+) -> str | None:
+    """예상하지 못한 controller 실패를 기록하고 YAML 한도 안에서 한 번 재제출한다.
+
+    반환값이 job ID이면 후속 controller가 제출된 것입니다. ``None``이면 자동 재시작 예산이
+    소진되어 사용자가 공개 ``resume-campaign`` 명령으로 상태를 확인해야 합니다.
+    """
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    runtime = load_campaign_runtime_snapshot(campaign)
+    current_count = int(
+        os.environ.get("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
+    )
+    maximum = int(tower_config.nurion.controller["maximum_automatic_restarts"])
+    pbs_job_id = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
+    receipt_root = campaign / "provenance/controller_failures"
+    receipt_root.mkdir(parents=True, exist_ok=True)
+    receipt_path = receipt_root / f"{text_sha256(pbs_job_id)}.yaml"
+    receipt = {
+        "schema_version": 1,
+        "failed_controller_job_id": pbs_job_id,
+        "automatic_restart_count": current_count,
+        "maximum_automatic_restarts": maximum,
+        "exception_type": type(error).__name__,
+        "message": str(error),
+    }
+    if current_count >= maximum:
+        write_atomic_yaml(
+            receipt_path,
+            {**receipt, "status": "manual_resume_required"},
+            replace_existing=True,
+        )
+        return None
+    jobs = query_nurion_jobs(
+        str(runtime["qstat_executable"]),
+        user=getpass.getuser(),
+    )
+    selected = select_nurion_controller_queue(jobs, tower_config)
+    if selected is None:
+        write_atomic_yaml(
+            receipt_path,
+            {**receipt, "status": "no_queue_slot_for_automatic_restart"},
+            replace_existing=True,
+        )
+        return None
+    try:
+        successor = _submit_next_controller(
+            campaign,
+            selected,
+            tower_config,
+            runtime,
+            automatic_restart_count=current_count + 1,
+        )
+    except Exception as submit_error:
+        write_atomic_yaml(
+            receipt_path,
+            {
+                **receipt,
+                "status": "automatic_restart_submission_failed",
+                "submission_exception_type": type(submit_error).__name__,
+                "submission_message": str(submit_error),
+            },
+            replace_existing=True,
+        )
+        return None
+    write_atomic_yaml(
+        receipt_path,
+        {
+            **receipt,
+            "status": "automatic_restart_submitted",
+            "successor_controller_job_id": successor,
+            "successor_queue": selected,
+            "successor_automatic_restart_count": current_count + 1,
+        },
+        replace_existing=True,
+    )
+    return successor
 
 
 def run_tower_vasp_controller(
@@ -270,7 +358,7 @@ def run_tower_vasp_controller(
         shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
     )
     repository = VaspValidationRepository.open_existing(campaign)
-    runtime = _snapshot(campaign / "provenance/runtime_snapshot.yaml")
+    runtime = load_campaign_runtime_snapshot(campaign)
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     claim = campaign / "queue/controller_claim"
     controller_identity = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
@@ -398,6 +486,7 @@ def run_tower_vasp_controller(
 __all__ = [
     "make_tower_vasp_job_name",
     "run_tower_vasp_controller",
+    "resubmit_tower_vasp_controller_after_failure",
     "select_nurion_controller_queue",
     "select_nurion_worker_queue",
 ]

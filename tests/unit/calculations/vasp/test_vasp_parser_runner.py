@@ -74,6 +74,9 @@ def test_runner_uses_token_command_and_reports_process_files(tmp_path) -> None:
         timeout_s=2.0,
         poll_interval_s=0.01,
         termination_grace_s=0.1,
+        stdout_maximum_bytes=1024,
+        stdout_head_bytes=128,
+        stdout_tail_bytes=128,
         progress_callback=lambda: callbacks.append(1),
     )
 
@@ -93,6 +96,9 @@ def test_runner_timeout_stops_process(tmp_path) -> None:
             timeout_s=0.05,
             poll_interval_s=0.01,
             termination_grace_s=0.01,
+            stdout_maximum_bytes=1024,
+            stdout_head_bytes=128,
+            stdout_tail_bytes=128,
         )
 
 
@@ -117,6 +123,35 @@ def test_runner_timeout_stops_mpi_child_process_group(tmp_path) -> None:
             timeout_s=0.05,
             poll_interval_s=0.01,
             termination_grace_s=0.01,
+            stdout_maximum_bytes=1024,
+            stdout_head_bytes=128,
+            stdout_tail_bytes=128,
         )
     time.sleep(0.3)
     assert not marker.exists()
+
+
+def test_runner_bounds_large_stdout_and_preserves_head_and_tail(tmp_path) -> None:
+    """과도한 stdout도 계산을 막지 않고 설정한 앞·뒤 일부만 남긴다."""
+
+    result = run_vasp_single_point(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write('HEAD' + 'x' * 10000 + 'TAIL')",
+        ],
+        tmp_path,
+        timeout_s=2.0,
+        poll_interval_s=0.01,
+        termination_grace_s=0.1,
+        stdout_maximum_bytes=300,
+        stdout_head_bytes=100,
+        stdout_tail_bytes=100,
+    )
+
+    output = (tmp_path / "vasp.stdout").read_bytes()
+    assert result.return_code == 0
+    assert len(output) <= 300
+    assert output.startswith(b"HEAD")
+    assert output.endswith(b"TAIL")
+    assert b"middle omitted" in output

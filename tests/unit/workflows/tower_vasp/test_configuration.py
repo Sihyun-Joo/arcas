@@ -42,6 +42,9 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
 
     config = TowerVaspConfig.from_yaml_paths()
     snapshot = config.nurion.to_dict()
+    assert snapshot["schema_version"] == 4
+    assert "stdout_tail_lines" not in snapshot["artifacts"]
+    assert "keep_failed_work_directory" not in snapshot["artifacts"]
     snapshot["queues"]["normal"]["select"] = 99
 
     assert config.nurion.queues["normal"]["select"] == 2

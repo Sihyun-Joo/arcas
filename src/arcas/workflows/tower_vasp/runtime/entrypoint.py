@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from arcas.storage import write_atomic_yaml
+from arcas.workflows.tower_vasp.configuration import load_campaign_tower_vasp_config
 from arcas.workflows.tower_vasp.energy_force.preparation import (
     create_energy_force_vasp_bundle,
 )
@@ -15,11 +16,12 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
 from arcas.workflows.tower_vasp.runtime.submission import (
-    load_campaign_tower_vasp_config,
+    resume_energy_force_validation_campaign,
     run_energy_force_validation,
     submit_energy_force_validation_campaign,
 )
 from arcas.workflows.tower_vasp.runtime.controller import (
+    resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
 )
 from arcas.workflows.tower_vasp.runtime.worker import run_tower_vasp_worker
@@ -58,6 +60,18 @@ def main(argv: list[str] | None = None) -> int:
         submit_bundle.add_argument("--bundle", required=True)
         submit_bundle.add_argument("--campaign-parent", required=True)
         submit_bundle.add_argument("--nurion-config", required=True)
+        resume = subparsers.add_parser(
+            "resume-campaign",
+            help="정지한 campaign을 새 runtime generation으로 재개합니다.",
+        )
+        resume.add_argument("--campaign", required=True)
+        resume.add_argument("--nurion-config", required=True)
+        resume.add_argument(
+            "--expired-claim-action",
+            required=True,
+            choices=("retry", "fail"),
+            help="만료된 worker claim을 재시도하거나 실패 확정합니다.",
+        )
     arguments = parser.parse_args(arguments_list)
     if arguments.command == "create-bundle":
         print(create_energy_force_vasp_bundle(config_path=arguments.config))
@@ -68,6 +82,15 @@ def main(argv: list[str] | None = None) -> int:
                 arguments.bundle,
                 arguments.campaign_parent,
                 arguments.nurion_config,
+            )
+        )
+        return 0
+    if arguments.command == "resume-campaign":
+        print(
+            resume_energy_force_validation_campaign(
+                arguments.campaign,
+                arguments.nurion_config,
+                expired_claim_action=arguments.expired_claim_action,
             )
         )
         return 0
@@ -82,18 +105,49 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "_finalize":
         finalize_energy_force_validation(campaign, config)
         return 0
+    controller_job_id = str(os.environ.get("PBS_JOBID", "unknown"))
+    receipt_path = campaign / "provenance/controller_receipt.yaml"
     write_atomic_yaml(
-        campaign / "provenance/controller_receipt.yaml",
+        receipt_path,
         {
             "schema_version": 1,
-            "pbs_job_id": os.environ.get("PBS_JOBID", "unknown"),
+            "pbs_job_id": controller_job_id,
             "status": "started",
         },
         replace_existing=True,
     )
-    status = run_tower_vasp_controller(campaign, config)
-    if status == "complete":
-        finalize_energy_force_validation(campaign, config)
+    try:
+        status = run_tower_vasp_controller(campaign, config)
+        if status == "complete":
+            finalize_energy_force_validation(campaign, config)
+        write_atomic_yaml(
+            receipt_path,
+            {
+                "schema_version": 1,
+                "pbs_job_id": controller_job_id,
+                "status": status,
+            },
+            replace_existing=True,
+        )
+    except Exception as exc:
+        successor = resubmit_tower_vasp_controller_after_failure(
+            campaign,
+            config,
+            exc,
+        )
+        write_atomic_yaml(
+            receipt_path,
+            {
+                "schema_version": 1,
+                "pbs_job_id": controller_job_id,
+                "status": "failed",
+                "exception_type": type(exc).__name__,
+                "message": str(exc),
+                "automatic_restart_job_id": successor,
+            },
+            replace_existing=True,
+        )
+        raise
     return 0
 
 

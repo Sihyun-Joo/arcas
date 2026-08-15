@@ -5,12 +5,140 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
 from arcas.calculations.vasp.vasp_results import VaspProcessResult
+
+
+_TRUNCATION_MARKER = b"\n[... VASP stdout middle omitted by ARCAS ...]\n"
+
+
+class _BoundedStdoutCapture:
+    """process pipe를 계속 비우면서 stdout의 앞부분과 끝부분만 디스크에 보존한다.
+
+    큰 stdout 전체를 메모리에 올리지 않습니다. 앞부분은 최종 파일에 순차 기록하고,
+    끝부분은 고정 크기 임시 원형 파일에 덮어써서 VASP 출력량과 무관하게 사용량을 제한합니다.
+    """
+
+    def __init__(
+        self,
+        source,
+        destination: Path,
+        *,
+        maximum_bytes: int,
+        head_bytes: int,
+        tail_bytes: int,
+    ) -> None:
+        """pipe, 최종 경로와 YAML에서 받은 byte 한도를 저장한다."""
+
+        if min(maximum_bytes, head_bytes, tail_bytes) < 1:
+            raise ValueError("stdout byte limits must be positive")
+        if head_bytes + len(_TRUNCATION_MARKER) + tail_bytes > maximum_bytes:
+            raise ValueError("stdout head, marker and tail exceed maximum bytes")
+        self.source = source
+        self.destination = destination
+        self.tail_path = destination.with_name(f".{destination.name}.tail.tmp")
+        self.maximum_bytes = int(maximum_bytes)
+        self.head_bytes = int(head_bytes)
+        self.tail_bytes = int(tail_bytes)
+        self.total_bytes = 0
+        self.tail_size = 0
+        self.tail_write_position = 0
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(
+            target=self._drain,
+            name="arcas-vasp-stdout-drain",
+            daemon=False,
+        )
+
+    def start(self) -> None:
+        """stdout pipe 소비 스레드를 시작한다."""
+
+        self.thread.start()
+
+    def _write_tail(self, handle, data: bytes) -> None:
+        """마지막 ``tail_bytes``만 남도록 임시 파일을 원형으로 덮어쓴다."""
+
+        if len(data) >= self.tail_bytes:
+            data = data[-self.tail_bytes :]
+            handle.seek(0)
+            handle.write(data)
+            self.tail_size = self.tail_bytes
+            self.tail_write_position = 0
+            return
+        first = min(len(data), self.tail_bytes - self.tail_write_position)
+        handle.seek(self.tail_write_position)
+        handle.write(data[:first])
+        remaining = data[first:]
+        if remaining:
+            handle.seek(0)
+            handle.write(remaining)
+        self.tail_write_position = (
+            self.tail_write_position + len(data)
+        ) % self.tail_bytes
+        self.tail_size = min(self.tail_bytes, self.tail_size + len(data))
+
+    def _drain(self) -> None:
+        """pipe EOF까지 소비하고, 디스크 오류가 나도 process가 막히지 않게 계속 읽는다."""
+
+        try:
+            with self.destination.open("wb") as head_handle, self.tail_path.open(
+                "w+b"
+            ) as tail_handle:
+                while True:
+                    chunk = (
+                        self.source.read1()
+                        if hasattr(self.source, "read1")
+                        else self.source.read(8192)
+                    )
+                    if not chunk:
+                        break
+                    previous_total = self.total_bytes
+                    self.total_bytes += len(chunk)
+                    head_remaining = max(0, self.head_bytes - previous_total)
+                    if head_remaining:
+                        head_handle.write(chunk[:head_remaining])
+                    after_head = chunk[head_remaining:]
+                    if after_head:
+                        self._write_tail(tail_handle, after_head)
+                head_handle.flush()
+                if self.total_bytes > self.head_bytes:
+                    if self.total_bytes > self.head_bytes + self.tail_bytes:
+                        head_handle.write(_TRUNCATION_MARKER)
+                    if self.tail_size < self.tail_bytes:
+                        tail_handle.seek(0)
+                        head_handle.write(tail_handle.read(self.tail_size))
+                    else:
+                        tail_handle.seek(self.tail_write_position)
+                        head_handle.write(tail_handle.read())
+                        tail_handle.seek(0)
+                        head_handle.write(tail_handle.read(self.tail_write_position))
+                head_handle.flush()
+                if head_handle.tell() > self.maximum_bytes:
+                    raise RuntimeError("bounded VASP stdout exceeded configured maximum")
+        except BaseException as exc:
+            self.error = exc
+            # Writer 오류로 pipe를 방치하면 VASP가 full pipe에서 멈춥니다. 남은 출력은
+            # 버리더라도 EOF까지 계속 읽어 계산 process가 종료할 수 있게 합니다.
+            try:
+                while self.source.read(8192):
+                    pass
+            except BaseException:
+                pass
+        finally:
+            self.source.close()
+            self.tail_path.unlink(missing_ok=True)
+
+    def finish(self) -> None:
+        """drain 완료를 기다리고 background 오류를 호출자에게 전달한다."""
+
+        self.thread.join()
+        if self.error is not None:
+            raise RuntimeError("failed to capture bounded VASP stdout") from self.error
 
 
 def _utc_now_text() -> str:
@@ -54,6 +182,9 @@ def run_vasp_single_point(
     timeout_s: float,
     poll_interval_s: float,
     termination_grace_s: float,
+    stdout_maximum_bytes: int,
+    stdout_head_bytes: int,
+    stdout_tail_bytes: int,
     progress_callback: Callable[[], None] | None = None,
 ) -> VaspProcessResult:
     """이미 준비된 directory에서 VASP process 하나를 실행한다.
@@ -67,6 +198,8 @@ def run_vasp_single_point(
     timeout_s, poll_interval_s, termination_grace_s
         실행 제한시간, process 확인 간격과 terminate 뒤 kill 전 대기시간. 모두 Nurion
         YAML에서 전달합니다.
+    stdout_maximum_bytes, stdout_head_bytes, stdout_tail_bytes
+        VASP stdout 전체를 계속 소비하되 디스크에는 앞부분과 끝부분만 남기는 byte 한도.
     progress_callback
         worker heartbeat가 필요할 때 polling마다 호출할 인자 없는 함수.
 
@@ -90,6 +223,13 @@ def run_vasp_single_point(
         raise ValueError("command_tokens must contain non-empty strings")
     if timeout_s <= 0 or poll_interval_s <= 0 or termination_grace_s <= 0:
         raise ValueError("VASP timeout, poll interval and termination grace must be positive")
+    if min(stdout_maximum_bytes, stdout_head_bytes, stdout_tail_bytes) < 1:
+        raise ValueError("stdout byte limits must be positive")
+    if (
+        stdout_head_bytes + len(_TRUNCATION_MARKER) + stdout_tail_bytes
+        > stdout_maximum_bytes
+    ):
+        raise ValueError("stdout head, marker and tail exceed maximum bytes")
     directory = Path(calculation_directory).expanduser().resolve()
     if not directory.is_dir():
         raise FileNotFoundError(f"VASP calculation directory does not exist: {directory}")
@@ -98,19 +238,31 @@ def run_vasp_single_point(
     stderr_path = directory / "vasp.stderr"
     started_at = _utc_now_text()
     start = time.monotonic()
-    with stdout_path.open("wb") as stdout_handle, stderr_path.open("wb") as stderr_handle:
+    with stderr_path.open("wb") as stderr_handle:
         process = subprocess.Popen(
             tokens,
             cwd=directory,
-            stdout=stdout_handle,
+            stdout=subprocess.PIPE,
             stderr=stderr_handle,
             shell=False,
             # mpirun만 죽고 VASP rank가 남는 일을 막기 위해 task마다 독립 process group을
             # 만듭니다. 누리온은 Linux/PBS 환경이므로 session group 종료를 사용할 수 있습니다.
             start_new_session=True,
         )
+        if process.stdout is None:
+            raise RuntimeError("VASP stdout pipe was not created")
+        capture = _BoundedStdoutCapture(
+            process.stdout,
+            stdout_path,
+            maximum_bytes=stdout_maximum_bytes,
+            head_bytes=stdout_head_bytes,
+            tail_bytes=stdout_tail_bytes,
+        )
+        capture.start()
         try:
             while process.poll() is None:
+                if capture.error is not None:
+                    raise RuntimeError("VASP stdout capture failed") from capture.error
                 elapsed = time.monotonic() - start
                 if elapsed >= timeout_s:
                     _terminate_process_group(
@@ -130,6 +282,8 @@ def run_vasp_single_point(
                     termination_grace_s=termination_grace_s,
                 )
             raise
+        finally:
+            capture.finish()
 
     finished_at = _utc_now_text()
     return VaspProcessResult(

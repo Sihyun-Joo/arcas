@@ -64,11 +64,14 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     }
     common = {
         "account": "vasp",
+        "core_dump_limit_blocks": 0,
         "queue_name": "normal",
         "queue": queue,
         "module_loads": ["intel/19.1.2", "impi/19.1.2"],
         "python_executable": "/opt/python",
         "arcas_source_directory": tmp_path / "source directory",
+        "runtime_snapshot_path": tmp_path / "runtime snapshot.yaml",
+        "nurion_config_path": tmp_path / "nurion.yaml",
         "config_root": tmp_path / "configs",
         "campaign_directory": tmp_path / "campaign",
         "walltime_seconds": 100,
@@ -98,6 +101,9 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     assert "select=1:ncpus=1:mpiprocs=1:ompthreads=1" in controller.read_text()
     assert "export PYTHONDONTWRITEBYTECODE=1" in worker.read_text()
     assert "export PYTHONDONTWRITEBYTECODE=1" in controller.read_text()
+    assert "ulimit -c 0" in worker.read_text()
+    assert "ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT=" in worker.read_text()
+    assert "ARCAS_TOWER_VASP_NURION_CONFIG=" in controller.read_text()
     assert "'" in worker.read_text()  # 공백이 있는 source 경로가 quote됩니다.
 
 
