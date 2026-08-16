@@ -178,6 +178,19 @@ def test_nurion_checkout_rejects_a_different_git_commit(tmp_path, monkeypatch) -
         energy_force_run._verified_arcas_checkout(campaign)
 
 
+def test_runtime_path_comparison_accepts_a_symlink_to_the_snapshot_file(
+    tmp_path,
+) -> None:
+    """YAML module symlink와 preflight의 resolved MPI 경로를 같은 파일로 판정한다."""
+
+    actual = tmp_path / "real-mpirun"
+    actual.write_text("binary", encoding="utf-8")
+    link = tmp_path / "module-mpirun"
+    link.symlink_to(actual)
+
+    assert energy_force_run._same_resolved_runtime_path(link, actual)
+
+
 def test_external_nurion_yaml_is_fixed_byte_exactly_for_campaign(tmp_path) -> None:
     """외부 YAML은 최초 제출 때 고정되고 같은 campaign의 정책 교체를 거부한다."""
 

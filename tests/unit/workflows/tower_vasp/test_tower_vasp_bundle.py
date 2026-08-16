@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import shutil
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -183,3 +184,33 @@ def test_runtime_source_snapshot_ignores_only_python_bytecode_cache(
     (destination / "arcas/untracked.py").write_text("untracked = True\n")
     with pytest.raises(RuntimeError, match="wrong files"):
         verify_arcas_source_snapshot(destination)
+
+
+def test_git_identity_uses_git1_compatible_origin_lookup(tmp_path, monkeypatch) -> None:
+    """누리온 Git 1.8에도 없는 ``remote get-url``을 다시 도입하지 않는다."""
+
+    calls = []
+    outputs = {
+        ("rev-parse", "HEAD"): "1" * 40,
+        ("config", "--get", "remote.origin.url"): (
+            "git@github.com:Sihyun-Joo/arcas.git"
+        ),
+        ("status", "--porcelain", "--untracked-files=all"): "",
+        ("symbolic-ref", "--short", "-q", "HEAD"): "main",
+    }
+
+    def fake_run(command, **_kwargs):
+        arguments = tuple(command[1:])
+        calls.append(arguments)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=outputs[arguments],
+            stderr="",
+        )
+
+    monkeypatch.setattr(tower_vasp_bundle.subprocess, "run", fake_run)
+    identity = tower_vasp_bundle.read_clean_arcas_git_identity(tmp_path)
+
+    assert identity["remote_url"] == "git@github.com:Sihyun-Joo/arcas.git"
+    assert ("config", "--get", "remote.origin.url") in calls
+    assert ("remote", "get-url", "origin") not in calls

@@ -76,6 +76,16 @@ def _required_executable(value: str | Path, name: str) -> Path:
     return path
 
 
+def _same_resolved_runtime_path(first: str | Path, second: str | Path) -> bool:
+    """symlink 표기가 달라도 같은 실제 runtime 파일이면 동일하다고 판정한다.
+
+    최초 preflight는 ``resolve()``된 경로를 snapshot에 기록하지만 외부 YAML은 사람이 쓰는
+    module symlink 경로를 유지합니다. 문자열 비교는 같은 실행 파일을 변경으로 오탐합니다.
+    """
+
+    return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+
+
 def _verified_arcas_checkout(campaign: Path) -> tuple[Path, dict[str, object]]:
     """현재 import된 ARCAS checkout이 bundle의 commit·repository와 같은지 검사한다."""
 
@@ -162,11 +172,17 @@ def _create_recovery_runtime_generation(
     if not isinstance(original, dict) or original.get("schema_version") != 1:
         raise ValueError("campaign original runtime snapshot is invalid")
     configured_python = Path(str(source_config.runtime["python_executable"])).resolve()
-    if configured_python != Path(str(original["python_executable"])).resolve():
+    if not _same_resolved_runtime_path(
+        configured_python,
+        str(original["python_executable"]),
+    ):
         raise RuntimeError("recovery cannot change the campaign Python executable")
     if Path(sys.executable).resolve() != configured_python:
         raise RuntimeError("resume-campaign is not running with configured Nurion Python")
-    if str(source_config.runtime["mpi_launcher"]) != str(original["mpi_launcher"]):
+    if not _same_resolved_runtime_path(
+        str(source_config.runtime["mpi_launcher"]),
+        str(original["mpi_launcher"]),
+    ):
         raise RuntimeError("recovery cannot change the campaign MPI launcher")
     if list(source_config.runtime["mpi_arguments"]) != list(original["mpi_arguments"]):
         raise RuntimeError("recovery cannot change the campaign MPI command template")

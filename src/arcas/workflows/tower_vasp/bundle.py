@@ -71,7 +71,9 @@ def read_clean_arcas_git_identity(repository_directory: str | Path) -> dict[str,
         return completed.stdout.strip()
 
     commit = str(output("rev-parse", "HEAD"))
-    remote_url = str(output("remote", "get-url", "origin"))
+    # 누리온 기본 Git 1.8에는 ``git remote get-url``이 없습니다. 같은 값을 오래된
+    # Git에서도 지원하는 config 조회로 읽어 login-node PATH 우회에 의존하지 않습니다.
+    remote_url = str(output("config", "--get", "remote.origin.url"))
     status = str(output("status", "--porcelain", "--untracked-files=all"))
     branch = output("symbolic-ref", "--short", "-q", "HEAD", allow_no_value=True)
     if len(commit) != 40:

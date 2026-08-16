@@ -34,6 +34,12 @@
   제공합니다. 둘 다 기본값은 `false`이며 현재 v4 복구에서도 삭제하지 않습니다.
 - schema 3에 있었으나 코드가 실제로 읽지 않았던 `outcar_tail_lines`, `stdout_tail_lines`,
   `stderr_tail_lines`, `keep_failed_work_directory`는 제거했습니다. 새 누리온 YAML은 schema 4입니다.
+- Recovery의 Python/MPI 경로 비교는 문자열이 아니라 `Path.resolve()` 결과를 사용합니다.
+  누리온 module symlink와 최초 preflight가 기록한 실제 경로가 같은 파일이면 변경으로 오탐하지
+  않습니다.
+- Git origin은 `git remote get-url` 대신 Git 1.x도 지원하는
+  `git config --get remote.origin.url`로 읽습니다. 따라서 `runtime.git_executable` 같은 새 설정을
+  추가하지 않고도 누리온 기본 Git 1.8에서 recovery checkout 검증이 가능합니다.
 
 현재 v4 campaign 회수 명령은 다음과 같습니다.
 
@@ -48,7 +54,7 @@ arcas-tower-vasp resume-campaign \
 `total=12,000`으로 만든 뒤 generation 2 controller가 strict validation과 finalize를 수행하게
 합니다. 기존 25건 및 고아 1건을 새 protocol로 재계산하지 않습니다.
 
-검증 상태: conda `multi`에서 ARCAS 전체 시험 245개 통과.
+검증 상태: conda `multi`에서 ARCAS 전체 시험 247개 통과.
 
 ## 2026-08-14 v4 현행 실행 계약
 
