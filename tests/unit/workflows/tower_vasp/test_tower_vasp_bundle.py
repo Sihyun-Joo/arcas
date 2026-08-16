@@ -196,7 +196,7 @@ def test_git_identity_uses_git1_compatible_origin_lookup(tmp_path, monkeypatch) 
             "git@github.com:Sihyun-Joo/arcas.git"
         ),
         ("status", "--porcelain", "--untracked-files=all"): "",
-        ("symbolic-ref", "--short", "-q", "HEAD"): "main",
+        ("symbolic-ref", "-q", "HEAD"): "refs/heads/main",
     }
 
     def fake_run(command, **_kwargs):

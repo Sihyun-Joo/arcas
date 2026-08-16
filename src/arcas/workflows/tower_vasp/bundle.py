@@ -75,7 +75,12 @@ def read_clean_arcas_git_identity(repository_directory: str | Path) -> dict[str,
     # Git에서도 지원하는 config 조회로 읽어 login-node PATH 우회에 의존하지 않습니다.
     remote_url = str(output("config", "--get", "remote.origin.url"))
     status = str(output("status", "--porcelain", "--untracked-files=all"))
-    branch = output("symbolic-ref", "--short", "-q", "HEAD", allow_no_value=True)
+    branch_reference = output("symbolic-ref", "-q", "HEAD", allow_no_value=True)
+    branch = (
+        None
+        if branch_reference is None
+        else str(branch_reference).removeprefix("refs/heads/")
+    )
     if len(commit) != 40:
         raise RuntimeError(f"Git returned an invalid commit ID: {commit!r}")
     if not remote_url:
