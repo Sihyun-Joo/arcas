@@ -136,7 +136,8 @@ def _write_parity_plot(
             AnchoredText("\n".join(annotation_lines), loc="upper left", frameon=True)
         )
     if len(set(labels)) > 1:
-        axis.legend()
+        # 통계 상자는 왼쪽 위에 고정되므로 범례를 반대편 아래에 두어 겹치지 않게 합니다.
+        axis.legend(loc="lower right")
     figure.tight_layout()
     figure.savefig(path)
     plt.close(figure)
