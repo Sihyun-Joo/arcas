@@ -75,6 +75,43 @@ def _outside_axis_count(values_x, values_y, axis_limits: tuple[float, float]) ->
     )
 
 
+def _plot_axis_variants(
+    variants: Sequence[tuple[float, float] | None] | None,
+) -> tuple[tuple[float, float] | None, ...]:
+    """호출자가 생략한 자동축 또는 명시한 중복 없는 축 variant를 검증한다."""
+
+    if variants is None:
+        return (None,)
+    normalized = tuple(
+        None if limits is None else tuple(float(value) for value in limits)
+        for limits in variants
+    )
+    if not normalized:
+        raise ValueError("parity plot requires at least one axis variant")
+    if any(
+        limits is not None
+        and (
+            len(limits) != 2
+            or not np.isfinite(limits).all()
+            or limits[0] >= limits[1]
+        )
+        for limits in normalized
+    ):
+        raise ValueError("parity axis variants require finite minimum < maximum")
+    if len(normalized) != len(set(normalized)):
+        raise ValueError("parity axis variants cannot contain duplicates")
+    return normalized
+
+
+def _axis_variant_name(limits: tuple[float, float] | None) -> str:
+    """자동축 또는 수동축 범위를 사람이 알아볼 수 있는 파일 suffix로 바꾼다."""
+
+    if limits is None:
+        return "auto"
+    lower, upper = (format(value, ".12g") for value in limits)
+    return f"{lower}_to_{upper}"
+
+
 def _write_parity_plot(
     path: Path,
     x,
@@ -142,18 +179,76 @@ def _write_parity_plot(
     figure.savefig(path)
     plt.close(figure)
     return {
+        "file": path.name,
         "axis_mode": "manual" if requested_axis_limits is not None else "automatic",
         "axis_limits": [lower, upper],
-        "displayed_point_count": int(values_x.size),
-        "displayed_point_count_by_label": {
-            str(label): int(np.count_nonzero(label_array == label))
-            for label in sorted(set(str(value) for value in labels))
-        },
-        "displayed_points_outside_axis_count": _outside_axis_count(
-            values_x, values_y, (lower, upper)
-        ),
-        "annotation_lines": list(annotation_lines),
+        "scatter_input_n": int(values_x.size),
     }
+
+
+def _write_parity_plot_variants(
+    output_directory: Path,
+    file_stem: str,
+    x,
+    y,
+    labels: Sequence[str],
+    *,
+    axis_variants: Sequence[tuple[float, float] | None],
+    explicit_variants: bool,
+    x_label: str,
+    y_label: str,
+    title: str,
+    minimum_span: float,
+    config: EnergyForceReportConfig,
+    total_n: int,
+    outside_value_groups,
+    annotation_prefix: Sequence[str] = (),
+) -> tuple[dict[str, Any], tuple[Path, ...]]:
+    """같은 데이터·metric으로 축만 다른 parity 그림들을 중복 없이 생성한다."""
+
+    details_by_variant: dict[str, Any] = {}
+    written: list[Path] = []
+    for requested_limits in axis_variants:
+        resolved_limits = _resolved_axis_limits(
+            x,
+            y,
+            minimum_span,
+            config.axis_padding_fraction,
+            requested_limits,
+        )
+        outside_count = sum(
+            _outside_axis_count(group_x, group_y, resolved_limits)
+            for group_x, group_y in outside_value_groups
+        )
+        annotation = (
+            (*annotation_prefix, f"Outside view = {outside_count:,}")
+            if annotation_prefix
+            else ()
+        )
+        variant_name = _axis_variant_name(requested_limits)
+        file_name = (
+            f"{file_stem}_{variant_name}.png"
+            if explicit_variants
+            else f"{file_stem}.png"
+        )
+        path = output_directory / file_name
+        details = _write_parity_plot(
+            path,
+            x,
+            y,
+            labels,
+            x_label=x_label,
+            y_label=y_label,
+            title=title,
+            minimum_span=minimum_span,
+            config=config,
+            requested_axis_limits=requested_limits,
+            annotation_lines=annotation,
+        )
+        details.update({"total_n": total_n, "outside_axis_n": outside_count})
+        details_by_variant[variant_name] = details
+        written.append(path)
+    return details_by_variant, tuple(written)
 
 
 def _required_metric(
@@ -186,8 +281,13 @@ def write_energy_force_parity_plots(
     output_directory: str | Path,
     report_config: EnergyForceReportConfig,
     *,
-    energy_per_atom_axis_limits_eV: tuple[float, float] | None = None,
-    force_component_axis_limits_eV_A: tuple[float, float] | None = None,
+    energy_per_atom_axis_limits_eV: (
+        Sequence[tuple[float, float] | None] | None
+    ) = None,
+    force_component_axis_limits_eV_A: (
+        Sequence[tuple[float, float] | None] | None
+    ) = None,
+    metrics_reference: str = "../results/normal_metrics/part-finalize.parquet",
 ) -> tuple[Path, ...]:
     """normal primary와 anomaly audit parity 그림/metadata를 분리해 쓴다.
 
@@ -200,8 +300,12 @@ def write_energy_force_parity_plots(
     output_directory, report_config
         미리 존재하는 빈 report 경로와 YAML에서 읽은 표현 설정.
     energy_per_atom_axis_limits_eV, force_component_axis_limits_eV_A
-        ``None``이면 기존 자동축, 두 값이면 x/y에 함께 적용할 공통축입니다. 축 밖 값도
-        metric에서는 제외하지 않고 metadata와 그림 각주에 개수를 남깁니다.
+        전체 인자를 생략하면 기존 자동축 한 장, sequence를 주면 각 ``None``/공통축마다
+        별도 그림을 만듭니다. 축 밖 값도 metric에서는 제외하지 않고 metadata와 그림
+        각주에 개수를 남깁니다.
+    metrics_reference
+        report directory에서 metric 원본 CSV/Parquet으로 가는 상대경로입니다. metric 행을
+        metadata에 다시 복사하지 않고 이 경로만 기록합니다.
 
     반환값
     ------
@@ -211,6 +315,14 @@ def write_energy_force_parity_plots(
 
     if not isinstance(report_config, EnergyForceReportConfig):
         raise TypeError("report_config must be EnergyForceReportConfig")
+    if not isinstance(metrics_reference, str) or not metrics_reference.strip():
+        raise ValueError("metrics_reference must be a non-empty relative path")
+    if Path(metrics_reference).is_absolute():
+        raise ValueError("metrics_reference must be relative to the report directory")
+    energy_axis_variants = _plot_axis_variants(energy_per_atom_axis_limits_eV)
+    force_axis_variants = _plot_axis_variants(force_component_axis_limits_eV_A)
+    explicit_energy_variants = energy_per_atom_axis_limits_eV is not None
+    explicit_force_variants = force_component_axis_limits_eV_A is not None
     output = Path(output_directory).expanduser().resolve()
     if not output.is_dir():
         raise FileNotFoundError(output)
@@ -219,7 +331,7 @@ def write_energy_force_parity_plots(
     normal = [row for row in pair_records if bool(row["primary_parity_included"])]
     anomaly = [row for row in pair_records if row["audit_membership_codes"]]
     written: list[Path] = []
-    plot_details: dict[str, Any] = {}
+    plot_details: dict[str, dict[str, Any]] = {}
     if normal:
         vasp_energy_per_atom = np.asarray(
             [row["vasp_e0_per_atom_eV"] for row in normal], dtype=float
@@ -228,18 +340,6 @@ def write_energy_force_parity_plots(
             [row["sevennet_energy_per_atom_eV"] for row in normal], dtype=float
         )
         adsorbates = [str(row["adsorbate"]) for row in normal]
-        energy_axis_limits = _resolved_axis_limits(
-            vasp_energy_per_atom,
-            sevennet_energy_per_atom,
-            report_config.minimum_energy_per_atom_axis_span_eV,
-            report_config.axis_padding_fraction,
-            energy_per_atom_axis_limits_eV,
-        )
-        energy_outside_count = _outside_axis_count(
-            vasp_energy_per_atom,
-            sevennet_energy_per_atom,
-            energy_axis_limits,
-        )
         energy_mae = _required_metric(
             metric_summaries,
             scope="normal_energy",
@@ -252,34 +352,29 @@ def write_energy_force_parity_plots(
             group_key="all",
             metric_name="energy_per_atom_rmse_eV",
         )
-        energy_annotation = (
-            f"MAE = {1000.0 * float(energy_mae['value']):.3f} meV/atom",
-            f"RMSE = {1000.0 * float(energy_rmse['value']):.3f} meV/atom",
-            f"N_structures = {int(energy_mae['n']):,}",
-            f"Outside view = {energy_outside_count:,}",
-        )
-        per_atom_path = output / "energy_per_atom_parity.png"
-        energy_plot_details = _write_parity_plot(
-            per_atom_path,
+        energy_details, energy_paths = _write_parity_plot_variants(
+            output,
+            "energy_per_atom_parity",
             vasp_energy_per_atom,
             sevennet_energy_per_atom,
             adsorbates,
+            axis_variants=energy_axis_variants,
+            explicit_variants=explicit_energy_variants,
             x_label="VASP E0 (eV/atom)",
             y_label="SevenNet energy (eV/atom)",
             title="Normal primary: energy (eV/atom)",
             minimum_span=report_config.minimum_energy_per_atom_axis_span_eV,
             config=report_config,
-            requested_axis_limits=energy_per_atom_axis_limits_eV,
-            annotation_lines=energy_annotation,
+            total_n=len(normal),
+            outside_value_groups=((vasp_energy_per_atom, sevennet_energy_per_atom),),
+            annotation_prefix=(
+                f"MAE = {1000.0 * float(energy_mae['value']):.3f} meV/atom",
+                f"RMSE = {1000.0 * float(energy_rmse['value']):.3f} meV/atom",
+                f"N_structures = {int(energy_mae['n']):,}",
+            ),
         )
-        energy_plot_details.update(
-            {
-                "full_point_count": len(normal),
-                "full_data_outside_axis_count": energy_outside_count,
-            }
-        )
-        plot_details["energy_per_atom"] = energy_plot_details
-        written.append(per_atom_path)
+        plot_details["energy_per_atom"] = energy_details
+        written.extend(energy_paths)
 
         vasp_force: list[float] = []
         sevennet_force: list[float] = []
@@ -311,23 +406,8 @@ def write_energy_force_parity_plots(
             vasp_force.extend(item[1] for item in selected)
             sevennet_force.extend(item[2] for item in selected)
             force_labels.extend([f"tag={tag}"] * len(selected))
-        force_axis_limits = _resolved_axis_limits(
-            vasp_force,
-            sevennet_force,
-            report_config.minimum_force_axis_span_eV_A,
-            report_config.axis_padding_fraction,
-            force_component_axis_limits_eV_A,
-        )
         full_force_component_count = sum(
             len(candidates) for candidates in candidates_by_tag.values()
-        )
-        full_force_outside_count = sum(
-            _outside_axis_count(
-                [item[1] for item in candidates],
-                [item[2] for item in candidates],
-                force_axis_limits,
-            )
-            for candidates in candidates_by_tag.values()
         )
         force_mae = _required_metric(
             metric_summaries,
@@ -341,72 +421,79 @@ def write_energy_force_parity_plots(
             group_key="all",
             metric_name="force_component_rmse_eV_A",
         )
-        force_annotation = (
-            f"MAE = {1000.0 * float(force_mae['value']):.3f} meV/A",
-            f"RMSE = {1000.0 * float(force_rmse['value']):.3f} meV/A",
-            f"N_components = {int(force_mae['n']):,}",
-            f"Outside view = {full_force_outside_count:,}",
-        )
-        force_path = output / "force_component_parity.png"
-        force_plot_details = _write_parity_plot(
-            force_path,
+        force_details, force_paths = _write_parity_plot_variants(
+            output,
+            "force_component_parity",
             vasp_force,
             sevennet_force,
             force_labels,
+            axis_variants=force_axis_variants,
+            explicit_variants=explicit_force_variants,
             x_label="VASP force component (eV/A)",
             y_label="SevenNet force component (eV/A)",
             title="Normal primary: force components",
             minimum_span=report_config.minimum_force_axis_span_eV_A,
             config=report_config,
-            requested_axis_limits=force_component_axis_limits_eV_A,
-            annotation_lines=force_annotation,
+            total_n=full_force_component_count,
+            outside_value_groups=tuple(
+                (
+                    [item[1] for item in candidates],
+                    [item[2] for item in candidates],
+                )
+                for candidates in candidates_by_tag.values()
+            ),
+            annotation_prefix=(
+                f"MAE = {1000.0 * float(force_mae['value']):.3f} meV/A",
+                f"RMSE = {1000.0 * float(force_rmse['value']):.3f} meV/A",
+                f"N_components = {int(force_mae['n']):,}",
+            ),
         )
-        force_plot_details.update(
-            {
-                "full_point_count": full_force_component_count,
-                "full_data_outside_axis_count": full_force_outside_count,
-            }
-        )
-        plot_details["force_component"] = force_plot_details
-        written.append(force_path)
+        plot_details["force_component"] = force_details
+        written.extend(force_paths)
 
     if anomaly:
-        path = output / "anomaly_audit_parity.png"
         labels = [
             "+".join(str(value) for value in row["audit_membership_codes"])
             for row in anomaly
         ]
-        anomaly_plot_details = _write_parity_plot(
-            path,
-            [row["vasp_e0_per_atom_eV"] for row in anomaly],
-            [row["sevennet_energy_per_atom_eV"] for row in anomaly],
+        anomaly_vasp = [row["vasp_e0_per_atom_eV"] for row in anomaly]
+        anomaly_sevennet = [row["sevennet_energy_per_atom_eV"] for row in anomaly]
+        anomaly_details, anomaly_paths = _write_parity_plot_variants(
+            output,
+            "anomaly_audit_parity",
+            anomaly_vasp,
+            anomaly_sevennet,
             labels,
+            axis_variants=energy_axis_variants,
+            explicit_variants=explicit_energy_variants,
             x_label="VASP E0 (eV/atom)",
             y_label="SevenNet energy (eV/atom)",
             title="Anomaly audit: energy (eV/atom; memberships may overlap)",
             minimum_span=report_config.minimum_energy_per_atom_axis_span_eV,
             config=report_config,
-            requested_axis_limits=energy_per_atom_axis_limits_eV,
+            total_n=len(anomaly),
+            outside_value_groups=((anomaly_vasp, anomaly_sevennet),),
         )
-        anomaly_plot_details["full_point_count"] = len(anomaly)
-        anomaly_plot_details["full_data_outside_axis_count"] = anomaly_plot_details[
-            "displayed_points_outside_axis_count"
-        ]
-        plot_details["anomaly_energy_per_atom"] = anomaly_plot_details
-        written.append(path)
+        plot_details["anomaly_energy_per_atom"] = anomaly_details
+        written.extend(anomaly_paths)
 
+    metadata: dict[str, Any] = {
+        "schema_version": 3,
+        "counts": {
+            "normal_pairs": len(normal),
+            "anomaly_audit_pairs": len(anomaly),
+        },
+        "metrics": metrics_reference,
+        "metrics_use_all_selected_data": True,
+        "plots": plot_details,
+    }
+    if anomaly:
+        metadata["anomaly_membership_may_overlap"] = True
     metadata_path = write_atomic_yaml(
         output / "parity_plot_metadata.yaml",
-        {
-            "schema_version": 2,
-            "normal_pair_count": len(normal),
-            "anomaly_audit_pair_count": len(anomaly),
-            "anomaly_membership_may_overlap": True,
-            "plot_files": [path.name for path in written],
-            "plot_details": plot_details,
-            "metrics": [dict(row) for row in metric_summaries],
-        },
+        metadata,
         replace_existing=False,
+        inline_sequences=True,
     )
     written.append(metadata_path)
     return tuple(written)

@@ -78,6 +78,23 @@ def _optional_axis_limits(
     return lower, upper
 
 
+def _axis_limit_variants(
+    value: Any,
+    name: str,
+) -> tuple[tuple[float, float] | None, ...]:
+    """YAML의 ``[null, [min, max]]``를 중복 없는 immutable 축 variant로 고정한다."""
+
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"{name} must contain one or more axis variants")
+    variants = tuple(
+        _optional_axis_limits(item, f"{name}[{index}]")
+        for index, item in enumerate(value)
+    )
+    if len(variants) != len(set(variants)):
+        raise ValueError(f"{name} contains duplicate axis variants")
+    return variants
+
+
 def pbs_walltime_seconds(value: str) -> int:
     """PBS ``HH:MM:SS``를 관계 검사용 초로 바꾼다."""
 
@@ -326,7 +343,8 @@ class EnergyForceSubsetConfig:
     structures_per_adsorbate, random_seed
         흡착종별 구조 수와 기존 seeded selector에 전달할 seed입니다.
     energy_per_atom_axis_limits_eV, force_component_axis_limits_eV_A
-        ``None``이면 자동축, 두 값이면 x/y에 함께 적용할 parity 공통축입니다.
+        각 항목은 하나 이상의 축 variant입니다. ``None``은 자동축, 두 값은 x/y에 함께
+        적용할 parity 공통축이며 variant마다 별도 PNG를 만듭니다.
 
     기능
     ----
@@ -338,8 +356,8 @@ class EnergyForceSubsetConfig:
     result_directory: Path
     structures_per_adsorbate: Mapping[str, int]
     random_seed: int
-    energy_per_atom_axis_limits_eV: tuple[float, float] | None
-    force_component_axis_limits_eV_A: tuple[float, float] | None
+    energy_per_atom_axis_limits_eV: tuple[tuple[float, float] | None, ...]
+    force_component_axis_limits_eV_A: tuple[tuple[float, float] | None, ...]
     output_directory: Path
 
     def __post_init__(self) -> None:
@@ -369,7 +387,7 @@ class EnergyForceSubsetConfig:
         object.__setattr__(
             self,
             "energy_per_atom_axis_limits_eV",
-            _optional_axis_limits(
+            _axis_limit_variants(
                 self.energy_per_atom_axis_limits_eV,
                 "plot.energy_per_atom_axis_limits_eV",
             ),
@@ -377,7 +395,7 @@ class EnergyForceSubsetConfig:
         object.__setattr__(
             self,
             "force_component_axis_limits_eV_A",
-            _optional_axis_limits(
+            _axis_limit_variants(
                 self.force_component_axis_limits_eV_A,
                 "plot.force_component_axis_limits_eV_A",
             ),
@@ -389,7 +407,7 @@ class EnergyForceSubsetConfig:
 
         source = Path(path).expanduser().resolve()
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 1:
+        if document.get("schema_version") != 2:
             raise ValueError("unsupported energy-force subset schema_version")
         sections: dict[str, dict[str, Any]] = {}
         for name in ("source", "sampling", "plot", "output"):
@@ -422,11 +440,11 @@ class EnergyForceSubsetConfig:
                 str(label): int(count) for label, count in targets.items()
             },
             random_seed=seed_value,
-            energy_per_atom_axis_limits_eV=_optional_axis_limits(
+            energy_per_atom_axis_limits_eV=_axis_limit_variants(
                 sections["plot"].get("energy_per_atom_axis_limits_eV"),
                 "plot.energy_per_atom_axis_limits_eV",
             ),
-            force_component_axis_limits_eV_A=_optional_axis_limits(
+            force_component_axis_limits_eV_A=_axis_limit_variants(
                 sections["plot"].get("force_component_axis_limits_eV_A"),
                 "plot.force_component_axis_limits_eV_A",
             ),
@@ -437,23 +455,21 @@ class EnergyForceSubsetConfig:
         """metadata에 그대로 기록할 직렬화 가능한 subset 설정을 반환한다."""
 
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "source": {"result_directory": str(self.result_directory)},
             "sampling": {
                 "structures_per_adsorbate": dict(self.structures_per_adsorbate),
                 "random_seed": self.random_seed,
             },
             "plot": {
-                "energy_per_atom_axis_limits_eV": (
-                    None
-                    if self.energy_per_atom_axis_limits_eV is None
-                    else list(self.energy_per_atom_axis_limits_eV)
-                ),
-                "force_component_axis_limits_eV_A": (
-                    None
-                    if self.force_component_axis_limits_eV_A is None
-                    else list(self.force_component_axis_limits_eV_A)
-                ),
+                "energy_per_atom_axis_limits_eV": [
+                    None if limits is None else list(limits)
+                    for limits in self.energy_per_atom_axis_limits_eV
+                ],
+                "force_component_axis_limits_eV_A": [
+                    None if limits is None else list(limits)
+                    for limits in self.force_component_axis_limits_eV_A
+                ],
             },
             "output": {"directory": str(self.output_directory)},
             "source_path": str(self.source_path),

@@ -506,12 +506,15 @@ public workflows
   force를 별도로 뽑지 않고 선택한 구조의 모든 원자와 xyz 성분을 보존한다.
 - 출력은 structure당 한 행의 `energy_pairs.csv`, 원자당 한 행의
   `force_atom_pairs.csv`, 재계산한 `metrics.csv`, parity plot과 metadata이다.
-- YAML의 `energy_per_atom_axis_limits_eV`와 `force_component_axis_limits_eV_A`는 각각
-  `null`이면 자동축, `[minimum, maximum]`이면 parity의 x/y 공통 수동축이다. 서로 다른
-  x/y 범위는 y=x 해석을 왜곡하므로 지원하지 않는다.
+- YAML의 `energy_per_atom_axis_limits_eV`와 `force_component_axis_limits_eV_A`는 axis
+  variant list이다. 예를 들어 `[null, [-10.0, 10.0]]`은 자동축과 x/y 공통 수동축 그림을
+  각각 만든다. 서로 다른 x/y 범위는 y=x 해석을 왜곡하므로 지원하지 않는다.
 - 수동축 밖 점은 CSV와 MAE/RMSE에서 제거하지 않는다. 그림에 보이지 않는 pair 개수를
   각주와 `parity_plot_metadata.yaml`에 기록해 확대 그림이 성능을 유리하게 보이게 만드는
   일을 막는다.
+- `parity_plot_metadata.yaml`은 metric 435행을 다시 복사하지 않고 `metrics.csv` 상대경로만
+  기록한다. subset metadata도 campaign ID와 provenance를 한 번씩만 보존하며 전체 파일
+  hash는 별도 `checksums.sha256`에 둔다.
 - 원본 result는 checksum 검증 후 읽기 전용으로 사용하며, 새 출력은 임시 형제 디렉터리에서
   전부 완성·검증한 뒤 원자적으로 이름을 바꾼다. 기존 출력은 덮어쓰지 않는다.
 

@@ -10,6 +10,21 @@ from typing import Any, Mapping
 import yaml
 
 
+class _InlineSequenceSafeDumper(yaml.SafeDumper):
+    """list만 ``[...]``로 쓰고 SafeDumper의 타입 제한은 그대로 유지한다."""
+
+
+def _represent_inline_sequence(dumper, values):
+    """중첩 list에도 flow style을 적용하는 YAML 표현 node를 만든다."""
+
+    node = dumper.represent_list(values)
+    node.flow_style = True
+    return node
+
+
+_InlineSequenceSafeDumper.add_representer(list, _represent_inline_sequence)
+
+
 def copy_atomic_file(
     source_path: str | Path,
     destination_path: str | Path,
@@ -90,6 +105,7 @@ def write_atomic_yaml(
     document: Mapping[str, Any],
     *,
     replace_existing: bool,
+    inline_sequences: bool = False,
 ) -> Path:
     """작은 YAML 문서를 임시 파일 검증 뒤 ``os.replace``로 commit한다.
 
@@ -101,6 +117,9 @@ def write_atomic_yaml(
         manifest, config snapshot, submission 또는 runtime snapshot mapping.
     replace_existing
         immutable 문서는 ``False``, 상태 전이 문서는 ``True``를 명시합니다.
+    inline_sequences
+        사람이 읽는 작은 report에서 list를 ``[a, b]``로 표시합니다. 기본값은 기존 block
+        표현을 유지하므로 다른 manifest의 파일 표현은 바뀌지 않습니다.
 
     기능
     ----
@@ -138,7 +157,17 @@ def write_atomic_yaml(
     temporary = Path(handle.name)
     try:
         with handle:
-            yaml.safe_dump(plain, handle, sort_keys=False, allow_unicode=True)
+            yaml.dump(
+                plain,
+                handle,
+                Dumper=(
+                    _InlineSequenceSafeDumper
+                    if inline_sequences
+                    else yaml.SafeDumper
+                ),
+                sort_keys=False,
+                allow_unicode=True,
+            )
             handle.flush()
             os.fsync(handle.fileno())
         with temporary.open("r", encoding="utf-8") as check_handle:

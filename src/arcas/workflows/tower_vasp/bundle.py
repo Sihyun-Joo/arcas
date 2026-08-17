@@ -246,9 +246,16 @@ def _campaign_files(campaign_directory: Path) -> tuple[Path, ...]:
     )
 
 
-def _write_checksums(campaign_directory: Path) -> Path:
-    """campaign 모든 파일의 SHA256 목록을 임시 파일 뒤 원자적으로 쓴다."""
+def write_directory_checksums(directory: str | Path) -> Path:
+    """Tower VASP 산출물의 모든 일반 파일 SHA256을 원자적으로 기록한다.
 
+    campaign bundle과 완료 결과 subset이 같은 checksum 형식과 쓰기 안전성을 공유합니다.
+    ``checksums.sha256`` 자체는 순환 참조가 되므로 목록에서 제외합니다.
+    """
+
+    campaign_directory = Path(directory).expanduser().resolve()
+    if not campaign_directory.is_dir():
+        raise FileNotFoundError(campaign_directory)
     target = campaign_directory / "checksums.sha256"
     lines = [
         f"{file_sha256(path)}  {path.relative_to(campaign_directory).as_posix()}"
@@ -417,7 +424,7 @@ def create_nurion_bundle(
         raise FileNotFoundError(output.parent)
     if output.exists():
         raise FileExistsError(output)
-    _write_checksums(root)
+    write_directory_checksums(root)
     verify_nurion_bundle(root)
 
     handle = tempfile.NamedTemporaryFile(

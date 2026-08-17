@@ -61,7 +61,7 @@ def _write_subset_config(path, source, output) -> None:
     write_atomic_yaml(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "source": {"result_directory": str(source)},
             "sampling": {
                 "structures_per_adsorbate": {
@@ -73,8 +73,8 @@ def _write_subset_config(path, source, output) -> None:
                 "random_seed": 20260817,
             },
             "plot": {
-                "energy_per_atom_axis_limits_eV": [-10.0, 10.0],
-                "force_component_axis_limits_eV_A": [-1.0, 1.0],
+                "energy_per_atom_axis_limits_eV": [None],
+                "force_component_axis_limits_eV_A": [None, [-1.0, 1.0]],
             },
             "output": {"directory": str(output)},
         },
@@ -163,18 +163,34 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
     )
     assert int(component_mae["n"]) == 48
 
+    plot_metadata_path = first_output / "reports/parity_plot_metadata.yaml"
     plot_metadata = yaml.safe_load(
-        (first_output / "reports/parity_plot_metadata.yaml").read_text()
+        plot_metadata_path.read_text()
     )
-    energy_plot = plot_metadata["plot_details"]["energy_per_atom"]
-    force_plot = plot_metadata["plot_details"]["force_component"]
-    assert energy_plot["axis_mode"] == "manual"
-    assert energy_plot["axis_limits"] == [-10.0, 10.0]
-    assert energy_plot["full_data_outside_axis_count"] == 8
-    assert "N_structures = 8" in energy_plot["annotation_lines"]
-    assert force_plot["axis_limits"] == [-1.0, 1.0]
-    assert force_plot["full_point_count"] == 48
-    assert force_plot["full_data_outside_axis_count"] > 0
+    assert plot_metadata["metrics"] == "../tables/metrics.csv"
+    assert "source-campaign" not in plot_metadata_path.read_text()
+    energy_auto = plot_metadata["plots"]["energy_per_atom"]["auto"]
+    force_auto = plot_metadata["plots"]["force_component"]["auto"]
+    force_zoom = plot_metadata["plots"]["force_component"]["-1_to_1"]
+    assert energy_auto["axis_mode"] == "automatic"
+    assert energy_auto["outside_axis_n"] == 0
+    assert force_auto["outside_axis_n"] == 0
+    assert force_zoom["axis_limits"] == [-1.0, 1.0]
+    assert force_zoom["total_n"] == 48
+    assert force_zoom["outside_axis_n"] > force_auto["outside_axis_n"]
+    assert (first_output / "reports/energy_per_atom_parity_auto.png").is_file()
+    assert (first_output / "reports/force_component_parity_auto.png").is_file()
+    assert (first_output / "reports/force_component_parity_-1_to_1.png").is_file()
+    assert "axis_limits: [-1.0, 1.0]" in plot_metadata_path.read_text()
+
+    subset_metadata_path = first_output / "subset_metadata.yaml"
+    subset_metadata = yaml.safe_load(subset_metadata_path.read_text())
+    assert subset_metadata["source"]["campaign_id"] == "source-campaign"
+    assert subset_metadata_path.read_text().count("source-campaign") == 1
+    assert "subset_config" not in subset_metadata["provenance"]
+    assert "checksums" in subset_metadata
+    checksum_lines = (first_output / "checksums.sha256").read_text().splitlines()
+    assert len(checksum_lines) == 8
 
     second_output = tmp_path / "subset-second"
     second_config = tmp_path / "subset-second.yaml"

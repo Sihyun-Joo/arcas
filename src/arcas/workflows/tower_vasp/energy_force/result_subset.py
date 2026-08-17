@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-import yaml
 
 from arcas.config import file_sha256, load_yaml_mapping, text_sha256
 from arcas.storage import write_atomic_yaml
@@ -19,6 +18,7 @@ from arcas.workflows.tower_vasp.bundle import (
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
     verify_nurion_bundle,
+    write_directory_checksums,
 )
 from arcas.workflows.tower_vasp.configuration import (
     EnergyForceReportConfig,
@@ -275,6 +275,9 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
     source_arcas = manifest.get("arcas_source")
     if not isinstance(source_arcas, Mapping):
         raise ValueError("source result manifest requires arcas_source provenance")
+    source_arcas_commit = str(source_arcas.get("commit", "")).strip()
+    if not source_arcas_commit:
+        raise ValueError("source result manifest requires arcas_source.commit")
 
     output = config.output_directory
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -307,19 +310,13 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
             force_component_axis_limits_eV_A=(
                 config.force_component_axis_limits_eV_A
             ),
+            metrics_reference="../tables/metrics.csv",
         )
 
         selected_frame_ids = [str(row["frame_id"]) for row in selected]
         selected_counts = {
             adsorbate: sum(row["adsorbate"] == adsorbate for row in selected)
             for adsorbate in sorted(config.structures_per_adsorbate)
-        }
-        output_files = sorted(
-            path for path in temporary.rglob("*") if path.is_file()
-        )
-        output_hashes = {
-            path.relative_to(temporary).as_posix(): file_sha256(path)
-            for path in output_files
         }
         pair_path = (
             config.result_directory
@@ -330,21 +327,16 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
         write_atomic_yaml(
             temporary / "subset_metadata.yaml",
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "source": {
                     "campaign_id": campaign_id,
                     "result_directory": str(config.result_directory),
-                    "energy_force_pair_path": str(pair_path),
-                    "energy_force_pair_sha256": file_sha256(pair_path),
-                    "source_campaign_arcas_commit": str(source_arcas.get("commit", "")),
+                    "pairs_sha256": file_sha256(pair_path),
                 },
                 "selection": {
                     "random_seed": config.random_seed,
-                    "requested_structures_per_adsorbate": dict(
-                        config.structures_per_adsorbate
-                    ),
-                    "selected_structures_per_adsorbate": selected_counts,
-                    "selected_frame_ids_sha256": text_sha256(
+                    "structures_per_adsorbate": selected_counts,
+                    "frame_ids_sha256": text_sha256(
                         "\n".join(selected_frame_ids)
                     ),
                 },
@@ -354,32 +346,22 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
                     "force_cartesian_component_count": 3 * force_atom_count,
                     "metric_row_count": metric_row_count,
                 },
-                "plot": {
-                    "energy_per_atom_axis_limits_eV": (
-                        None
-                        if config.energy_per_atom_axis_limits_eV is None
-                        else list(config.energy_per_atom_axis_limits_eV)
-                    ),
-                    "force_component_axis_limits_eV_A": (
-                        None
-                        if config.force_component_axis_limits_eV_A is None
-                        else list(config.force_component_axis_limits_eV_A)
-                    ),
-                    "metrics_use_all_selected_data": True,
-                },
                 "provenance": {
-                    "subset_exporter_arcas_commit": exporter_git["commit"],
-                    "subset_exporter_arcas_remote_url": exporter_git["remote_url"],
-                    "subset_config": config.to_dict(),
+                    "source_arcas_commit": source_arcas_commit,
+                    "exporter_arcas_commit": exporter_git["commit"],
+                    "config_path": str(config.source_path),
+                    "config_sha256": file_sha256(config.source_path),
                 },
-                "output_file_sha256": output_hashes,
+                "checksums": "checksums.sha256",
             },
             replace_existing=False,
+            inline_sequences=True,
         )
         if energy_row_count != sum(config.structures_per_adsorbate.values()):
             raise AssertionError("energy CSV row count differs from requested subset")
         if selected_counts != dict(config.structures_per_adsorbate):
             raise AssertionError("selected adsorbate counts differ from requested subset")
+        write_directory_checksums(temporary)
         if output.exists():
             raise FileExistsError(output)
         os.replace(temporary, output)

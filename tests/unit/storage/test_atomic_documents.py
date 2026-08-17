@@ -38,3 +38,19 @@ def test_atomic_yaml_never_creates_parent_directory(tmp_path) -> None:
             replace_existing=False,
         )
 
+
+def test_atomic_yaml_can_write_nested_sequences_inline(tmp_path) -> None:
+    """사람이 읽는 report만 요청에 따라 짧은 축 list를 한 줄로 표시한다."""
+
+    target = tmp_path / "report.yaml"
+    write_atomic_yaml(
+        target,
+        {"axis_variants": [None, [-10.0, 10.0]]},
+        replace_existing=False,
+        inline_sequences=True,
+    )
+
+    assert "axis_variants: [null, [-10.0, 10.0]]" in target.read_text()
+    assert yaml.safe_load(target.read_text()) == {
+        "axis_variants": [None, [-10.0, 10.0]]
+    }

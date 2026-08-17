@@ -96,15 +96,15 @@ def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(
     write_atomic_yaml(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "source": {"result_directory": "source-result"},
             "sampling": {
                 "structures_per_adsorbate": {"H": 2, "O": 2},
                 "random_seed": 20260817,
             },
             "plot": {
-                "energy_per_atom_axis_limits_eV": [-10.0, 10.0],
-                "force_component_axis_limits_eV_A": None,
+                "energy_per_atom_axis_limits_eV": [None],
+                "force_component_axis_limits_eV_A": [None, [-10.0, 10.0]],
             },
             "output": {"directory": "subset-output"},
         },
@@ -116,8 +116,8 @@ def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(
     assert config.result_directory == result
     assert config.output_directory == tmp_path / "subset-output"
     assert config.random_seed == 20260817
-    assert config.energy_per_atom_axis_limits_eV == (-10.0, 10.0)
-    assert config.force_component_axis_limits_eV_A is None
+    assert config.energy_per_atom_axis_limits_eV == (None,)
+    assert config.force_component_axis_limits_eV_A == (None, (-10.0, 10.0))
     with pytest.raises(TypeError):
         config.structures_per_adsorbate["H"] = 3  # type: ignore[index]
 
@@ -131,15 +131,15 @@ def test_energy_force_subset_config_rejects_invalid_axis_limits(tmp_path) -> Non
     write_atomic_yaml(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "source": {"result_directory": "source-result"},
             "sampling": {
                 "structures_per_adsorbate": {"H": 1},
                 "random_seed": 1,
             },
             "plot": {
-                "energy_per_atom_axis_limits_eV": [10.0, -10.0],
-                "force_component_axis_limits_eV_A": None,
+                "energy_per_atom_axis_limits_eV": [[10.0, -10.0]],
+                "force_component_axis_limits_eV_A": [None],
             },
             "output": {"directory": "subset-output"},
         },
