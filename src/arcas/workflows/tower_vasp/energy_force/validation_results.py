@@ -42,6 +42,39 @@ def _equal_axis(values_x, values_y, minimum_span: float, padding_fraction: float
     return center - half, center + half
 
 
+def _resolved_axis_limits(
+    values_x,
+    values_y,
+    minimum_span: float,
+    padding_fraction: float,
+    requested_limits: tuple[float, float] | None,
+) -> tuple[float, float]:
+    """자동축 또는 사용자가 명시한 x/y 공통축 한 쌍을 반환한다."""
+
+    if requested_limits is None:
+        return _equal_axis(values_x, values_y, minimum_span, padding_fraction)
+    lower, upper = (float(value) for value in requested_limits)
+    if not np.isfinite((lower, upper)).all() or lower >= upper:
+        raise ValueError("parity axis limits require finite minimum < maximum")
+    return lower, upper
+
+
+def _outside_axis_count(values_x, values_y, axis_limits: tuple[float, float]) -> int:
+    """reference 또는 prediction 중 하나라도 공통축 밖인 pair 수를 센다."""
+
+    values_x = np.asarray(values_x, dtype=float)
+    values_y = np.asarray(values_y, dtype=float)
+    lower, upper = axis_limits
+    return int(
+        np.count_nonzero(
+            (values_x < lower)
+            | (values_x > upper)
+            | (values_y < lower)
+            | (values_y > upper)
+        )
+    )
+
+
 def _write_parity_plot(
     path: Path,
     x,
@@ -53,8 +86,10 @@ def _write_parity_plot(
     title: str,
     minimum_span: float,
     config: EnergyForceReportConfig,
-) -> None:
-    """label별 scatter와 y=x 선을 같은 축 범위로 PNG 하나에 쓴다."""
+    requested_axis_limits: tuple[float, float] | None = None,
+    annotation_lines: Sequence[str] = (),
+) -> dict[str, Any]:
+    """label별 scatter·y=x·통계 각주를 같은 x/y 축 범위로 PNG 하나에 쓴다."""
 
     import matplotlib
 
@@ -66,11 +101,12 @@ def _write_parity_plot(
     label_array = np.asarray(labels, dtype=object)
     if values_x.shape != values_y.shape or label_array.shape != values_x.shape:
         raise ValueError("parity x/y/label arrays must have equal 1D shape")
-    lower, upper = _equal_axis(
+    lower, upper = _resolved_axis_limits(
         values_x,
         values_y,
         minimum_span,
         config.axis_padding_fraction,
+        requested_axis_limits,
     )
     figure, axis = plt.subplots(
         figsize=(config.figure_width_in, config.figure_height_in),
@@ -92,11 +128,55 @@ def _write_parity_plot(
     axis.set_xlabel(x_label)
     axis.set_ylabel(y_label)
     axis.set_title(title)
+    if annotation_lines:
+        from matplotlib.offsetbox import AnchoredText
+
+        # 축 좌표 숫자를 새 상수로 만들지 않고 matplotlib의 의미 기반 위치를 사용합니다.
+        axis.add_artist(
+            AnchoredText("\n".join(annotation_lines), loc="upper left", frameon=True)
+        )
     if len(set(labels)) > 1:
         axis.legend()
     figure.tight_layout()
     figure.savefig(path)
     plt.close(figure)
+    return {
+        "axis_mode": "manual" if requested_axis_limits is not None else "automatic",
+        "axis_limits": [lower, upper],
+        "displayed_point_count": int(values_x.size),
+        "displayed_point_count_by_label": {
+            str(label): int(np.count_nonzero(label_array == label))
+            for label in sorted(set(str(value) for value in labels))
+        },
+        "displayed_points_outside_axis_count": _outside_axis_count(
+            values_x, values_y, (lower, upper)
+        ),
+        "annotation_lines": list(annotation_lines),
+    }
+
+
+def _required_metric(
+    metric_summaries: Sequence[Mapping[str, Any]],
+    *,
+    scope: str,
+    group_key: str,
+    metric_name: str,
+) -> Mapping[str, Any]:
+    """plot 각주가 참조하는 정상 metric row가 정확히 하나인지 검사한다."""
+
+    matches = [
+        row
+        for row in metric_summaries
+        if row["metric_scope"] == scope
+        and row["group_key"] == group_key
+        and row["metric_name"] == metric_name
+    ]
+    if len(matches) != 1 or matches[0].get("metric_status") != "ok":
+        raise ValueError(
+            "parity plot requires one successful metric row: "
+            f"scope={scope}, group={group_key}, metric={metric_name}"
+        )
+    return matches[0]
 
 
 def write_energy_force_parity_plots(
@@ -104,6 +184,9 @@ def write_energy_force_parity_plots(
     metric_summaries: Sequence[Mapping[str, Any]],
     output_directory: str | Path,
     report_config: EnergyForceReportConfig,
+    *,
+    energy_per_atom_axis_limits_eV: tuple[float, float] | None = None,
+    force_component_axis_limits_eV_A: tuple[float, float] | None = None,
 ) -> tuple[Path, ...]:
     """normal primary와 anomaly audit parity 그림/metadata를 분리해 쓴다.
 
@@ -115,6 +198,9 @@ def write_energy_force_parity_plots(
         이미 계산된 metric row. 그림에서 수치를 다시 계산하지 않고 sidecar에 보존합니다.
     output_directory, report_config
         미리 존재하는 빈 report 경로와 YAML에서 읽은 표현 설정.
+    energy_per_atom_axis_limits_eV, force_component_axis_limits_eV_A
+        ``None``이면 기존 자동축, 두 값이면 x/y에 함께 적용할 공통축입니다. 축 밖 값도
+        metric에서는 제외하지 않고 metadata와 그림 각주에 개수를 남깁니다.
 
     반환값
     ------
@@ -132,6 +218,7 @@ def write_energy_force_parity_plots(
     normal = [row for row in pair_records if bool(row["primary_parity_included"])]
     anomaly = [row for row in pair_records if row["audit_membership_codes"]]
     written: list[Path] = []
+    plot_details: dict[str, Any] = {}
     if normal:
         vasp_energy_per_atom = np.asarray(
             [row["vasp_e0_per_atom_eV"] for row in normal], dtype=float
@@ -140,8 +227,38 @@ def write_energy_force_parity_plots(
             [row["sevennet_energy_per_atom_eV"] for row in normal], dtype=float
         )
         adsorbates = [str(row["adsorbate"]) for row in normal]
+        energy_axis_limits = _resolved_axis_limits(
+            vasp_energy_per_atom,
+            sevennet_energy_per_atom,
+            report_config.minimum_energy_per_atom_axis_span_eV,
+            report_config.axis_padding_fraction,
+            energy_per_atom_axis_limits_eV,
+        )
+        energy_outside_count = _outside_axis_count(
+            vasp_energy_per_atom,
+            sevennet_energy_per_atom,
+            energy_axis_limits,
+        )
+        energy_mae = _required_metric(
+            metric_summaries,
+            scope="normal_energy",
+            group_key="all",
+            metric_name="energy_per_atom_mae_eV",
+        )
+        energy_rmse = _required_metric(
+            metric_summaries,
+            scope="normal_energy",
+            group_key="all",
+            metric_name="energy_per_atom_rmse_eV",
+        )
+        energy_annotation = (
+            f"MAE = {1000.0 * float(energy_mae['value']):.3f} meV/atom",
+            f"RMSE = {1000.0 * float(energy_rmse['value']):.3f} meV/atom",
+            f"N_structures = {int(energy_mae['n']):,}",
+            f"Outside view = {energy_outside_count:,}",
+        )
         per_atom_path = output / "energy_per_atom_parity.png"
-        _write_parity_plot(
+        energy_plot_details = _write_parity_plot(
             per_atom_path,
             vasp_energy_per_atom,
             sevennet_energy_per_atom,
@@ -151,7 +268,16 @@ def write_energy_force_parity_plots(
             title="Normal primary: energy (eV/atom)",
             minimum_span=report_config.minimum_energy_per_atom_axis_span_eV,
             config=report_config,
+            requested_axis_limits=energy_per_atom_axis_limits_eV,
+            annotation_lines=energy_annotation,
         )
+        energy_plot_details.update(
+            {
+                "full_point_count": len(normal),
+                "full_data_outside_axis_count": energy_outside_count,
+            }
+        )
+        plot_details["energy_per_atom"] = energy_plot_details
         written.append(per_atom_path)
 
         vasp_force: list[float] = []
@@ -184,8 +310,44 @@ def write_energy_force_parity_plots(
             vasp_force.extend(item[1] for item in selected)
             sevennet_force.extend(item[2] for item in selected)
             force_labels.extend([f"tag={tag}"] * len(selected))
+        force_axis_limits = _resolved_axis_limits(
+            vasp_force,
+            sevennet_force,
+            report_config.minimum_force_axis_span_eV_A,
+            report_config.axis_padding_fraction,
+            force_component_axis_limits_eV_A,
+        )
+        full_force_component_count = sum(
+            len(candidates) for candidates in candidates_by_tag.values()
+        )
+        full_force_outside_count = sum(
+            _outside_axis_count(
+                [item[1] for item in candidates],
+                [item[2] for item in candidates],
+                force_axis_limits,
+            )
+            for candidates in candidates_by_tag.values()
+        )
+        force_mae = _required_metric(
+            metric_summaries,
+            scope="normal_force",
+            group_key="all",
+            metric_name="force_component_mae_eV_A",
+        )
+        force_rmse = _required_metric(
+            metric_summaries,
+            scope="normal_force",
+            group_key="all",
+            metric_name="force_component_rmse_eV_A",
+        )
+        force_annotation = (
+            f"MAE = {1000.0 * float(force_mae['value']):.3f} meV/A",
+            f"RMSE = {1000.0 * float(force_rmse['value']):.3f} meV/A",
+            f"N_components = {int(force_mae['n']):,}",
+            f"Outside view = {full_force_outside_count:,}",
+        )
         force_path = output / "force_component_parity.png"
-        _write_parity_plot(
+        force_plot_details = _write_parity_plot(
             force_path,
             vasp_force,
             sevennet_force,
@@ -195,7 +357,16 @@ def write_energy_force_parity_plots(
             title="Normal primary: force components",
             minimum_span=report_config.minimum_force_axis_span_eV_A,
             config=report_config,
+            requested_axis_limits=force_component_axis_limits_eV_A,
+            annotation_lines=force_annotation,
         )
+        force_plot_details.update(
+            {
+                "full_point_count": full_force_component_count,
+                "full_data_outside_axis_count": full_force_outside_count,
+            }
+        )
+        plot_details["force_component"] = force_plot_details
         written.append(force_path)
 
     if anomaly:
@@ -204,7 +375,7 @@ def write_energy_force_parity_plots(
             "+".join(str(value) for value in row["audit_membership_codes"])
             for row in anomaly
         ]
-        _write_parity_plot(
+        anomaly_plot_details = _write_parity_plot(
             path,
             [row["vasp_e0_per_atom_eV"] for row in anomaly],
             [row["sevennet_energy_per_atom_eV"] for row in anomaly],
@@ -214,17 +385,24 @@ def write_energy_force_parity_plots(
             title="Anomaly audit: energy (eV/atom; memberships may overlap)",
             minimum_span=report_config.minimum_energy_per_atom_axis_span_eV,
             config=report_config,
+            requested_axis_limits=energy_per_atom_axis_limits_eV,
         )
+        anomaly_plot_details["full_point_count"] = len(anomaly)
+        anomaly_plot_details["full_data_outside_axis_count"] = anomaly_plot_details[
+            "displayed_points_outside_axis_count"
+        ]
+        plot_details["anomaly_energy_per_atom"] = anomaly_plot_details
         written.append(path)
 
     metadata_path = write_atomic_yaml(
         output / "parity_plot_metadata.yaml",
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "normal_pair_count": len(normal),
             "anomaly_audit_pair_count": len(anomaly),
             "anomaly_membership_may_overlap": True,
             "plot_files": [path.name for path in written],
+            "plot_details": plot_details,
             "metrics": [dict(row) for row in metric_summaries],
         },
         replace_existing=False,
@@ -412,11 +590,17 @@ def _summary_metric_rows(
             if name.startswith("force_direction")
             else status
         )
-        metric_n = (
-            int(summary.get("direction_n_atoms", count))
-            if name.startswith("force_direction")
-            else count
-        )
+        # 힘 metric은 같은 배열에서 계산해도 통계의 실제 분모가 서로 다릅니다.
+        # component 오차는 3N개 Cartesian 성분을, vector norm 오차는 N개 원자를,
+        # direction cosine은 작은 force를 제외하고 방향이 정의된 원자만 셉니다.
+        # 논문과 비교할 때 ``n``을 원자 수 하나로 통일하면 component 표본 수가 1/3로
+        # 잘못 기록되므로 metric 이름에 맞는 분모를 그대로 보존합니다.
+        if name.startswith("force_component"):
+            metric_n = int(summary.get("n_components", count))
+        elif name.startswith("force_direction"):
+            metric_n = int(summary.get("direction_n_atoms", count))
+        else:
+            metric_n = count
         rows.append(
             {
                 "campaign_id": campaign_id,
@@ -432,16 +616,23 @@ def _summary_metric_rows(
     return rows
 
 
-def _normal_metric_rows(
-    pairs: Sequence[Mapping[str, Any]], config: TowerVaspConfig
+def build_energy_force_metric_rows(
+    pairs: Sequence[Mapping[str, Any]],
+    *,
+    campaign_id: str,
+    adsorbates: Sequence[str],
+    force_direction_min_norm_eV_A: float,
 ) -> tuple[dict[str, Any], ...]:
-    """normal pair의 eV/atom energy와 eV/A force metric을 만든다."""
+    """normal pair의 eV/atom energy와 eV/A force metric row를 한 번 만든다.
+
+    finalize와 완료 결과 subset이 같은 metric 정의를 사용하도록 config root 대신 필요한
+    식별자·흡착종·direction threshold만 받습니다.
+    """
 
     normal = [row for row in pairs if bool(row["primary_parity_included"])]
-    campaign_id = config.energy_force.campaign_id
     output: list[dict[str, Any]] = []
     energy_groups: dict[str, list[Mapping[str, Any]]] = {"all": normal}
-    for adsorbate in config.energy_force.adsorbates:
+    for adsorbate in adsorbates:
         energy_groups[f"adsorbate={adsorbate}"] = [
             row for row in normal if row["adsorbate"] == adsorbate
         ]
@@ -481,7 +672,7 @@ def _normal_metric_rows(
             sevennet_forces,
             vasp_forces,
             mask,
-            config.energy_force.force_direction_min_norm_eV_A,
+            force_direction_min_norm_eV_A,
         )
         output.extend(
             _summary_metric_rows(campaign_id, "normal_force", group_key, summary)
@@ -683,7 +874,14 @@ def finalize_energy_force_validation(
     if metrics_part.is_file():
         metrics = tuple(repository.read_energy_force_metrics().to_pylist())
     else:
-        metrics = _normal_metric_rows(pairs, tower_config)
+        metrics = build_energy_force_metric_rows(
+            pairs,
+            campaign_id=tower_config.energy_force.campaign_id,
+            adsorbates=tower_config.energy_force.adsorbates,
+            force_direction_min_norm_eV_A=(
+                tower_config.energy_force.force_direction_min_norm_eV_A
+            ),
+        )
         repository.write_energy_force_metrics("finalize", metrics)
 
     report_metadata = campaign / "reports/parity_plot_metadata.yaml"
@@ -754,4 +952,8 @@ def finalize_energy_force_validation(
 
 
 
-__all__ = ["finalize_energy_force_validation"]
+__all__ = [
+    "build_energy_force_metric_rows",
+    "finalize_energy_force_validation",
+    "write_energy_force_parity_plots",
+]

@@ -231,6 +231,28 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     per_atom_mae = next(row for row in metrics if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all")
     assert per_atom_mae["value"] == 0.5
     assert per_atom_mae["unit"] == "eV/atom"
+    force_component_mae = next(
+        row
+        for row in metrics
+        if row["metric_name"] == "force_component_mae_eV_A"
+        and row["group_key"] == "all"
+    )
+    force_vector_mean = next(
+        row
+        for row in metrics
+        if row["metric_name"] == "force_vector_error_norm_mean_eV_A"
+        and row["group_key"] == "all"
+    )
+    force_direction_mean = next(
+        row
+        for row in metrics
+        if row["metric_name"] == "force_direction_cosine_mean"
+        and row["group_key"] == "all"
+    )
+    # component metric은 두 원자의 xyz 6개, vector metric은 원자 2개를 분모로 씁니다.
+    assert force_component_mae["n"] == 6
+    assert force_vector_mean["n"] == 2
+    assert force_direction_mean["n"] == 2
     assert not (campaign / "reports/energy_total_parity.png").exists()
     assert (campaign / "reports/energy_per_atom_parity.png").is_file()
     assert (campaign / "reports/force_component_parity.png").is_file()

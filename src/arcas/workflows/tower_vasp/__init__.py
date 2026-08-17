@@ -6,8 +6,15 @@
 from arcas.workflows.tower_vasp.energy_force.preparation import (
     create_energy_force_vasp_bundle,
 )
+from arcas.workflows.tower_vasp.energy_force.result_subset import (
+    export_energy_force_subset,
+)
 from arcas.workflows.tower_vasp.runtime.submission import (
     run_energy_force_validation,
 )
 
-__all__ = ["create_energy_force_vasp_bundle", "run_energy_force_validation"]
+__all__ = [
+    "create_energy_force_vasp_bundle",
+    "export_energy_force_subset",
+    "run_energy_force_validation",
+]

@@ -6,6 +6,7 @@ import pytest
 
 from arcas.storage import write_atomic_yaml
 from arcas.workflows.tower_vasp.configuration import (
+    EnergyForceSubsetConfig,
     EnergyForceVaspBundleConfig,
     TowerVaspConfig,
 )
@@ -82,3 +83,68 @@ def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path
     assert config.bundle_path == tmp_path / "outgoing/pilot-v1.tgz"
     with pytest.raises(TypeError):
         config.datapoints_per_adsorbate["H"] = 3  # type: ignore[index]
+
+
+def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(
+    tmp_path,
+) -> None:
+    """부분집합 YAML의 seed·공통축·경로를 실행 시작 시 한 번 고정한다."""
+
+    result = tmp_path / "source-result"
+    result.mkdir()
+    path = tmp_path / "subset.yaml"
+    write_atomic_yaml(
+        path,
+        {
+            "schema_version": 1,
+            "source": {"result_directory": "source-result"},
+            "sampling": {
+                "structures_per_adsorbate": {"H": 2, "O": 2},
+                "random_seed": 20260817,
+            },
+            "plot": {
+                "energy_per_atom_axis_limits_eV": [-10.0, 10.0],
+                "force_component_axis_limits_eV_A": None,
+            },
+            "output": {"directory": "subset-output"},
+        },
+        replace_existing=False,
+    )
+
+    config = EnergyForceSubsetConfig.from_yaml(path)
+
+    assert config.result_directory == result
+    assert config.output_directory == tmp_path / "subset-output"
+    assert config.random_seed == 20260817
+    assert config.energy_per_atom_axis_limits_eV == (-10.0, 10.0)
+    assert config.force_component_axis_limits_eV_A is None
+    with pytest.raises(TypeError):
+        config.structures_per_adsorbate["H"] = 3  # type: ignore[index]
+
+
+def test_energy_force_subset_config_rejects_invalid_axis_limits(tmp_path) -> None:
+    """parity 공통축은 유한한 minimum < maximum 두 값만 허용한다."""
+
+    result = tmp_path / "source-result"
+    result.mkdir()
+    path = tmp_path / "subset.yaml"
+    write_atomic_yaml(
+        path,
+        {
+            "schema_version": 1,
+            "source": {"result_directory": "source-result"},
+            "sampling": {
+                "structures_per_adsorbate": {"H": 1},
+                "random_seed": 1,
+            },
+            "plot": {
+                "energy_per_atom_axis_limits_eV": [10.0, -10.0],
+                "force_component_axis_limits_eV_A": None,
+            },
+            "output": {"directory": "subset-output"},
+        },
+        replace_existing=False,
+    )
+
+    with pytest.raises(ValueError, match="minimum < maximum"):
+        EnergyForceSubsetConfig.from_yaml(path)

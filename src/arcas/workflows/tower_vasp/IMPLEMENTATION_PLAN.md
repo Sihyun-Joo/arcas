@@ -491,6 +491,29 @@ public workflows
 - SevenNet과 VASP를 `frame_id`로 1:1 매칭한다.
 - energy를 `eV/atom`, force를 `eV/Å`로 비교한다.
 - MAE, RMSE, parity 결과와 anomaly audit를 생성한다.
+- force component MAE/RMSE/bias는 모든 원자의 Cartesian `x/y/z`를 각각 한 표본으로
+  보아 `3 × 원자 수`를 분모와 metric `n`으로 사용한다. MLIP 논문의 componentwise force
+  오차와 직접 비교하기 위한 기준이다.
+- force vector error norm은 원자당 한 표본이므로 `원자 수`를 `n`으로 사용하고, direction
+  cosine은 YAML의 최소 force norm을 통과해 방향이 정의된 원자만 센다. 서로 다른 세 표본
+  정의를 모두 단순히 원자 수로 기록하지 않는다.
+
+### 6.1 완료 결과의 재현 가능한 부분집합 export
+
+- `export_energy_force_subset(config_path=...)`는 완료된 result bundle을 다시 계산하지 않고
+  검증된 energy-force pair에서 흡착종별 구조 수를 seed 기반으로 선택한다.
+- 표본 선택은 bundle 준비 때 쓰는 `select_frame_rows_by_adsorbate`를 그대로 재사용한다.
+  force를 별도로 뽑지 않고 선택한 구조의 모든 원자와 xyz 성분을 보존한다.
+- 출력은 structure당 한 행의 `energy_pairs.csv`, 원자당 한 행의
+  `force_atom_pairs.csv`, 재계산한 `metrics.csv`, parity plot과 metadata이다.
+- YAML의 `energy_per_atom_axis_limits_eV`와 `force_component_axis_limits_eV_A`는 각각
+  `null`이면 자동축, `[minimum, maximum]`이면 parity의 x/y 공통 수동축이다. 서로 다른
+  x/y 범위는 y=x 해석을 왜곡하므로 지원하지 않는다.
+- 수동축 밖 점은 CSV와 MAE/RMSE에서 제거하지 않는다. 그림에 보이지 않는 pair 개수를
+  각주와 `parity_plot_metadata.yaml`에 기록해 확대 그림이 성능을 유리하게 보이게 만드는
+  일을 막는다.
+- 원본 result는 checksum 검증 후 읽기 전용으로 사용하며, 새 출력은 임시 형제 디렉터리에서
+  전부 완성·검증한 뒤 원자적으로 이름을 바꾼다. 기존 출력은 덮어쓰지 않는다.
 
 ## 7. ReferencePool 입력 계약
 

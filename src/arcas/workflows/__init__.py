@@ -60,6 +60,7 @@ from arcas.workflows.wulff_run import (
 )
 from arcas.workflows.tower_vasp import (
     create_energy_force_vasp_bundle,
+    export_energy_force_subset,
     run_energy_force_validation,
 )
 
@@ -76,6 +77,7 @@ __all__ = [
     "build_surface_ranking_rows",
     "collect_facet_energies",
     "enumerate_gamma_surfaces",
+    "export_energy_force_subset",
     "prepare_clean_slab_reference",
     "create_energy_force_vasp_bundle",
     "relax_structures",

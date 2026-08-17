@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass
@@ -59,6 +60,24 @@ def _pbc_tuple(value: Any, name: str) -> tuple[bool, bool, bool]:
     return tuple(value)  # type: ignore[return-value]
 
 
+def _optional_axis_limits(
+    value: Any,
+    name: str,
+) -> tuple[float, float] | None:
+    """YAML의 선택적 parity 공통축 범위를 유한한 ``(minimum, maximum)``으로 고정한다."""
+
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError(f"{name} must be null or contain [minimum, maximum]")
+    if any(isinstance(item, bool) for item in value):
+        raise TypeError(f"{name} values must be numbers, not booleans")
+    lower, upper = (float(item) for item in value)
+    if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper:
+        raise ValueError(f"{name} requires finite minimum < maximum")
+    return lower, upper
+
+
 def pbs_walltime_seconds(value: str) -> int:
     """PBS ``HH:MM:SS``를 관계 검사용 초로 바꾼다."""
 
@@ -113,6 +132,14 @@ class EnergyForceReportConfig:
             raise ValueError("axis_padding_fraction must be in [0, 1]")
         if self.maximum_force_plot_points_per_tag < 1:
             raise ValueError("maximum_force_plot_points_per_tag must be positive")
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any]) -> "EnergyForceReportConfig":
+        """동일 report mapping을 campaign finalize와 subset export가 중복 없이 읽는다."""
+
+        if not isinstance(values, Mapping):
+            raise TypeError("energy-force report settings must be a mapping")
+        return cls(**dict(values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +242,7 @@ class EnergyForceValidationConfig:
         targets = sections["sampling"].get("datapoints_per_adsorbate")
         if not isinstance(targets, dict):
             raise ValueError("sampling.datapoints_per_adsorbate must be a mapping")
-        report = EnergyForceReportConfig(**sections["report"])
+        report = EnergyForceReportConfig.from_mapping(sections["report"])
         tags = sections["source"].get("campaign_tags_path")
         return cls(
             campaign_id=str(document["campaign_id"]),
@@ -285,6 +312,152 @@ class EnergyForceValidationConfig:
             },
             "source_path": str(self.source_path),
             "source_sha256": self.source_sha256,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyForceSubsetConfig:
+    """완료된 Tower VASP pair에서 재현 가능한 결과 부분집합을 내보내는 설정.
+
+    입력값
+    ------
+    result_directory, output_directory
+        checksum이 있는 읽기 전용 원본 result와 새 파생 결과 경로입니다.
+    structures_per_adsorbate, random_seed
+        흡착종별 구조 수와 기존 seeded selector에 전달할 seed입니다.
+    energy_per_atom_axis_limits_eV, force_component_axis_limits_eV_A
+        ``None``이면 자동축, 두 값이면 x/y에 함께 적용할 parity 공통축입니다.
+
+    기능
+    ----
+    물리 계산값은 바꾸지 않고 표본 선택과 그림 표현만 고정합니다. 수동축 범위 밖 값도
+    CSV와 MAE/RMSE에는 남기며 plot metadata에서 잘린 개수를 별도로 기록합니다.
+    """
+
+    source_path: Path
+    result_directory: Path
+    structures_per_adsorbate: Mapping[str, int]
+    random_seed: int
+    energy_per_atom_axis_limits_eV: tuple[float, float] | None
+    force_component_axis_limits_eV_A: tuple[float, float] | None
+    output_directory: Path
+
+    def __post_init__(self) -> None:
+        """입력 result와 출력 경로를 분리하고 표본·축 설정을 immutable하게 검증한다."""
+
+        if not self.source_path.is_file():
+            raise FileNotFoundError(self.source_path)
+        if not self.result_directory.is_dir():
+            raise FileNotFoundError(self.result_directory)
+        if self.output_directory.exists():
+            raise FileExistsError(self.output_directory)
+        if self.output_directory == self.result_directory or self.output_directory.is_relative_to(
+            self.result_directory
+        ):
+            raise ValueError("subset output_directory must stay outside the source result")
+        if self.random_seed < 0:
+            raise ValueError("random_seed cannot be negative")
+        targets = {
+            str(label): int(count)
+            for label, count in self.structures_per_adsorbate.items()
+        }
+        if not targets or any(not label.strip() for label in targets):
+            raise ValueError("structures_per_adsorbate requires non-empty labels")
+        if min(targets.values()) < 1:
+            raise ValueError("structures_per_adsorbate values must be positive")
+        object.__setattr__(self, "structures_per_adsorbate", MappingProxyType(targets))
+        object.__setattr__(
+            self,
+            "energy_per_atom_axis_limits_eV",
+            _optional_axis_limits(
+                self.energy_per_atom_axis_limits_eV,
+                "plot.energy_per_atom_axis_limits_eV",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "force_component_axis_limits_eV_A",
+            _optional_axis_limits(
+                self.force_component_axis_limits_eV_A,
+                "plot.force_component_axis_limits_eV_A",
+            ),
+        )
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "EnergyForceSubsetConfig":
+        """workspace subset YAML의 상대경로를 YAML 위치 기준으로 한 번 해석한다."""
+
+        source = Path(path).expanduser().resolve()
+        document = load_yaml_mapping(source)
+        if document.get("schema_version") != 1:
+            raise ValueError("unsupported energy-force subset schema_version")
+        sections: dict[str, dict[str, Any]] = {}
+        for name in ("source", "sampling", "plot", "output"):
+            value = document.get(name)
+            if not isinstance(value, dict):
+                raise ValueError(f"subset YAML requires mapping section {name!r}")
+            sections[name] = dict(value)
+        targets = sections["sampling"].get("structures_per_adsorbate")
+        if not isinstance(targets, dict):
+            raise ValueError("sampling.structures_per_adsorbate must be a mapping")
+
+        def resolved_path(section: str, key: str) -> Path:
+            """빈 경로를 거부하고 상대경로를 subset YAML 옆에서 해석한다."""
+
+            raw = sections[section].get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError(f"{section}.{key} must be a non-empty path string")
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = source.parent / candidate
+            return candidate.resolve()
+
+        seed_value = sections["sampling"].get("random_seed")
+        if isinstance(seed_value, bool) or not isinstance(seed_value, int):
+            raise TypeError("sampling.random_seed must be an integer")
+        return cls(
+            source_path=source,
+            result_directory=resolved_path("source", "result_directory"),
+            structures_per_adsorbate={
+                str(label): int(count) for label, count in targets.items()
+            },
+            random_seed=seed_value,
+            energy_per_atom_axis_limits_eV=_optional_axis_limits(
+                sections["plot"].get("energy_per_atom_axis_limits_eV"),
+                "plot.energy_per_atom_axis_limits_eV",
+            ),
+            force_component_axis_limits_eV_A=_optional_axis_limits(
+                sections["plot"].get("force_component_axis_limits_eV_A"),
+                "plot.force_component_axis_limits_eV_A",
+            ),
+            output_directory=resolved_path("output", "directory"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """metadata에 그대로 기록할 직렬화 가능한 subset 설정을 반환한다."""
+
+        return {
+            "schema_version": 1,
+            "source": {"result_directory": str(self.result_directory)},
+            "sampling": {
+                "structures_per_adsorbate": dict(self.structures_per_adsorbate),
+                "random_seed": self.random_seed,
+            },
+            "plot": {
+                "energy_per_atom_axis_limits_eV": (
+                    None
+                    if self.energy_per_atom_axis_limits_eV is None
+                    else list(self.energy_per_atom_axis_limits_eV)
+                ),
+                "force_component_axis_limits_eV_A": (
+                    None
+                    if self.force_component_axis_limits_eV_A is None
+                    else list(self.force_component_axis_limits_eV_A)
+                ),
+            },
+            "output": {"directory": str(self.output_directory)},
+            "source_path": str(self.source_path),
+            "source_sha256": file_sha256(self.source_path),
         }
 
 
