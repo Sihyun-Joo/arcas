@@ -49,6 +49,7 @@ missing = property_repository.missing_gamma(expected_surface_ids)
 | `adsorption` | `single_point_without_forces` 또는 clean-slab `relaxation` 1회 + 배치마다 `relaxation` | mobility에 따라 다름 |
 | `energy_above_hull` | `single_point_without_forces` 또는 `relaxation` | **`pbe` method 전용** |
 | `relaxation` | `relaxation` | 범용 |
+| `electrocatalysis` | 없음 | 저장된 H/O/OH/OOH 흡착에너지만 소비 |
 
 ## 3. `surface_energy` — bulk 하나에서 `gamma_all` 만들기
 
@@ -195,7 +196,86 @@ results, failures = run_energy_above_hull(
 )
 ```
 
-## 6. property 저장 — stage 분리 + 조회 시 합성
+## 6. `electrocatalysis` — 저장된 흡착에너지에서 과전압과 diagram 만들기
+
+```text
+H/O/OH/OOH E_ads
+ → configs/properties/electrocatalysis.yaml 보정
+ → G_ads = E_ads + G_corr
+ → HER/OER/ORR 과전압                         properties.electrocatalysis
+ → 결과 YAML + 3×2 free-energy diagram        workflows.electrocatalysis_run
+```
+
+### 물리 정의의 단일 소유자
+
+물리식은 `properties/electrocatalysis.py` 한 곳에만 있다. workflow와 plotting 코드는 저장된
+`ReactionFreeEnergyPath`를 소비하며 OER/ORR 부호나 전위 의존성을 다시 계산하지 않는다.
+
+각 흡착종 `X`에는 correction 조건별로 다음 식을 적용한다.
+
+```text
+G_ads,X = E_ads,X + G_corr,X
+```
+
+- HER은 CHE 기반 열역학적 descriptor `η_HER = |G_H|`를 사용한다. kinetic barrier나 실험
+  전류밀도를 포함하지 않는다.
+- OER은 표준 4전자 associative 경로 `* → OH* → O* → OOH* → O₂ + *`를 사용한다.
+  네 단계 자유에너지의 합은 `4 × U_eq`여야 하고, `U_L`은 가장 큰 단계 자유에너지로 정한다.
+  과전압은 `η_OER = U_L - U_eq`다.
+- ORR은 같은 intermediate를 역순으로 진행한다. 별도 부호 공식을 복제하지 않고 OER의 상태
+  에너지와 전위 기울기를 함께 역변환한다. 과전압은 `η_ORR = U_eq - U_L`이다.
+
+기본 평형전위는 HER 0 V, OER/ORR 1.23 V이며 보정값·수치 허용오차와 함께
+`configs/properties/electrocatalysis.yaml`에서 읽는다. 현재 ARCAS 공개 API는 `H`, `O`, `OH`,
+`OOH` 네 흡착에너지를 **정확히 모두** 요구하고 solv/nonsolv의 HER/OER/ORR 여섯 경로를 한 번에
+계산한다. 네 값은 반드시 같은 calculation method와 같은 adsorbate reference set에서 나와야
+한다.
+
+### 공개 API와 결과 조회
+
+```python
+result = run_electrocatalysis(
+    {"H": E_H, "O": E_O, "OH": E_OH, "OOH": E_OOH},
+    output_directory="results/catalyst-001",
+    method_id="rpbe-d3",
+    adsorbate_reference_set_id="rpbe_d3bj_rhe_refs_v1",
+)
+
+overpotentials = result.overpotentials()
+oer_solv = result.path("oer", "solv")
+
+print(oer_solv.overpotential_V)
+print(oer_solv.limiting_potential_V)
+print(oer_solv.potential_determining_step)
+print(oer_solv.step_free_energies_at_zero_V_eV)
+print(oer_solv.free_energies_at_potential(1.23))
+```
+
+`ElectrocatalysisResult`는 여섯 과전압과 여섯 `ReactionFreeEnergyPath`를 가진 immutable 결과
+객체다. `path(reaction, correction)`으로 한 경로를 고르면 상태 이름, 0 V 상태·단계 자유에너지,
+전위 기울기, PDS, `U_L`, 과전압을 조회할 수 있다. `free_energies_at_potential(U)`는 기록된 전위
+기울기를 이용해 지정 전위의 상태 자유에너지를 반환한다.
+
+### 저장과 그림 계약
+
+한 실행은 다음 두 파일만 만든다.
+
+```text
+electrocatalysis_result.yaml  입력 E_ads, correction, provenance, 과전압, 단계별 자유에너지
+free_energy_diagram.png       HER/OER/ORR × solv/nonsolv 3×2 panel
+```
+
+이미 둘 중 하나라도 존재하면 덮어쓰지 않고 `FileExistsError`를 낸다. 별도 plot metadata를 만들지
+않으며 재현에 필요한 숫자는 `electrocatalysis_result.yaml` 한 곳에만 기록한다.
+
+그림의 각 상태는 수평 실선, 일반 상태 연결은 점선이다. `U = 0 V`는 검은색, 평형전위는 주황색
+경로로 표시한다. `η`, PDS와 과학적 아래첨자 표기 `$U_{\mathrm{L}}$`는 HER/OER의 왼쪽 위,
+아래로 진행하는 ORR의 왼쪽 아래에 둔다. OER/ORR 평형전위 경로의 PDS 연결만 빨간색 반응 방향
+화살표로 바꾼다. 이 화살표와 점선은 transition-state barrier가 아니라 상태 사이의 연결 및 PDS
+강조다. 그림 크기·글꼴·범례·설명문 위치·PDS 화살표 스타일은 모두
+`electrocatalysis.yaml`에서 변경할 수 있다.
+
+## 7. property 저장 — stage 분리 + 조회 시 합성
 
 `property_stability`의 컬럼은 한 번에 채울 수 없다. 다음 **의존 사슬**이 있다.
 
@@ -347,7 +427,7 @@ repository.export_adsorption(path)     # legacy property_adsorption.parquet (wid
 legacy에 있으나 ARCAS 계산으로 만들 수 없는 `eah_eV_atom`(Materials Project energy above
 hull)은 외부 입력이므로 여기서 만들지 않는다.
 
-## 7. 검증 범위
+## 8. 검증 범위
 
 `tests/unit/workflows/test_workflow_layering.py`가 GPU 없이 다음을 고정한다.
 
@@ -358,6 +438,16 @@ hull)은 외부 입력이므로 여기서 만들지 않는다.
 - clean slab 에너지를 모든 configuration이 재사용할 것
 - `E_ads = E_adslab - E_slab - E_ref`가 그대로 성립할 것
 - best가 anomaly code 1-4를 제외할 것
+
+electrocatalysis unit test는 다음 계약을 별도로 고정한다.
+
+- 기본 solv/nonsolv 보정값과 여섯 과전압
+- 이상적인 HER/OER/ORR의 과전압이 0이 되는지
+- ORR 상태·단계·전위 기울기가 OER의 정확한 역경로인지
+- OER 네 단계의 합이 `4 × U_eq`인지
+- 동일 입력에서 결정론적인 3×2 그림과 결과 YAML을 만드는지
+- OER/ORR 평형전위 PDS 화살표의 방향과 `$U_{\mathrm{L}}$` 표기
+- 기존 결과 파일을 덮어쓰지 않는지
 
 실제 LeMAT bulk 1개(`Ga2Rh10Zr4`)로 19 Miller × termination = 248면이 실패 0으로 통과하는
 것을 확인했다. 실제 SevenNet 수치는 GPU 실증 단계에서 별도로 검증한다.

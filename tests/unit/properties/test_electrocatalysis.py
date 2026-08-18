@@ -1,0 +1,202 @@
+"""HER/OER/ORR 자유에너지와 과전압의 부호·단위 계약을 고정한다."""
+
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError, replace
+
+import pytest
+
+from arcas.properties.electrocatalysis import calculate_overpotentials
+from arcas.properties.property_config import (
+    AdsorbateFreeEnergyCorrections,
+    ElectrocatalysisConfig,
+)
+
+
+@pytest.fixture
+def config() -> ElectrocatalysisConfig:
+    """실제 기본 YAML을 읽어 테스트와 production 설정의 분리를 막는다."""
+
+    return ElectrocatalysisConfig.from_yaml()
+
+
+@pytest.fixture
+def adsorption_energies() -> dict[str, float]:
+    """손으로 각 단계 자유에너지를 검산하기 쉬운 합성 입력."""
+
+    return {"H": -0.1, "O": 2.0, "OH": 1.0, "OOH": 3.5}
+
+
+def test_default_config_preserves_approved_corrections(
+    config: ElectrocatalysisConfig,
+) -> None:
+    assert config.correction_source == "user_provided"
+    assert config.solv.as_dict() == {
+        "H": 0.24,
+        "O": 0.07,
+        "OH": -0.15,
+        "OOH": 0.19,
+    }
+    assert config.nonsolv.as_dict() == {
+        "H": 0.24,
+        "O": 0.07,
+        "OH": 0.35,
+        "OOH": 0.44,
+    }
+    assert config.font_size == 13.0
+    assert config.legend_font_size == 13.0
+    assert config.legend_anchor == (0.515, 0.985)
+    assert config.plot_area_top == 0.94
+    assert config.state_width_fraction == 0.62
+    assert config.annotation_margin_fraction == 0.02
+    assert config.annotation_location("her") == "upper_left"
+    assert config.annotation_location("oer") == "upper_left"
+    assert config.annotation_location("orr") == "lower_left"
+    assert config.show_pds_arrow is True
+    assert config.pds_arrow_color == "red"
+    assert config.pds_arrow_line_width == 2.0
+    assert config.pds_arrow_head_size == 14.0
+    with pytest.raises(FrozenInstanceError):
+        config.dpi = 100  # type: ignore[misc]
+    with pytest.raises(ValueError, match="tolerance"):
+        replace(config, free_energy_sum_tolerance_eV=float("nan"))
+    with pytest.raises(ValueError, match="at least one potential"):
+        replace(
+            config,
+            show_zero_potential=False,
+            show_equilibrium_potential=False,
+        )
+    with pytest.raises(ValueError, match="annotation_margin_fraction"):
+        replace(config, annotation_margin_fraction=0.5)
+    with pytest.raises(ValueError, match="annotation locations"):
+        replace(config, orr_annotation_location="center")
+    with pytest.raises(ValueError, match="PDS arrow"):
+        replace(config, pds_arrow_head_size=0.0)
+    with pytest.raises(ValueError, match="unknown electrocatalysis reaction"):
+        config.annotation_location("co2rr")
+
+
+def test_calculate_all_six_overpotentials(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    result = calculate_overpotentials(adsorption_energies, config=config)
+
+    # solv: G_H=0.14, G_OH=0.85, G_O=2.07, G_OOH=3.69
+    # OER steps=[0.85, 1.22, 1.62, 1.23]
+    assert result.overpotential_her_solv == pytest.approx(0.14)
+    assert result.overpotential_oer_solv == pytest.approx(1.62 - 1.23)
+    assert result.overpotential_orr_solv == pytest.approx(1.23 - 0.85)
+
+    # nonsolv: G_H=0.14, G_OH=1.35, G_O=2.07, G_OOH=3.94
+    # OER steps=[1.35, 0.72, 1.87, 0.98]
+    assert result.overpotential_her_nonsolv == pytest.approx(0.14)
+    assert result.overpotential_oer_nonsolv == pytest.approx(1.87 - 1.23)
+    assert result.overpotential_orr_nonsolv == pytest.approx(1.23 - 0.72)
+    assert [(path.reaction, path.correction) for path in result.paths] == [
+        ("her", "solv"),
+        ("her", "nonsolv"),
+        ("oer", "solv"),
+        ("oer", "nonsolv"),
+        ("orr", "solv"),
+        ("orr", "nonsolv"),
+    ]
+
+
+def test_ideal_her_oer_orr_have_zero_thermodynamic_overpotential(
+    config: ElectrocatalysisConfig,
+) -> None:
+    zero = AdsorbateFreeEnergyCorrections(0.0, 0.0, 0.0, 0.0)
+    ideal = replace(config, solv=zero, nonsolv=zero)
+    result = calculate_overpotentials(
+        {"H": 0.0, "OH": 1.23, "O": 2.46, "OOH": 3.69},
+        config=ideal,
+    )
+
+    assert result.overpotentials() == pytest.approx(
+        {name: 0.0 for name in result.overpotentials()}
+    )
+
+
+def test_orr_is_the_exact_reverse_of_oer(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    result = calculate_overpotentials(adsorption_energies, config=config)
+    for correction in ("solv", "nonsolv"):
+        oer = result.path("oer", correction)
+        orr = result.path("orr", correction)
+        assert orr.state_labels == tuple(reversed(oer.state_labels))
+        assert orr.step_free_energies_at_zero_V_eV == pytest.approx(
+            tuple(-value for value in reversed(oer.step_free_energies_at_zero_V_eV))
+        )
+        assert orr.potential_slopes_e == pytest.approx((0.0, 1.0, 2.0, 3.0, 4.0))
+        assert orr.limiting_potential_V == pytest.approx(
+            min(oer.step_free_energies_at_zero_V_eV)
+        )
+
+
+def test_oer_steps_sum_to_four_times_equilibrium_potential(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    result = calculate_overpotentials(adsorption_energies, config=config)
+    expected = 4.0 * config.oer_orr_equilibrium_potential_V
+    for correction in ("solv", "nonsolv"):
+        path = result.path("oer", correction)
+        assert sum(path.step_free_energies_at_zero_V_eV) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("g_h", [-0.8, 0.8])
+def test_her_uses_absolute_hydrogen_free_energy(
+    config: ElectrocatalysisConfig,
+    g_h: float,
+) -> None:
+    # solv H correction이 0.24 eV이므로 E_ads를 빼서 원하는 G_H를 직접 만든다.
+    energies = {"H": g_h - config.solv.h_eV, "O": 2.0, "OH": 1.0, "OOH": 3.5}
+    result = calculate_overpotentials(energies, config=config)
+    path = result.path("her", "solv")
+    assert path.overpotential_V == pytest.approx(0.8)
+    assert path.step_free_energies_at_zero_V_eV == pytest.approx((g_h, -g_h))
+
+
+def test_potential_dependence_uses_reaction_direction(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    result = calculate_overpotentials(adsorption_energies, config=config)
+    potential = config.oer_orr_equilibrium_potential_V
+    oer = result.path("oer", "solv")
+    orr = result.path("orr", "solv")
+    assert oer.free_energies_at_potential(potential) == pytest.approx(
+        tuple(
+            energy - index * potential
+            for index, energy in enumerate(oer.free_energies_at_zero_V_eV)
+        )
+    )
+    assert orr.free_energies_at_potential(potential) == pytest.approx(
+        tuple(
+            energy + index * potential
+            for index, energy in enumerate(orr.free_energies_at_zero_V_eV)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "energies, message",
+    [
+        ({"H": 0.0, "O": 0.0, "OH": 0.0}, "requires exactly"),
+        (
+            {"H": 0.0, "O": 0.0, "OH": 0.0, "OOH": 0.0, "CO": 0.0},
+            "requires exactly",
+        ),
+        ({"H": float("nan"), "O": 0.0, "OH": 0.0, "OOH": 0.0}, "finite"),
+    ],
+)
+def test_invalid_adsorption_energy_input_is_rejected(
+    config: ElectrocatalysisConfig,
+    energies: dict[str, float],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        calculate_overpotentials(energies, config=config)

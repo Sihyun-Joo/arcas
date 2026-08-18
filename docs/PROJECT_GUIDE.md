@@ -34,10 +34,11 @@ ARCAS가 최종적으로 지원해야 하는 큰 기능 범위는 다음과 같�
 7. Wulff construction
 8. 계산 trajectory 저장과 원자구조 복원
 9. 계산 provenance와 재실행 이력 관리
+10. 저장된 흡착에너지로부터 HER/OER/ORR 과전압과 free-energy diagram 생성
 
 ### 현재 구현 상태
 
-현재 첫 구조 vertical slice로 다음 기능이 구현되어 있다.
+현재 구현된 구조 vertical slice는 다음과 같다.
 
 ```text
 ASE DB / ASE Atoms
@@ -69,6 +70,31 @@ src/arcas/structures/tagging.py
 src/arcas/structures/symmetry.py
 src/arcas/storage/bulk_repository.py
 ```
+
+계산·흡착·물성·workflow 계층도 구현되어 있으며, 상세한 현재 공개 API와 계층 계약은
+[`architecture/WORKFLOWS.md`](architecture/WORKFLOWS.md)를 기준으로 한다. 2026-08-18에는 다음
+electrocatalysis vertical slice가 추가되었다.
+
+```text
+같은 method/reference set의 H/O/OH/OOH E_ads
+  → solv/nonsolv G_ads
+  → HER/OER/ORR 과전압과 반응 경로
+  → electrocatalysis_result.yaml
+  → HER/OER/ORR × solv/nonsolv 3×2 free-energy diagram
+```
+
+구현 위치:
+
+```text
+configs/properties/electrocatalysis.yaml
+src/arcas/properties/property_config.py
+src/arcas/properties/electrocatalysis.py
+src/arcas/workflows/electrocatalysis_run.py
+```
+
+수식은 `properties/electrocatalysis.py`, 실행 순서·저장·그림은
+`workflows/electrocatalysis_run.py`가 담당한다. 현재 ARCAS API는 `H`, `O`, `OH`, `OOH` 네 값을
+정확히 모두 요구하며 HER/OER/ORR × solv/nonsolv 여섯 결과를 한 번에 만든다.
 
 adsorption 경로는 최신 기준 파일
 `17_DB_reconsturction/08_Codes_for_Junho/Codes_for_generated_prim_plane_terminated/prim_plane_slab.py`
@@ -330,9 +356,10 @@ campaign
 │       │   ├── adsorption.py        # 흡착 end-to-end workflow
 │       │   ├── surface_energy.py    # bulk → 전 Miller×termination → gamma
 │       │   ├── energy_above_hull.py # bulk 안정성 (pbe method 전용)
-│       │   └── wulff.py             # gamma property만 소비 (executor 인자 없음)
+│       │   ├── wulff.py             # gamma property만 소비 (executor 인자 없음)
+│       │   └── electrocatalysis_run.py # E_ads → 결과 YAML + 3×2 diagram
 │       │
-│       ├── properties/                # 결과로부터 물성을 계산하는 순수 분석 로직
+│       ├── properties/                # γ/E_ads/Wulff/EAH/electrocatalysis 순수 물리 로직
 │       ├── config/                  # YAML load, validation, typed config
 │       ├── provenance.py            # 계보와 버전 정보의 공통 모델
 │       ├── cli.py                   # 사용자 명령행 진입점
@@ -1012,6 +1039,15 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
   Slab 하나와 gamma Slab 하나가 대응하며 `(surface_id, purpose)`가 unique하다.
 - adsorption과 gamma의 z repeat는 모두 법선 높이 `c_z` 기준이며 최종 c는 순수 +z 벡터다.
   legacy gamma의 `|c|` 기준은 2026-08-06에 폐기했다.
+- electrocatalysis 보정값의 출처 표기는 임의 문헌명이 아닌 `user_provided`다.
+- `G_ads = E_ads + G_corr`를 적용하고, OER은 표준 4전자 associative 경로를 사용한다. ORR은
+  별도 부호 공식을 복제하지 않고 같은 OER 경로를 정확히 역변환한다.
+- 현재 ARCAS electrocatalysis API는 H/O/OH/OOH 네 흡착에너지를 모두 요구하고,
+  HER/OER/ORR × solv/nonsolv 여섯 결과와 한 장의 3×2 그림을 만든다.
+- free-energy diagram은 상태를 수평 실선으로, 일반 연결을 점선으로 표시한다. OER/ORR
+  평형전위의 PDS만 빨간 반응 방향 화살표로 강조하고 limiting potential은 `$U_{\mathrm{L}}$`로
+  표기한다.
+- electrocatalysis 결과 파일은 기존 파일을 덮어쓰지 않는다.
 - surface tagging은 최종 Slab의 최상단 Cartesian z에서 2.5 Å 이내인 원자를 선택한다.
 - adsorption/gamma Slab 모두 top만 tag=1로 표시하고 원자 수 clamp를 적용하지 않는다.
 - tag는 구조의 원자 역할이고 mobility/selective dynamics는 simulation run의 설정이다.

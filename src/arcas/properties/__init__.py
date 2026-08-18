@@ -1,12 +1,19 @@
-"""표면에너지와 Wulff construction의 재사용 가능한 분석 API."""
+"""구조·계산 방식과 분리된 재사용 가능한 물성 계산 API."""
 
 from arcas.properties.adsorption_energy import calculate_adsorption_energy
+from arcas.properties.electrocatalysis import (
+    ElectrocatalysisResult,
+    ReactionFreeEnergyPath,
+    calculate_overpotentials,
+)
 from arcas.properties.gamma import SurfaceEnergy, calculate_surface_energy
 from arcas.properties.energy_force_metrics import (
     calculate_energy_error_summary,
     calculate_force_error_summary,
 )
 from arcas.properties.property_config import (
+    AdsorbateFreeEnergyCorrections,
+    ElectrocatalysisConfig,
     PropertyConfig,
     GammaConfig,
     StabilityConfig,
@@ -34,7 +41,11 @@ from arcas.properties.wulff import (
 )
 
 __all__ = [
+    "AdsorbateFreeEnergyCorrections",
+    "ElectrocatalysisConfig",
+    "ElectrocatalysisResult",
     "PropertyConfig",
+    "ReactionFreeEnergyPath",
     "FAIL_NEGATIVE_GAMMA",
     "FAIL_NO_FINITE_GAMMA",
     "FAIL_POST_GUARD",
@@ -50,6 +61,7 @@ __all__ = [
     "WulffResult",
     "build_wulff_result",
     "calculate_adsorption_energy",
+    "calculate_overpotentials",
     "calculate_energy_above_hull",
     "calculate_energy_error_summary",
     "calculate_force_error_summary",

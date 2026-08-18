@@ -65,6 +65,7 @@ where = ["src"]
   "configs/workflows/tower_vasp/nurion.yaml",
 ]
 "share/arcas/configs/properties" = [
+  "configs/properties/electrocatalysis.yaml",
   "configs/properties/gamma_wulff.yaml",
 ]
 "share/arcas/assets/lookups" = [

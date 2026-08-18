@@ -105,7 +105,8 @@ oriented_bulk ↔ terminations       OrientedBulk.build_terminations()
 
 - `workflows`는 **물리 공식을 모른다.** 무엇을 어떤 순서로 계산할지만 정한다.
   γ 공식은 `properties.gamma`에만, E_ads는 `properties.adsorption_energy`에만,
-  hull 거리 정의는 `properties.wulff`에만 있다.
+  hull 거리 정의는 `properties.wulff`에만, HER/OER/ORR 자유에너지와 과전압 정의는
+  `properties.electrocatalysis`에만 있다.
 - `properties`는 **GPU·batch·OOM을 모른다.** `run_wulff` 시그니처에 `executor`가
   없는 것이 주석이 아니라 강제 수단이다.
 - `storage`는 물리 정의를 직접 쓰지 않고 `properties`에 위임한다.
@@ -119,7 +120,7 @@ src/arcas/
 ├── config/        패키지 동봉 파일을 찾고(loader) 식별한다(checksums). leaf
 ├── structures/    Bulk → OrientedBulk → PrimitivePlane → Slab   깨끗한 표면 사슬만
 ├── adsorption/    Adsorbate, AdsorbateSlab, site 탐색·배치·sampling·dedup·이상 판정
-├── properties/    γ, E_ads, Wulff, hull 거리, EAH       ← 물리 공식은 전부 여기
+├── properties/    γ, E_ads, Wulff, hull 거리, EAH, electrocatalysis ← 물리 공식은 전부 여기
 ├── calculations/  method registry, SevenNet, 세 실행기, batch profile, trajectory
 ├── storage/       ASE DB 읽기, Parquet part dataset, property stage, 기준 데이터 repository
 └── workflows/     end-to-end 오케스트레이션만
@@ -220,6 +221,18 @@ relaxation                    ASE BFGS
 modal 주의: SevenNet omni의 `mpa` = PBE, `oc20` = RPBE.
 hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈금이 맞는다.
 
+### Electrocatalysis
+
+- 현재 ARCAS 공개 API는 같은 method·adsorbate reference set의 `H`, `O`, `OH`, `OOH`
+  흡착에너지를 정확히 모두 요구한다.
+- 보정값, 평형전위, 수치 허용오차와 그림 스타일은
+  `configs/properties/electrocatalysis.yaml` (`schema_version: 3`)이 소유한다.
+- `properties/electrocatalysis.py`가 HER/OER/ORR 수식과 OER→ORR 역경로를 소유하고,
+  `workflows/electrocatalysis_run.py`는 결과 저장과 3×2 그림만 담당한다. workflow에서 부호
+  공식을 다시 쓰지 않는다.
+- 한 실행은 `electrocatalysis_result.yaml`과 `free_energy_diagram.png`를 만들며 기존 파일을
+  덮어쓰지 않는다. 상세 계약은 `docs/architecture/WORKFLOWS.md` §6이 단일 기준이다.
+
 ---
 
 ## 7. 문서 지도
@@ -230,7 +243,7 @@ hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈�
 | `docs/decisions/TERMINATION_LINEAGE.md` | **`shift`·`tolerance`를 입에 담기 전 필독.** 네 계보에서 같은 단어가 네 가지를 가리킨다 |
 | `docs/STRUCTURE_DECISIONS.md` | 구조 생성 결정과 그 근거 |
 | `docs/architecture/STRUCTURE_PIPELINE.md` | Bulk→Slab 파이프라인 |
-| `docs/architecture/WORKFLOWS.md` | workflow 계층, property stage, γ/Wulff 정책 |
+| `docs/architecture/WORKFLOWS.md` | workflow 계층, property stage, γ/Wulff, electrocatalysis 정책 |
 | `docs/architecture/ADSORPTION_COMPONENTS.md` | 흡착 구성요소 |
 | `docs/architecture/CALCULATION_EXECUTION.md` | 실행기와 batch |
 | `docs/architecture/CALCULATION_METHODS_AND_REFERENCES.md` | method ID ↔ modal ↔ reference set |
@@ -242,18 +255,30 @@ hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈�
 
 | 문서 | 상태 |
 |---|---|
-| `docs/AI_HANDOFF_AND_DESIGN_REVIEW.md` (761줄) | **스냅샷.** 스스로 밝힌 기준이 commit `2c2c6f4`(= 최초 커밋)이고 그 뒤로 4커밋이 쌓였다. §2 판단 우선순위·§3 설계 방식·§5 용어는 지금도 유효하나, "현재 검토 상태"는 낡았다. 코드와 충돌하면 **코드가 옳다** |
+| `docs/AI_HANDOFF_AND_DESIGN_REVIEW.md` | §1–17은 2026-08-06 중심의 역사적 스냅샷이다. §18의 electrocatalysis 내용은 2026-08-18 현재 계약이다. 어느 경우든 코드·YAML·통과하는 테스트와 충돌하면 이 셋이 우선한다 |
 | `docs/PROJECT_GUIDE.md` §5 목표 디렉터리 계층 | **목표안과 현황이 섞여 있다.** `LICENSE`·`CHANGELOG.md`·`CITATION.cff`·`AGENTS.md`·`.github/`·`configs/validation/`은 아직 없다. 여기 나온다고 있는 줄 알면 안 된다 |
 
 ---
 
-## 7.5 현재 상태 (2026-08-13 실측)
+## 7.5 상태 스냅샷
+
+### 2026-08-13 전체 감사 당시
 
 ```text
 src/arcas/   89 파일 · 23,186 줄 · 패키지 7개
 configs/     20 YAML          tests/  53 파일 · 226 tests
 docs/        10 파일 · 4,646 줄     추적 파일 150개
 ```
+
+### 2026-08-18 electrocatalysis 추가 후
+
+```text
+src/arcas/   94 Python 파일 · 27,697 줄 · 패키지 7개
+configs/     21 YAML          tests/  56 test 파일 · 264 tests
+```
+
+추가된 공개 기능은 `H/O/OH/OOH E_ads → HER/OER/ORR × solv/nonsolv 과전압 → 결과 YAML +
+3×2 free-energy diagram`이다. 전체 test suite는 `multi` 환경에서 264개가 통과했다.
 
 ### 대원칙 준수 현황 — 감사 결과
 

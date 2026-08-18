@@ -1,6 +1,8 @@
 # ARCAS 인수인계: 설계 방향, legacy 계보와 현재 검토 상태
 
-> 기준일: 2026-08-06  
+> 원문 기준일: 2026-08-06
+>
+> 최신 기능 추가: 2026-08-18 electrocatalysis 계약은 §18에 반영
 > 대상: ARCAS 코드를 처음 이어받는 개발 AI와 코드 리뷰 AI  
 > 코드 기준: Git commit `2c2c6f4` (`ARCAS 초기 상태`)와 그 이후 현재 working tree  
 > 목적: 기능 설명서가 아니라 **왜 이런 설계를 선택했는지, 어느 legacy를 어디까지
@@ -105,7 +107,7 @@ src/arcas/                                                       패키지는 7�
 ├── config/          패키지 동봉 파일 탐색(loader)과 식별(checksums).  leaf
 ├── structures/      Bulk → OrientedBulk → PrimitivePlane → Slab
 ├── adsorption/      Adsorbate, site, placement, collision, sampling, SOAP, 이상 판정
-├── properties/      γ, E_ads, Wulff, hull 거리, EAH          ← 물리 공식은 전부 여기
+├── properties/      γ, E_ads, Wulff, hull 거리, EAH, electrocatalysis ← 물리 공식은 전부 여기
 ├── calculations/    method registry, SevenNet/D3, 세 실행기, batch profile
 ├── storage/         ASE DB, Parquet part, property stage, 기준 데이터 repository
 └── workflows/       end-to-end 오케스트레이션만
@@ -714,6 +716,7 @@ docs/architecture/STRUCTURE_PIPELINE.md
 docs/architecture/ADSORPTION_COMPONENTS.md
 docs/architecture/CALCULATION_METHODS_AND_REFERENCES.md
 docs/architecture/CALCULATION_EXECUTION.md
+docs/architecture/WORKFLOWS.md
 ```
 
 현재 실제 계약:
@@ -724,6 +727,7 @@ configs/adsorption/*.yaml
 configs/methods/calculation_methods.yaml
 configs/calculations/execution.yaml
 configs/properties/gamma_wulff.yaml
+configs/properties/electrocatalysis.yaml
 assets/lookups/adsorbate_reference_energies.yaml
 assets/lookups/execution_batch_profiles.yaml
 resources/artifacts.yaml
@@ -750,7 +754,54 @@ legacy 원본:
   test_DB/simulation_results/reference_smoke_v1/analysis/
 ```
 
-## 18. 마지막 당부
+## 18. 2026-08-18 추가: electrocatalysis 완료 계약
+
+이 기능은 legacy slab 생성이나 adsorption relaxation을 바꾸지 않는다. 이미 계산·선택된
+흡착에너지 네 값을 소비하는 downstream property/workflow다.
+
+```text
+H/O/OH/OOH E_ads
+ → correction별 G_ads = E_ads + G_corr
+ → HER/OER/ORR × solv/nonsolv 과전압과 반응 경로
+ → electrocatalysis_result.yaml + free_energy_diagram.png
+```
+
+### 계층과 단일 책임
+
+- `configs/properties/electrocatalysis.yaml`: `schema_version: 3`; `user_provided` 보정값,
+  평형전위, 수치 허용오차와 그림 스타일
+- `properties/property_config.py`: immutable `ElectrocatalysisConfig`
+- `properties/electrocatalysis.py`: HER/OER/ORR 수식, `ReactionFreeEnergyPath`,
+  `ElectrocatalysisResult`
+- `workflows/electrocatalysis_run.py`: 공개 `run_electrocatalysis()`, YAML 저장과 3×2 그림
+
+workflow에는 전기화학 수식을 복제하지 않는다. OER은 표준 4전자 associative 경로를 한 번
+정의하고 ORR은 상태 에너지와 전위 기울기를 정확히 역변환한다. HER의 `|G_H|`는 CHE 기반
+열역학적 descriptor이지 kinetic overpotential이 아니다.
+
+### 현재 공개 계약
+
+- 입력은 같은 method와 같은 adsorbate reference set에서 얻은 `H`, `O`, `OH`, `OOH` 네
+  흡착에너지(eV)를 정확히 모두 가진 mapping이다.
+- 출력은 HER/OER/ORR × solv/nonsolv의 여섯 과전압(V)과 여섯 자유에너지 경로다.
+- `result.overpotentials()`로 여섯 과전압을, `result.path("oer", "solv")`처럼 한 경로를 조회한다.
+- 한 경로는 0 V 상태·단계 자유에너지, 전위 기울기, PDS, limiting potential과 지정 전위의
+  상태 자유에너지를 제공한다.
+- 출력 디렉터리에 결과 YAML이나 PNG가 이미 있으면 덮어쓰지 않고 중단한다.
+
+### 그림 계약
+
+한 장의 그림에서 행은 HER/OER/ORR, 열은 solv/nonsolv다. 상태 에너지는 수평 실선, 일반 연결은
+점선, `U = 0 V`는 검은색, 평형전위는 주황색이다. OER/ORR 평형전위의 PDS 연결만 빨간 반응
+방향 화살표로 표시하며 transition-state barrier를 의미하지 않는다. HER/OER 설명문은 왼쪽 위,
+ORR은 왼쪽 아래에 두고 limiting potential은 과학적 아래첨자 `$U_{\mathrm{L}}$`로 표시한다.
+
+2026-08-18 현재 전체 test suite는 `multi` 환경에서 264개가 통과했다. 전기화학 수치, OER↔ORR
+역경로, 이상적 촉매의 0 V 과전압, 전위 의존성, 결과 저장, PDS 화살표 방향과 overwrite 방지가
+unit test로 고정되어 있다. 공식·API·그림의 단일 상세 기준은
+`docs/architecture/WORKFLOWS.md` §6이다.
+
+## 19. 마지막 당부
 
 ARCAS에서 “clean”은 코드 줄 수가 적다는 뜻만이 아니다. 하나의 이름이 하나의 의미를 갖고,
 결과를 만든 규칙을 다시 설명하고 재생성할 수 있으며, legacy와 다른 곳을 숨기지 않는 상태가

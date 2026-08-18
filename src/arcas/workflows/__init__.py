@@ -7,15 +7,15 @@ scripts/       얇은 CLI. argparse + workflow 호출.          ← 물리 없�
    ↓
 workflows/     이 패키지. 순서와 재사용을 정한다.            ← 물리 공식 모름
    ↓                     ↓
-simulations/          analysis/
+calculations/         properties/
 "어떻게 계산"         "결과 → 물성"                          ← 실행 방식 모름
 ```
 
 두 방향의 무지가 계층을 지킨다.
 
-- workflow는 γ 공식이나 anomaly 판정식을 직접 쓰지 않고 ``analysis``/``adsorption``을 호출만
+- workflow는 γ 공식이나 anomaly 판정식을 직접 쓰지 않고 ``properties``/``adsorption``을 호출만
   한다.
-- ``analysis``는 GPU, batch, OOM을 모른다.
+- ``properties``는 GPU, batch, OOM을 모른다.
 
 특히 :func:`arcas.workflows.wulff_run.run_wulff`의 시그니처에는 ``executor``가 **없다**. Wulff는
 계산이 아니라 γ 결과에 대한 후속 분석이므로, 계산 계층에 의존하면 계층이 뒤집힌다. γ가 없으면
@@ -30,6 +30,7 @@ simulations/          analysis/
 | ``adsorption``    | ``single_point_without_forces`` + ``relaxation`` | clean slab 1회 + 배치마다 relaxation |
 | ``energy_above_hull`` | ``single_point_without_forces`` 또는 ``relaxation`` | **``pbe`` method 전용** (hull이 PBE DFT) |
 | ``relaxation``    | ``relaxation``                   | 범용                        |
+| ``electrocatalysis`` | 없음                          | 저장된 E_ads를 물성으로 변환 |
 """
 
 from arcas.workflows.adsorption_run import (
@@ -45,6 +46,7 @@ from arcas.workflows.energy_above_hull_run import (
     EnergyAboveHullRunResult,
     run_energy_above_hull,
 )
+from arcas.workflows.electrocatalysis_run import run_electrocatalysis
 from arcas.workflows.relaxation_run import RelaxationBatchResult, relax_structures
 from arcas.workflows.surface_energy_run import (
     GammaSurface,
@@ -83,6 +85,7 @@ __all__ = [
     "relax_structures",
     "run_adsorption",
     "run_energy_above_hull",
+    "run_electrocatalysis",
     "run_energy_force_validation",
     "run_surface_energy",
     "run_wulff",

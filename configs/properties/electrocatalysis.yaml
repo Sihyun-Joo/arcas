@@ -1,0 +1,52 @@
+schema_version: 3
+
+electrocatalysis:
+  # 보정값의 문헌 출처가 아직 지정되지 않았으므로 임의의 논문명을 붙이지 않습니다.
+  correction_source: user_provided
+
+  equilibrium_potentials_V:
+    her: 0.0
+    oer_orr: 1.23
+
+  # G_ads = E_ads + G_corr 에 사용하는 흡착종별 자유에너지 보정값입니다.
+  free_energy_corrections_eV:
+    solv:
+      H: 0.24
+      O: 0.07
+      OH: -0.15
+      OOH: 0.19
+    nonsolv:
+      H: 0.24
+      O: 0.07
+      OH: 0.35
+      OOH: 0.44
+
+  # 네 OER 단계의 합이 4*U_eq인지 확인할 때만 사용하는 수치 허용오차입니다.
+  free_energy_sum_tolerance_eV: 1.0e-10
+
+diagram:
+  figure_size_inches: [12.0, 13.0]
+  dpi: 300
+  font_size: 13.0
+  legend_font_size: 13.0
+  # 전체 figure 좌표입니다. 중앙보다 아주 조금 오른쪽·아래에 둡니다.
+  legend_anchor: [0.515, 0.985]
+  # 내려온 legend가 첫 행과 겹치지 않도록 subplot이 사용할 수 있는 위쪽 경계입니다.
+  plot_area_top: 0.94
+  # 인접 상태 사이 거리 중 수평 자유에너지선이 차지하는 비율입니다.
+  state_width_fraction: 0.62
+  # 패널 경계에서 eta/PDS/U_L 설명문까지 띄우는 상대 여백입니다.
+  annotation_margin_fraction: 0.02
+  # 반응 진행 방향에 따라 설명문이 경로를 가리지 않는 기본 위치를 정합니다.
+  annotation_locations:
+    her: upper_left
+    oer: upper_left
+    orr: lower_left
+  # 평형전위 경로에서 전위 결정 단계를 반응 방향 화살표로 강조합니다.
+  pds_arrow:
+    show: true
+    color: red
+    line_width: 2.0
+    head_size: 14.0
+  show_zero_potential: true
+  show_equilibrium_potential: true
