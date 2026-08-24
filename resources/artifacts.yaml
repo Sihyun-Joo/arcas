@@ -60,6 +60,16 @@ artifacts:
     sha256: 076197d71e5ef49c03441f073b45e5763f78f71b093f95b13b83a3b9d60ebc04
     format: PyTorch checkpoint
 
+  sevennet_zero:
+    role: mlip_checkpoint
+    packaged_path: assets/models/sevennet/checkpoint_sevennet_0.pth
+    # sevenn 0.12 wheel에 동봉된 SevenNet-0(11Jul2024) checkpoint 사본이다. 학습 데이터는
+    # MPtrj(무보정 PBE(+U) DFT)이며 multi-modal이 아니므로 method의 modal이 null이다.
+    original_path: /home/users/sihyun/.conda/envs/multi/lib/python3.11/site-packages/sevenn/pretrained_potentials/SevenNet_0__11Jul2024/checkpoint_sevennet_0.pth
+    size_bytes: 10268648
+    sha256: 7052cb42b7b3be42b40b97fa0d21077a48c54b5548948fc4dcf346629f813c36
+    format: PyTorch checkpoint
+
   oc20_adsorbate_reference_energies:
     role: energy_reference_lookup
     packaged_path: assets/lookups/adsorbate_reference_energies.yaml

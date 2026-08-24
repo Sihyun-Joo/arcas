@@ -16,7 +16,7 @@ def test_registry_returns_explicit_immutable_methods() -> None:
 
     registry = CalculationMethodRegistry.from_yaml()
 
-    assert registry.ids == ("mpa", "oc20", "oc20-d3")
+    assert registry.ids == ("mpa", "oc20", "oc20-d3", "zero")
     mpa = registry.get("mpa")
     assert mpa.functional == "pbe"
     assert mpa.modal == "mpa"
@@ -35,6 +35,14 @@ def test_registry_returns_explicit_immutable_methods() -> None:
     assert d3.modal == "oc20"
     assert d3.adsorbate_reference_set_id == "rpbe_d3bj_rhe_refs_v1"
     assert len(registry.source_sha256) == 64
+
+    # HEC energy-force 전용 zero: SevenNet-0은 단일-모달이라 modal이 None이다.
+    zero = registry.get("zero")
+    assert zero.functional == "pbe"
+    assert zero.modal is None
+    assert zero.dispersion is None
+    assert zero.model_artifact_id == "sevennet_zero"
+    assert zero.adsorbate_reference_set_id is None
 
     with pytest.raises(FrozenInstanceError):
         d3.modal = "changed"  # type: ignore[misc]

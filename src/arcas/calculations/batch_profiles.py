@@ -59,7 +59,7 @@ class ExecutionBatchProfile:
     gpu_name: str
     nominal_vram_GB: int
     model_artifact_id: str
-    modal: str
+    modal: str | None
     flash_tp_enabled: bool
     method_id: str
     task: CalculationTask
@@ -173,10 +173,20 @@ class ExecutionBatchProfileRegistry:
                 gpu_profile_id=str(hardware["gpu_profile_id"]),
                 gpu_name=str(hardware["gpu_name"]),
                 nominal_vram_GB=int(hardware["nominal_vram_GB"]),
-                model_artifact_id=str(hardware["model_artifact_id"]),
-                # method 마다 modal 이 다를 수 있다(예: mpa method -> mpa modal). profile 이
-                # 명시하면 그 값을 쓰고, 없으면 hardware 기본값을 쓴다.
-                modal=str(raw.get("modal", hardware["modal"])),
+                # zero(SevenNet-0)처럼 hardware 기본 모델이 아닌 profile은 자기 모델을
+                # 명시한다. 없으면 hardware 기본값을 쓴다.
+                model_artifact_id=str(
+                    raw.get("model_artifact_id", hardware["model_artifact_id"])
+                ),
+                # method 마다 modal 이 다를 수 있다(예: mpa method -> mpa modal).
+                # 여기서 null은 mps_enabled의 null("모름")과 달리 "단일-모달 모델"이라는
+                # 확정값이므로 str()로 감싸 "None" 문자열로 바꾸면 안 된다 (HEC 계획서
+                # 결정 14-④). profile이 명시하면 그 값을, 없으면 hardware 기본값을 쓴다.
+                modal=(
+                    None
+                    if ("modal" in raw and raw["modal"] is None)
+                    else str(raw.get("modal", hardware["modal"]))
+                ),
                 flash_tp_enabled=bool(hardware["flash_tp_enabled"]),
                 method_id=str(raw["method_id"]),
                 task=CalculationTask(str(raw["task"])),
@@ -202,7 +212,7 @@ class ExecutionBatchProfileRegistry:
         *,
         gpu_profile_id: str,
         model_artifact_id: str,
-        modal: str,
+        modal: str | None,
         flash_tp_enabled: bool,
         method_id: str,
         task: CalculationTask | str,

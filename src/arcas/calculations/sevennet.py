@@ -334,10 +334,18 @@ class SevenNetBackend:
         )
 
     def _loader(self, graphs: Sequence[Any], batch_size: int):
-        """입력 순서를 바꾸지 않는 multi-modal PyG DataLoader를 만든다."""
+        """입력 순서를 바꾸지 않는 PyG DataLoader를 만든다.
 
-        from sevenn.train.modal_dataset import SevenNetMultiModalDataset
+        multi-modal checkpoint(omni)는 modal 이름으로 감싼 dataset이 필요하지만,
+        SevenNet-0처럼 modal이 없는 모델에 modal wrapper를 씌우면 forward에서 존재하지
+        않는 modal 분기를 찾는다. 모델 종류에 따라 두 loader를 명시적으로 나눈다.
+        """
+
         from torch_geometric.loader import DataLoader
+
+        if self.method.modal is None:
+            return DataLoader(list(graphs), batch_size=batch_size, shuffle=False)
+        from sevenn.train.modal_dataset import SevenNetMultiModalDataset
 
         dataset = SevenNetMultiModalDataset({self.method.modal: list(graphs)})
         return DataLoader(dataset, batch_size=batch_size, shuffle=False)

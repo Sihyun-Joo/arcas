@@ -49,3 +49,19 @@ calculation_methods:
 
     # 흡착종 기준 에너지를 쓰지 않는 method 이므로 비워 둔다.
     adsorbate_reference_set_id: null
+
+  # HEC bulk energy-force 검증(mptrj-pbe-static protocol) 전용.
+  #
+  # SevenNet-0(11Jul2024)은 MPtrj(무보정 PBE(+U) DFT)를 학습한 단일-모달 모델이라
+  # modal이 없다(null). 흡착 계산에 쓰지 않으므로 reference set도 없다.
+  zero:
+    functional: pbe
+    model_artifact_id: sevennet_zero
+    modal: null
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    adsorbate_reference_set_id: null

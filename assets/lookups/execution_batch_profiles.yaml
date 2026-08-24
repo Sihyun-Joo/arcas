@@ -83,6 +83,24 @@ profiles:
       - {max_natoms_inclusive: 199, value: 12}
       - {max_natoms_inclusive: null, value: 4}
 
+  # --- HEC energy-force 전용 zero (SevenNet-0, 단일-모달) ---
+  # 216원자 HEC bulk에 쓰는 초기값. oc20 force 경로의 natoms bucket을 그대로 계승했고
+  # (216원자는 마지막 bucket=4), 실측 후 갱신한다. modal null은 "단일-모달 모델"이라는
+  # 확정값이다 (HEC 계획서 결정 14-④).
+  - profile_id: rtx6000ada_zero_single_point_with_forces_v1
+    method_id: zero
+    model_artifact_id: sevennet_zero
+    modal: null
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: oc20 with-forces bucket을 SevenNet-0 초기값으로 채택 (2026-08-18)
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
   - profile_id: rtx6000ada_rpbe_d3_single_point_with_forces_v1
     method_id: oc20-d3
     task: single_point_with_forces

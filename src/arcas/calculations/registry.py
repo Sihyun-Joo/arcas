@@ -59,7 +59,8 @@ class CalculationMethod:
     method_id: str
     functional: str
     model_artifact_id: str
-    modal: str
+    # multi-modal checkpoint(omni)의 modal 이름. SevenNet-0처럼 단일-모달 모델은 None이다.
+    modal: str | None
     dispersion: str | None
     d3_damping: str | None
     d3_xc: str | None
@@ -79,8 +80,10 @@ class CalculationMethod:
         text_fields = {
             "functional": self.functional,
             "model_artifact_id": self.model_artifact_id,
-            "modal": self.modal,
         }
+        # 단일-모달 모델(zero)은 modal이 없다. 값이 있으면 비어 있지 않은 문자열이어야 한다.
+        if self.modal is not None:
+            text_fields["modal"] = self.modal
         # 흡착에 쓰지 않는 method(예: bulk EAH 전용 mpa)는 reference set 이 없어도 된다.
         # 값이 있으면 문자열이어야 하고, 비어 있는 문자열은 허용하지 않는다.
         if self.adsorbate_reference_set_id is not None:
