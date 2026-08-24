@@ -280,6 +280,19 @@ configs/     21 YAML          tests/  56 test 파일 · 264 tests
 추가된 공개 기능은 `H/O/OH/OOH E_ads → HER/OER/ORR × solv/nonsolv 과전압 → 결과 YAML +
 3×2 free-energy diagram`이다. 전체 test suite는 `multi` 환경에서 264개가 통과했다.
 
+### 2026-08-18 HEC bulk energy-force 확장 후
+
+```text
+tests/  284 tests 통과 (multi)
+```
+
+Tower VASP가 bulk 구조 DB 계보를 얻었다: method 재편(`oc20`/`oc20-d3`/`mpa`/`zero`),
+`protocol_type` 검증 계약, `mptrj-pbe-ispin1-static` protocol, `source.type=structure_db`
+갈래, BULK 스키마와 `db_pool.py`(재계산-저장 energy 전수 대조 내장), 파일명 traj 어휘
+(`traj_pool.py`·`adsorption_traj_repository.py`). 흡착 경로는 characterization test
+무수정 통과로 보존이 증명됐고 `runtime/`은 diff 0이다. 결정·근거·실측은
+`docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`와 HEC workspace 계획서를 본다.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |
