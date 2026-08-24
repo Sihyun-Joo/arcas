@@ -97,7 +97,9 @@ def _source_result_settings(
 
     energy_force_path = result_directory / "configs/energy_force.yaml"
     energy_force = load_yaml_mapping(energy_force_path)
-    if energy_force.get("schema_version") != 2:
+    # subset은 metrics/report 절만 소비하므로 완료된 v4 결과(schema 2)와 새 결과(3)를
+    # 모두 읽는다. 두 스키마 모두 이 두 절의 구조가 같다.
+    if energy_force.get("schema_version") not in {2, 3}:
         raise ValueError("source result has unsupported energy-force config")
     metrics = energy_force.get("metrics")
     report = energy_force.get("report")

@@ -102,7 +102,7 @@ def copy_tower_vasp_config_snapshots(
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
         "nurion.yaml": config.nurion.source_path,
-        "oc20_rpbe_d3_static.yaml": config.vasp_protocol.source_path,
+        "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
         "calculation_methods.yaml": config.method_registry.source_path,
@@ -400,7 +400,7 @@ def _write_vasp_bundle_config_snapshots(
     )
 
     sources = {
-        "oc20_rpbe_d3_static.yaml": tower_config.vasp_protocol.source_path,
+        "vasp_protocol.yaml": tower_config.vasp_protocol.source_path,
         "execution.yaml": tower_config.calculation_source_path,
         "anomalies.yaml": tower_config.anomaly_source_path,
         "calculation_methods.yaml": tower_config.method_registry.source_path,
@@ -729,7 +729,7 @@ def create_energy_force_vasp_bundle(
             energy_force_config_path=staged_campaign / "configs/energy_force.yaml",
             nurion_config_path=staged_campaign / "configs/nurion_template.yaml",
             vasp_protocol_config_path=(
-                staged_campaign / "configs/oc20_rpbe_d3_static.yaml"
+                staged_campaign / "configs/vasp_protocol.yaml"
             ),
             calculation_config_path=staged_campaign / "configs/execution.yaml",
             anomaly_config_path=staged_campaign / "configs/anomalies.yaml",

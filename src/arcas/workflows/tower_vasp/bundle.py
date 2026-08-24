@@ -329,7 +329,6 @@ def verify_nurion_bundle(
         "configs/bundle_config.yaml",
         "configs/energy_force.yaml",
         "configs/nurion_template.yaml",
-        "configs/oc20_rpbe_d3_static.yaml",
         "configs/execution.yaml",
         "configs/anomalies.yaml",
         "configs/calculation_methods.yaml",
@@ -344,6 +343,19 @@ def verify_nurion_bundle(
     missing = [name for name in required if not (root / name).exists()]
     if missing:
         raise ValueError(f"Tower VASP bundle is missing required paths: {missing}")
+    # protocol snapshot은 2026-08-18부터 관례 이름을 쓰고, 그 전 campaign(v4 결과 등)은
+    # 원본 파일명을 쓴다. 완료된 옛 결과의 재검증(subset export)이 계속 가능해야 하므로
+    # 두 이름 중 정확히 하나를 요구한다.
+    protocol_snapshots = [
+        name
+        for name in ("configs/vasp_protocol.yaml", "configs/oc20_rpbe_d3_static.yaml")
+        if (root / name).is_file()
+    ]
+    if len(protocol_snapshots) != 1:
+        raise ValueError(
+            "Tower VASP bundle requires exactly one VASP protocol snapshot "
+            f"(found: {protocol_snapshots})"
+        )
     checksums = _read_checksum_lines(root)
     actual_files = {
         path.relative_to(root).as_posix() for path in _campaign_files(root)

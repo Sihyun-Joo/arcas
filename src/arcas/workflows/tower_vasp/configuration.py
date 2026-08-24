@@ -184,6 +184,9 @@ class EnergyForceValidationConfig:
     maximum_row_group_uncompressed_bytes: int
     sevennet_method_id: str
     vasp_protocol_id: str
+    # 이 campaign이 사용할 VASP protocol YAML. campaign/pool snapshot 안에서는 관례
+    # 파일명 vasp_protocol.yaml이 우선하므로 값은 개발 환경의 기본 위치를 가리킨다.
+    vasp_protocol_config: str
     comparison_pbc: tuple[bool, bool, bool]
     force_direction_min_norm_eV_A: float
     report: EnergyForceReportConfig
@@ -226,8 +229,28 @@ class EnergyForceValidationConfig:
             raise ValueError("force direction norm threshold must be positive")
         if not self.sevennet_method_id.strip() or not self.vasp_protocol_id.strip():
             raise ValueError("comparison method/protocol IDs cannot be empty")
+        if not str(self.vasp_protocol_config).strip():
+            raise ValueError("comparison.vasp_protocol_config cannot be empty")
         object.__setattr__(self, "trajectory_paths", MappingProxyType(trajectories))
         object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType(targets))
+
+    def resolved_vasp_protocol_path(self) -> Path:
+        """이 campaign의 VASP protocol YAML 경로를 결정론적 2단계 규칙으로 해석한다.
+
+        1순위는 energy_force.yaml 옆의 관례 파일 ``vasp_protocol.yaml``이다 — campaign과
+        pool snapshot이 저장소 상태와 무관하게 자기완결이 되게 한다. 없으면 선언된
+        ``vasp_protocol_config``를 절대경로 또는 기본 config root 기준으로 해석한다.
+        잘못된 파일을 집더라도 로드된 protocol_id와 ``vasp_protocol_id`` 교차검증이
+        이어서 거부하므로 조용히 다른 protocol로 실행되는 일은 없다.
+        """
+
+        sibling = self.source_path.parent / "vasp_protocol.yaml"
+        if sibling.is_file():
+            return sibling
+        candidate = Path(self.vasp_protocol_config).expanduser()
+        if candidate.is_absolute():
+            return candidate
+        return default_config_path(self.vasp_protocol_config)
 
     @property
     def adsorbates(self) -> tuple[str, ...]:
@@ -245,7 +268,7 @@ class EnergyForceValidationConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source_path)
-        if document.get("schema_version") != 2:
+        if document.get("schema_version") != 3:
             raise ValueError("unsupported energy-force config schema_version")
         sections: dict[str, dict[str, Any]] = {}
         for name in ("source", "sampling", "reading", "comparison", "metrics", "report"):
@@ -282,6 +305,7 @@ class EnergyForceValidationConfig:
             ),
             sevennet_method_id=str(sections["comparison"]["sevennet_method_id"]),
             vasp_protocol_id=str(sections["comparison"]["vasp_protocol_id"]),
+            vasp_protocol_config=str(sections["comparison"]["vasp_protocol_config"]),
             comparison_pbc=_pbc_tuple(sections["comparison"]["pbc"], "comparison.pbc"),
             force_direction_min_norm_eV_A=float(
                 sections["metrics"]["force_direction_min_norm_eV_A"]
@@ -295,7 +319,7 @@ class EnergyForceValidationConfig:
         """bundle manifest에 넣을 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "campaign_id": self.campaign_id,
             "source": {
                 "static_structure_path": str(self.static_structure_path),
@@ -318,6 +342,7 @@ class EnergyForceValidationConfig:
             "comparison": {
                 "sevennet_method_id": self.sevennet_method_id,
                 "vasp_protocol_id": self.vasp_protocol_id,
+                "vasp_protocol_config": self.vasp_protocol_config,
                 "pbc": list(self.comparison_pbc),
             },
             "metrics": {
@@ -1022,12 +1047,18 @@ class TowerVaspConfig:
             if anomaly_config_path is None
             else Path(anomaly_config_path).expanduser().resolve()
         )
+        energy_force = EnergyForceValidationConfig.from_yaml(energy_force_config_path)
+        # protocol 경로를 명시하지 않으면 campaign의 energy_force 선언(스냅샷 관례 우선)이
+        # 어느 protocol YAML을 읽을지 결정한다 — HEC 계획서 §4.1의 protocol 선택 입구.
+        vasp_protocol_source = (
+            energy_force.resolved_vasp_protocol_path()
+            if vasp_protocol_config_path is None
+            else Path(vasp_protocol_config_path).expanduser().resolve()
+        )
         return cls(
-            energy_force=EnergyForceValidationConfig.from_yaml(
-                energy_force_config_path
-            ),
+            energy_force=energy_force,
             nurion=NurionConfig.from_yaml(nurion_config_path),
-            vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_config_path),
+            vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_source),
             calculation=CalculationConfig.from_yaml(calculation_source),
             anomaly=AdsorptionAnomalyConfig.from_yaml(anomaly_source),
             method_registry=CalculationMethodRegistry.from_yaml(method_registry_path),
@@ -1064,10 +1095,14 @@ def load_campaign_tower_vasp_config(
     if not nurion_path.is_relative_to(campaign):
         raise ValueError("campaign Nurion config must stay inside the campaign directory")
     config_directory = campaign / "configs"
+    protocol_snapshot = config_directory / "vasp_protocol.yaml"
+    if not protocol_snapshot.is_file():
+        # 2026-08-18 이전 campaign은 protocol snapshot을 원본 파일명으로 저장했다.
+        protocol_snapshot = config_directory / "oc20_rpbe_d3_static.yaml"
     return TowerVaspConfig.from_yaml_paths(
         energy_force_config_path=config_directory / "energy_force.yaml",
         nurion_config_path=nurion_path,
-        vasp_protocol_config_path=config_directory / "oc20_rpbe_d3_static.yaml",
+        vasp_protocol_config_path=protocol_snapshot,
         calculation_config_path=config_directory / "execution.yaml",
         anomaly_config_path=config_directory / "anomalies.yaml",
         method_registry_path=config_directory / "calculation_methods.yaml",

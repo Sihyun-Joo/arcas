@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from arcas.storage import write_atomic_yaml
 from arcas.workflows.tower_vasp.configuration import (
     EnergyForceSubsetConfig,
+    EnergyForceValidationConfig,
     EnergyForceVaspBundleConfig,
     TowerVaspConfig,
 )
@@ -238,3 +240,57 @@ def test_root_config_validates_kpar_pool_divisibility() -> None:
         mptrj_config(KPAR=3)
     with pytest.raises(ValueError, match="not divisible by NCORE"):
         mptrj_config(NCORE=8)
+
+
+def test_vasp_protocol_path_prefers_snapshot_convention(tmp_path) -> None:
+    """protocol 경로 해석의 2단계 규칙을 고정한다.
+
+    snapshot 관례 파일(vasp_protocol.yaml)이 옆에 있으면 campaign이 저장소 상태와
+    무관하게 자기완결로 동작하고, 없으면 선언된 기본 경로를 읽는다. 잘못된 파일을
+    집는 실수는 protocol_id 교차검증이 즉시 거부함도 함께 고정한다.
+    """
+
+    default_config = EnergyForceValidationConfig.from_yaml()
+    # 규칙 2: 관례 파일이 없으면 선언 경로 → 기본 oc20 protocol 파일.
+    assert default_config.resolved_vasp_protocol_path().name == "oc20_rpbe_d3_static.yaml"
+
+    snapshot_directory = tmp_path / "configs"
+    snapshot_directory.mkdir()
+    shutil.copyfile(
+        default_config.source_path, snapshot_directory / "energy_force.yaml"
+    )
+    shutil.copyfile(
+        default_config.resolved_vasp_protocol_path(),
+        snapshot_directory / "vasp_protocol.yaml",
+    )
+    snapshot_config = EnergyForceValidationConfig.from_yaml(
+        snapshot_directory / "energy_force.yaml"
+    )
+    # 규칙 1: 관례 파일이 있으면 선언 경로보다 우선한다.
+    assert (
+        snapshot_config.resolved_vasp_protocol_path()
+        == snapshot_directory / "vasp_protocol.yaml"
+    )
+    loaded = TowerVaspConfig.from_yaml_paths(
+        energy_force_config_path=snapshot_directory / "energy_force.yaml"
+    )
+    assert loaded.vasp_protocol.source_path == snapshot_directory / "vasp_protocol.yaml"
+
+
+def test_energy_force_config_rejects_previous_schema(tmp_path) -> None:
+    """schema 2 energy_force YAML은 조용한 기본값 보충 없이 거부한다.
+
+    2026-08-18 이전 pool/campaign snapshot은 그것을 만든 commit으로만 다룬다는
+    운영 규칙(HEC 계획서 §4.2-1)을 코드가 강제한다.
+    """
+
+    import yaml
+
+    document = yaml.safe_load(
+        EnergyForceValidationConfig.from_yaml().source_path.read_text(encoding="utf-8")
+    )
+    document["schema_version"] = 2
+    old_style = tmp_path / "energy_force.yaml"
+    write_atomic_yaml(old_style, document, replace_existing=False)
+    with pytest.raises(ValueError, match="schema_version"):
+        EnergyForceValidationConfig.from_yaml(old_style)

@@ -1,4 +1,4 @@
-schema_version: 2
+schema_version: 3
 campaign_id: dbv5-h-o-oh-ooh-energy-force-rpbed3-v1
 
 source:
@@ -29,6 +29,8 @@ reading:
 comparison:
   sevennet_method_id: rpbe-d3
   vasp_protocol_id: oc20-rpbe-d3-static-v1
+  # campaign/pool snapshot 안에서는 관례 파일 vasp_protocol.yaml이 우선합니다.
+  vasp_protocol_config: calculations/vasp/oc20_rpbe_d3_static.yaml
   # VASP와 SevenNet이 같은 periodic image를 보도록 비교 복사본만 TTT로 맞춥니다.
   pbc: [true, true, true]
 
