@@ -39,6 +39,7 @@ where = ["src"]
   "configs/structures/bulk.yaml",
   "configs/structures/identity.yaml",
   "configs/structures/orientation.yaml",
+  "configs/structures/equivalence.yaml",
   "configs/structures/slab.yaml",
   "configs/structures/surface_tagging.yaml",
   "configs/structures/termination.yaml",
@@ -59,6 +60,8 @@ where = ["src"]
 ]
 "share/arcas/configs/calculations/vasp" = [
   "configs/calculations/vasp/oc20_rpbe_d3_static.yaml",
+  "configs/calculations/vasp/mptrj_pbe_ispin1_static.yaml",
+  "configs/calculations/vasp/mptrj_pbe_ispin2_static.yaml",
 ]
 "share/arcas/configs/workflows/tower_vasp" = [
   "configs/workflows/tower_vasp/energy_force.yaml",
