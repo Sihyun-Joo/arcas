@@ -1,0 +1,67 @@
+schema_version: 2
+protocol_id: mptrj-pbe-ispin1-static
+# 검증 계약의 범주입니다. vasp_config.py의 _PROTOCOL_TYPE_CONTRACTS 항목과 일치해야 합니다.
+protocol_type: mptrj-pbe-static
+method_id: zero
+
+# SevenNet-0(MPtrj 학습, 무보정 PBE)과 정렬한 HEC216 bulk static protocol입니다.
+# MPRelaxSet과의 대조와 의도적 편차의 실측 근거는 HEC 계획서 §1.3에 있습니다:
+#   - ISMEAR 0/SIGMA 0.05: 이 cell 크기에서 MP가 실제로 적용했을 값 (tetrahedron 자동 전환)
+#   - EDIFF 1e-5(총합): MP의 5e-5/atom(216원자=1.08e-2)보다 의도적으로 엄격 (force 품질)
+#   - ISPIN 1: 유일한 실질 편차 — 짝수 NELECT closed-shell 전제. paired ispin2 protocol로
+#     10개 구조를 대조 실측한다 (계획서 결정 1)
+#   - dispersion 태그 없음: SevenNet-0 학습 데이터가 무보정 MPtrj이기 때문 (계약이 구조적으로 배제)
+incar:
+  SYSTEM: HEC216-mptrj-pbe-ispin1
+  GGA: PE
+  ENCUT: 520.0
+  PREC: Accurate
+  ALGO: Fast
+  EDIFF: 1.0e-5
+  ISMEAR: 0
+  SIGMA: 0.05
+  ISPIN: 1
+  ISYM: 0
+  LREAL: Auto
+  LASPH: true
+  LWAVE: false
+  LCHARG: false
+  ICHARG: 2
+  NELM: 100
+  NELMIN: 4
+  NSW: 0
+  IBRION: -1
+  ISIF: 2
+  LMAXMIX: 6
+  # 누리온 전 큐(40/64/128 rank)에서 (ranks/KPAR) % NCORE == 0을 만족하는 조합.
+  # load 시점 교차검증이 강제한다 (계획서 §5.2).
+  NCORE: 4
+  KPAR: 2
+
+kpoints:
+  # bulk 계약: 세 축 모두 밀도 공식. 18.18 Å HEC cell에서 2×2×2가 된다.
+  grid_mode: isotropic
+  density_multiplier: 40.0
+  vector_norm: infinity
+  minimum_grid: 1
+  centering: Monkhorst-Pack
+
+potcar:
+  family: PBE
+  # MP-like profile: 목록에 없는 원소는 bare fallback 없이 거부된다 (결정 6).
+  setup_profile: mp_like
+  # pymatgen MPRelaxSet mapping과 전수 대조한 HEC 9원소 (2026-08-17 실측).
+  element_variants:
+    Cu: _pv
+    Ag: ""
+    Sn: _d
+    Ge: _d
+    Bi: ""
+    Sb: ""
+    Te: ""
+    Pb: _d
+    Se: ""
+
+input_validation:
+  minimum_abs_cell_volume_A3: 1.0e-8
+  poscar_roundtrip_tolerance_A: 1.0e-8

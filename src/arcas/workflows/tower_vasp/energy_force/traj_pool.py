@@ -157,7 +157,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _reference_definition_sha256(config: ReferencePoolConfig) -> str:
+def reference_definition_sha256(config: ReferencePoolConfig) -> str:
     """SevenNet pool을 바꾸는 값만 묶어 이후 VASP campaign과 분리한다.
 
     이후 VASP 표본 수나 bundle 출력 경로는 이미 계산한 pool을 바꾸지 않습니다. 반대로
@@ -175,26 +175,37 @@ def _reference_definition_sha256(config: ReferencePoolConfig) -> str:
     return text_sha256("\n".join(values))
 
 
-def _require_prepared_source_tree(
+def require_prepared_source_tree(
     campaign_directory: Path,
     tower: TowerVaspConfig,
     config: ReferencePoolConfig,
+    *,
+    orchestrator_source_path: Path | None = None,
 ) -> str:
-    """prepare 이후 ARCAS 계산 source가 바뀌었으면 혼합 campaign을 거부한다."""
+    """prepare 이후 ARCAS 계산 source가 바뀌었으면 혼합 campaign을 거부한다.
+
+    trajectory pool과 구조 DB pool(db_pool)이 같은 검증을 공유한다. orchestrator는
+    pool을 실제로 만든 CLI 파일이며, 호출자가 자기 파일 경로를 넘긴다.
+    """
 
     manifest = load_yaml_mapping(campaign_directory / "manifest.yaml")
     expected = str(manifest.get("source_tree_sha256", ""))
     expected_orchestrator = str(manifest.get("orchestrator_source_sha256", ""))
     expected_definition = str(manifest.get("reference_definition_sha256", ""))
     actual, _ = calculate_arcas_source_tree_fingerprint(tower)
-    actual_orchestrator = file_sha256(Path(__file__).resolve())
+    orchestrator = (
+        Path(__file__).resolve()
+        if orchestrator_source_path is None
+        else Path(orchestrator_source_path).resolve()
+    )
+    actual_orchestrator = file_sha256(orchestrator)
     if (
         not expected
         or actual != expected
         or not expected_orchestrator
         or actual_orchestrator != expected_orchestrator
         or not expected_definition
-        or _reference_definition_sha256(config) != expected_definition
+        or reference_definition_sha256(config) != expected_definition
     ):
         raise RuntimeError(
             "ARCAS source changed after reference-pool preparation; "
@@ -282,7 +293,7 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
         "comparison_pbc": list(tower.energy_force.comparison_pbc),
         "sevennet_method_id": tower.energy_force.sevennet_method_id,
         "source_tree_sha256": starting_source_hash,
-        "reference_definition_sha256": _reference_definition_sha256(config),
+        "reference_definition_sha256": reference_definition_sha256(config),
         "reference_pool_config_sha256": file_sha256(config.source_path),
         "orchestrator_source_sha256": file_sha256(Path(__file__).resolve()),
     }
@@ -301,7 +312,7 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
     repository = VaspValidationRepository.open_existing(
         config.reference_pool_campaign
     )
-    _require_prepared_source_tree(config.reference_pool_campaign, tower, config)
+    require_prepared_source_tree(config.reference_pool_campaign, tower, config)
     all_rows = repository.read_prepared_frames().to_pylist()
     expected_total = sum(tower.energy_force.datapoints_per_adsorbate.values())
     if len(all_rows) != expected_total:
@@ -357,7 +368,7 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
     actual_frame_ids = {str(row["frame_id"]) for row in result_rows}
     if actual_frame_ids != expected_frame_ids:
         raise RuntimeError("SevenNet shard output frame IDs do not match its input")
-    _require_prepared_source_tree(config.reference_pool_campaign, tower, config)
+    require_prepared_source_tree(config.reference_pool_campaign, tower, config)
     written = repository.write_sevennet_results(part_name, result_rows)
     write_atomic_yaml(
         config.reference_pool_campaign
@@ -375,8 +386,16 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
     return written
 
 
-def submit_gpu_shards(config: ReferencePoolConfig) -> str:
-    """준비된 pool에 대해 GPU 1장짜리 Slurm array 두 task만 제출한다."""
+def submit_gpu_shards(
+    config: ReferencePoolConfig,
+    *,
+    pool_script_path: Path | None = None,
+) -> str:
+    """준비된 pool에 대해 GPU 1장짜리 Slurm array task를 제출한다.
+
+    ``pool_script_path``는 Slurm이 실행할 pool CLI 파일이다. trajectory pool은 이
+    파일 자신, 구조 DB pool은 db_pool.py를 넘긴다.
+    """
 
     VaspValidationRepository.open_existing(config.reference_pool_campaign)
     config.log_directory.mkdir(parents=True, exist_ok=True)
@@ -388,7 +407,12 @@ def submit_gpu_shards(config: ReferencePoolConfig) -> str:
             f"ARCAS_PROJECT_ROOT={config.arcas_project_root}",
             f"ARCAS_PYTHON_BIN={config.python_executable}",
             f"ARCAS_POOL_CONFIG={config.source_path}",
-            f"ARCAS_POOL_SCRIPT={Path(__file__).resolve()}",
+            "ARCAS_POOL_SCRIPT="
+            + str(
+                Path(__file__).resolve()
+                if pool_script_path is None
+                else Path(pool_script_path).resolve()
+            ),
         )
     )
     completed = subprocess.run(

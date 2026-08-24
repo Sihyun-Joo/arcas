@@ -190,6 +190,10 @@ class EnergyForceValidationConfig:
     maximum_row_group_uncompressed_bytes: int | None
     # --- structure_db 갈래 필드 (adsorption_trajectory에서는 존재 금지) ---
     structure_db_path: Path | None
+    # DB row의 kvp에서 frame ID·구조 hash·그룹 라벨·저장 energy를 읽을 키 이름들.
+    # HEC 전용 키 이름이 코드에 박히지 않도록 전부 YAML이 선언한다 (대원칙 [3]).
+    frame_id_key: str | None
+    structure_hash_key: str | None
     source_label_key: str | None
     stored_energy_key: str | None
     # 재계산 SevenNet energy와 DB 저장 스칼라의 전수 대조 허용오차. 목적은 구조
@@ -234,6 +238,8 @@ class EnergyForceValidationConfig:
 
         forbidden = {
             "structure_db_path": self.structure_db_path,
+            "frame_id_key": self.frame_id_key,
+            "structure_hash_key": self.structure_hash_key,
             "source_label_key": self.source_label_key,
             "stored_energy_key": self.stored_energy_key,
             "stored_energy_tolerance_eV": self.stored_energy_tolerance_eV,
@@ -301,6 +307,8 @@ class EnergyForceValidationConfig:
         if self.structure_db_path is None:
             raise ValueError("structure_db source requires db_path")
         for name, value in (
+            ("frame_id_key", self.frame_id_key),
+            ("structure_hash_key", self.structure_hash_key),
             ("source_label_key", self.source_label_key),
             ("stored_energy_key", self.stored_energy_key),
         ):
@@ -429,6 +437,8 @@ class EnergyForceValidationConfig:
                 structure_db_path=Path(
                     str(sections["source"]["db_path"])
                 ).expanduser(),
+                frame_id_key=str(sections["source"]["frame_id_key"]),
+                structure_hash_key=str(sections["source"]["structure_hash_key"]),
                 source_label_key=str(sections["source"]["source_label_key"]),
                 stored_energy_key=str(sections["source"]["stored_energy_key"]),
                 stored_energy_tolerance_eV=float(
@@ -467,6 +477,8 @@ class EnergyForceValidationConfig:
                 sections["reading"]["maximum_row_group_uncompressed_bytes"]
             ),
             structure_db_path=None,
+            frame_id_key=None,
+            structure_hash_key=None,
             source_label_key=None,
             stored_energy_key=None,
             stored_energy_tolerance_eV=None,
@@ -481,6 +493,8 @@ class EnergyForceValidationConfig:
             source: dict[str, Any] = {
                 "type": self.source_type,
                 "db_path": str(self.structure_db_path),
+                "frame_id_key": self.frame_id_key,
+                "structure_hash_key": self.structure_hash_key,
                 "source_label_key": self.source_label_key,
                 "stored_energy_key": self.stored_energy_key,
                 "stored_energy_tolerance_eV": self.stored_energy_tolerance_eV,

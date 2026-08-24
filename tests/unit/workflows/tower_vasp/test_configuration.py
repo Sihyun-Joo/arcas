@@ -310,6 +310,8 @@ def _structure_db_energy_force_document() -> dict:
         "source": {
             "type": "structure_db",
             "db_path": "/tmp/hec_dft15000.db",
+            "frame_id_key": "dataset_id",
+            "structure_hash_key": "structure_hash",
             "source_label_key": "candidate_source",
             "stored_energy_key": "sevennet_total_energy_eV",
             "stored_energy_tolerance_eV": 5.0e-3,
