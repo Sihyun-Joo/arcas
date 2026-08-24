@@ -183,7 +183,7 @@ def write_worker_pbs_script(
                 for value in (
                     str(Path(python_executable).resolve()),
                     "-m",
-                    "arcas.workflows.tower_vasp.runtime.entrypoint",
+                    "arcas.workflows.tower_vasp.entrypoint",
                     "_worker",
                     str(Path(campaign_directory).resolve()),
                     worker_id,
@@ -255,7 +255,7 @@ def write_controller_pbs_script(
                 for value in (
                     str(Path(python_executable).resolve()),
                     "-m",
-                    "arcas.workflows.tower_vasp.runtime.entrypoint",
+                    "arcas.workflows.tower_vasp.entrypoint",
                     "_controller",
                     str(Path(campaign_directory).resolve()),
                 )

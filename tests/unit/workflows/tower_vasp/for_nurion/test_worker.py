@@ -18,11 +18,11 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
     build_vasp_task_rows,
 )
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.runtime.task_queue import (
+from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
-import arcas.workflows.tower_vasp.runtime.worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
 
 
 def _frame() -> ReconstructedAdsorptionFrame:

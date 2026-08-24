@@ -360,7 +360,7 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
 def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     """입력 task table을 file queue에 정확히 한 번 등록한다."""
 
-    from arcas.workflows.tower_vasp.runtime.task_queue import (
+    from arcas.workflows.tower_vasp.for_nurion.task_queue import (
         TowerVaspFileQueue,
         TowerVaspTaskReference,
     )
@@ -386,11 +386,11 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
 def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
     """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다."""
 
-    from arcas.workflows.tower_vasp.runtime.controller import (
+    from arcas.workflows.tower_vasp.for_nurion.controller import (
         make_tower_vasp_job_name,
         select_nurion_controller_queue,
     )
-    from arcas.workflows.tower_vasp.runtime.pbs import (
+    from arcas.workflows.tower_vasp.for_nurion.pbs import (
         query_nurion_jobs,
         submit_nurion_job,
         write_controller_pbs_script,
@@ -525,14 +525,14 @@ def resume_energy_force_validation_campaign(
     실패로 확정합니다. 기존 source/config/runtime snapshot은 수정하지 않습니다.
     """
 
-    from arcas.workflows.tower_vasp.runtime.controller import (
+    from arcas.workflows.tower_vasp.for_nurion.controller import (
         _submit_next_controller,
         _write_recovered_claim_failures,
         make_tower_vasp_job_name,
         select_nurion_controller_queue,
     )
-    from arcas.workflows.tower_vasp.runtime.pbs import query_nurion_jobs
-    from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+    from arcas.workflows.tower_vasp.for_nurion.pbs import query_nurion_jobs
+    from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
 
     if expired_claim_action not in {"retry", "fail"}:
         raise ValueError("expired_claim_action must be 'retry' or 'fail'")

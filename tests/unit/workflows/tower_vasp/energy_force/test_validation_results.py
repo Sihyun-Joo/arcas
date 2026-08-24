@@ -11,7 +11,7 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.runtime.task_queue import (
+from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )

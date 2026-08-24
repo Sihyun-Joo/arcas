@@ -5,14 +5,14 @@ import shutil
 import pytest
 import yaml
 
-import arcas.workflows.tower_vasp.runtime.submission as energy_force_run
-import arcas.workflows.tower_vasp.runtime.pbs as tower_vasp_pbs
+import arcas.workflows.tower_vasp.for_nurion.submission as energy_force_run
+import arcas.workflows.tower_vasp.for_nurion.pbs as tower_vasp_pbs
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import NurionConfig, TowerVaspConfig
-from arcas.workflows.tower_vasp.runtime.controller import make_tower_vasp_job_name
-from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
+from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
 
 
 def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
@@ -315,7 +315,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
         lambda *args: (2, config, generation_runtime),
     )
     monkeypatch.setattr(tower_vasp_pbs, "query_nurion_jobs", lambda *a, **k: ())
-    import arcas.workflows.tower_vasp.runtime.controller as controller
+    import arcas.workflows.tower_vasp.for_nurion.controller as controller
 
     monkeypatch.setattr(
         controller,

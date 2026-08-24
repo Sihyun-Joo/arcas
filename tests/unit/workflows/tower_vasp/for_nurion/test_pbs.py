@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from arcas.workflows.tower_vasp.runtime.pbs import (
+from arcas.workflows.tower_vasp.for_nurion.pbs import (
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.runtime.controller import make_tower_vasp_job_name
+from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
 
 
 def _executable(path: Path, body: str) -> Path:

@@ -27,7 +27,7 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
 )
-from arcas.workflows.tower_vasp.runtime.task_queue import (
+from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )

@@ -433,8 +433,8 @@ structures/orientation.py:30            ReductionResult
 properties/stability.py:36              ReferencePhase
 calculations/batch_profiles.py:18       default_execution_profile_path
 calculations/sevennet.py:18             default_artifact_manifest_path
-workflows/tower_vasp/runtime/pbs.py            cancel_nurion_job
-workflows/tower_vasp/runtime/worker.py         TowerVaspWorkerError
+workflows/tower_vasp/for_nurion/pbs.py         cancel_nurion_job
+workflows/tower_vasp/for_nurion/worker.py      TowerVaspWorkerError
 ```
 
 `equivalence.py`(959줄)의 3개는 legacy 로직을 옮기며 딸려온 헬퍼일 가능성이 높다.
@@ -466,7 +466,7 @@ resources/schemas  resources/templates
 
 ```text
 workflows/tower_vasp/energy_force/         선택·준비·ReferencePool·결과 정리
-workflows/tower_vasp/runtime/              제출·controller·worker·queue·PBS
+workflows/tower_vasp/for_nurion/           제출·controller·worker·queue·PBS (구 runtime/, 2026-08-18 개명)
 ```
 
 Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.py` 검토는 이 작업 범위에

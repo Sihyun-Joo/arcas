@@ -15,16 +15,16 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.runtime.submission import (
+from arcas.workflows.tower_vasp.for_nurion.submission import (
     resume_energy_force_validation_campaign,
     run_energy_force_validation,
     submit_energy_force_validation_campaign,
 )
-from arcas.workflows.tower_vasp.runtime.controller import (
+from arcas.workflows.tower_vasp.for_nurion.controller import (
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
 )
-from arcas.workflows.tower_vasp.runtime.worker import run_tower_vasp_worker
+from arcas.workflows.tower_vasp.for_nurion.worker import run_tower_vasp_worker
 
 
 def main(argv: list[str] | None = None) -> int:

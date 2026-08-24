@@ -19,13 +19,13 @@ from arcas.workflows.tower_vasp.configuration import (
     load_campaign_runtime_snapshot,
     pbs_walltime_seconds,
 )
-from arcas.workflows.tower_vasp.runtime.pbs import (
+from arcas.workflows.tower_vasp.for_nurion.pbs import (
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
 
 
 def _write_recovered_claim_failures(

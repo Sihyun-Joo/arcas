@@ -3,17 +3,17 @@ from __future__ import annotations
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.runtime.controller import (
+from arcas.workflows.tower_vasp.for_nurion.controller import (
     _write_recovered_claim_failures,
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
     select_nurion_worker_queue,
 )
-from arcas.workflows.tower_vasp.runtime.task_queue import (
+from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
-import arcas.workflows.tower_vasp.runtime.controller as tower_vasp_controller
+import arcas.workflows.tower_vasp.for_nurion.controller as tower_vasp_controller
 import yaml
 
 

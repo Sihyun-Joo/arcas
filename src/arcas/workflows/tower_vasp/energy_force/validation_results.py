@@ -24,7 +24,7 @@ from arcas.workflows.tower_vasp.configuration import (
     EnergyForceReportConfig,
     TowerVaspConfig,
 )
-from arcas.workflows.tower_vasp.runtime.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
 
 
 

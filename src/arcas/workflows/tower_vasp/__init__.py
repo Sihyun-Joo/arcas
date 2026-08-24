@@ -9,7 +9,7 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.result_subset import (
     export_energy_force_subset,
 )
-from arcas.workflows.tower_vasp.runtime.submission import (
+from arcas.workflows.tower_vasp.for_nurion.submission import (
     run_energy_force_validation,
 )
 

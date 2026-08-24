@@ -389,9 +389,9 @@ src/arcas/workflows/tower_vasp/
 │   ├── preparation.py
 │   ├── traj_pool.py
 │   └── validation_results.py
-└── runtime/
+├── entrypoint.py            (2026-08-18 루트 승격 — 전체의 문, 서브패키지 단방향 회복)
+└── for_nurion/              (구 runtime/, 2026-08-18 개명 — 다른 HPC는 for_<hpc>로 병렬 확장)
     ├── __init__.py
-    ├── entrypoint.py
     ├── submission.py
     ├── controller.py
     ├── worker.py
@@ -404,7 +404,7 @@ src/arcas/workflows/tower_vasp/
 - `configuration.py`: YAML을 frozen config 객체로 한 번 읽는다.
 - `bundle.py`: archive 생성·해제·hash·Git identity 검증만 담당한다.
 - `energy_force/`: energy/force validation에만 필요한 선택·준비·결과 정리를 담당한다.
-- `runtime/`: 모드와 무관한 누리온 제출·controller·worker·queue·PBS 실행을 담당한다.
+- `for_nurion/`: 모드와 무관한 누리온 제출·controller·worker·queue·PBS 실행을 담당한다 (구 `runtime/`).
 - `storage/vasp_validation_repository.py`: Parquet schema와 campaign 저장/조회 계약을 담당한다.
 - `calculations/vasp/`: INCAR/KPOINTS/POTCAR/POSCAR와 VASP 입출력의 물리 로직을 담당한다.
 
@@ -552,7 +552,7 @@ Bundle 생성은 일부 표본만 검사하지 않고 pool 전체를 읽어 다�
 │   ├── prepare_manifest.yaml
 │   ├── input_hashes.yaml
 │   └── arcas_source_files.yaml
-└── runtime/
+└── for_nurion/
 ```
 
 `runtime/` 아래 queue와 PBS 생성물은 누리온에서 생긴다. 과거 prototype의
