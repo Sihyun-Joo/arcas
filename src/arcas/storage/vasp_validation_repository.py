@@ -83,6 +83,40 @@ PREPARED_FRAME_SCHEMA = pa.schema(
     metadata={b"schema_name": b"arcas_tower_vasp_prepared_frames_v1"},
 )
 
+# HEC 계획서 §4.3 A2-lite: bulk 구조 DB 입구 전용 스키마. 흡착 전용 컬럼(anomaly,
+# surface/adsorbate, trajectory provenance)이 존재하지 않고, bulk는 단일 기하이므로
+# 좌표를 comparison 1벌만 저장한다. worker/finalize가 공유하는 7개 컬럼(frame_id,
+# atomic_numbers, atom_indices, tags, comparison_positions/cell/pbc)의 이름과 타입은
+# 흡착 스키마와 동일해 structure_from_prepared_frame_row를 그대로 재사용한다.
+BULK_PREPARED_FRAME_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        # 표본 quota·metric·plot의 그룹 라벨. HEC에서는 원본 DB의 candidate_source
+        # (production_mc/bridge_mc/random_poscar)를 담는다 (계획서 결정 8).
+        ("source_label", pa.string()),
+        ("db_row_id", pa.int64()),
+        ("structure_hash", pa.string()),
+        ("atomic_numbers", _LIST_I16),
+        ("atom_indices", _LIST_I32),
+        ("tags", _LIST_I8),
+        ("comparison_positions_A", _LIST_F64),
+        ("comparison_cell_A", _LIST_F64),
+        ("comparison_pbc", _LIST_BOOL),
+        ("source_to_comparison_cell_basis_permutation", _LIST_I8),
+        ("primary_parity_included", pa.bool_()),
+        # 원본 DB에 저장돼 있던 SevenNet 스칼라. 재계산 energy와의 전수 대조 근거를
+        # pool 안에 보존한다 (계획서 결정 10).
+        ("stored_sevennet_total_energy_eV", pa.float64()),
+        ("source_db_path", pa.string()),
+        ("source_db_file_size", pa.int64()),
+        ("source_db_file_mtime_ns", pa.int64()),
+        ("source_db_num_rows", pa.int64()),
+        ("comparison_content_sha256", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_bulk_prepared_frames_v1"},
+)
+
 SEVENNET_RESULT_SCHEMA = pa.schema(
     [
         ("campaign_id", pa.string()),
@@ -306,21 +340,45 @@ class VaspValidationRepository:
         "runtime",
     )
 
+    _STRUCTURE_SOURCES = ("adsorption_trajectory", "structure_db")
+
     def __init__(
         self,
         campaign_directory: Path,
         *,
         prepared_frames_directory: str,
         vasp_tasks_directory: str,
+        structure_source: str = "adsorption_trajectory",
     ) -> None:
-        """이미 검증되거나 생성된 campaign root 경로를 보관한다."""
+        """이미 검증되거나 생성된 campaign root 경로와 입구 스키마 종류를 보관한다.
 
+        prepared frame 스키마는 구조의 출처(흡착 trajectory / 구조 DB)에 따라 다르고,
+        선택은 기존 current/legacy 입력 layout 선택과 같은 패턴으로 open/create 시
+        한 번만 일어난다 — 이후 코드에 스키마 분기가 퍼지지 않는다 (HEC 계획서 §4.3-1).
+        """
+
+        if structure_source not in self._STRUCTURE_SOURCES:
+            raise ValueError(
+                f"unsupported structure_source: {structure_source!r} "
+                f"(supported: {list(self._STRUCTURE_SOURCES)})"
+            )
         self.campaign_directory = campaign_directory
         self._prepared_frames_directory = prepared_frames_directory
         self._vasp_tasks_directory = vasp_tasks_directory
+        self.structure_source = structure_source
+        self._prepared_frame_schema = (
+            BULK_PREPARED_FRAME_SCHEMA
+            if structure_source == "structure_db"
+            else PREPARED_FRAME_SCHEMA
+        )
 
     @classmethod
-    def create_new(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
+    def create_new(
+        cls,
+        campaign_directory: str | Path,
+        *,
+        structure_source: str = "adsorption_trajectory",
+    ) -> "VaspValidationRepository":
         """새 빈 campaign root와 고정 하위 directory를 한 번 만든다."""
 
         root = Path(campaign_directory).expanduser().resolve()
@@ -333,6 +391,7 @@ class VaspValidationRepository:
             root,
             prepared_frames_directory="inputs/prepared_frames",
             vasp_tasks_directory="inputs/vasp_tasks",
+            structure_source=structure_source,
         )
 
     @classmethod
@@ -381,6 +440,11 @@ class VaspValidationRepository:
             vasp_tasks_directory=(
                 "inputs/vasp_tasks" if current_layout else "inputs/tasks"
             ),
+            # 2026-08-18 이전 pool/campaign manifest에는 이 필드가 없고 전부 흡착
+            # trajectory 출처였으므로 부재를 흡착으로 해석한다.
+            structure_source=str(
+                document.get("structure_source", "adsorption_trajectory")
+            ),
         )
 
     @staticmethod
@@ -421,7 +485,10 @@ class VaspValidationRepository:
         """복원·comparison provenance frame row를 새 input part로 쓴다."""
 
         return self._write(
-            self._prepared_frames_directory, PREPARED_FRAME_SCHEMA, part_name, rows
+            self._prepared_frames_directory,
+            self._prepared_frame_schema,
+            part_name,
+            rows,
         )
 
     def read_prepared_frames(self) -> pa.Table:
@@ -429,7 +496,7 @@ class VaspValidationRepository:
 
         return read_dataset(
             self.campaign_directory / self._prepared_frames_directory,
-            PREPARED_FRAME_SCHEMA,
+            self._prepared_frame_schema,
         )
 
     def read_prepared_frame(
@@ -451,7 +518,7 @@ class VaspValidationRepository:
         part = (self.campaign_directory / relative).resolve()
         if not part.is_relative_to(directory) or not part.is_file():
             raise FileNotFoundError(f"prepared-frame part is outside/missing: {relative}")
-        table = pq.read_table(part, schema=PREPARED_FRAME_SCHEMA)
+        table = pq.read_table(part, schema=self._prepared_frame_schema)
         selected = table.filter(pc.equal(table["frame_id"], frame_id))
         if selected.num_rows != 1:
             raise ValueError(
