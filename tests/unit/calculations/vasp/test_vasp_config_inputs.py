@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
 import pytest
@@ -124,3 +124,61 @@ def test_vasp_writer_refuses_nonempty_directory(tmp_path) -> None:
             source_to_comparison_cell_basis_permutation=(0, 1, 2),
         )
 
+
+
+def test_vasp_protocol_rejects_contract_violations() -> None:
+    """현행 oc20 protocol 검증의 거부 동작을 리팩터 전에 고정한다 (Phase 1 characterization).
+
+    Phase 1에서 하드코딩 가드를 protocol_type 계약 조회로 옮긴 뒤에도 같은 입력이
+    같은 이유로 거부되어야 흡착 경로의 동작 보존이 증명된다.
+    """
+
+    protocol = VaspProtocolConfig.from_yaml()
+    base_incar = dict(protocol.incar)
+
+    with pytest.raises(ValueError, match="unsupported INCAR tags"):
+        replace(protocol, incar={**base_incar, "ALGO": "Fast"})
+    with pytest.raises(ValueError, match="missing required INCAR tags"):
+        replace(protocol, incar={k: v for k, v in base_incar.items() if k != "NELM"})
+    with pytest.raises(ValueError, match="RPBE-D3"):
+        replace(protocol, incar={**base_incar, "GGA": "PE"})
+    with pytest.raises(ValueError, match="RPBE-D3"):
+        replace(protocol, incar={**base_incar, "IVDW": 11})
+    with pytest.raises(ValueError, match="static"):
+        replace(protocol, incar={**base_incar, "NSW": 3})
+    with pytest.raises(ValueError, match="minimal"):
+        replace(protocol, potcar_setup_profile="mp_like")
+    with pytest.raises(ValueError, match="Monkhorst-Pack"):
+        replace(protocol, kpoint_centering="Gamma")
+    with pytest.raises(ValueError, match="infinity"):
+        replace(protocol, kpoint_vector_norm="euclidean")
+
+
+def test_surface_kpoint_grid_keeps_z_one_for_large_cubic_cell(tmp_path) -> None:
+    """표면 공식이 큰 정육면체 cell에서도 z=1을 유지함을 고정한다 (Phase 1 characterization).
+
+    18.18 Å cell은 round(40/18.18)=2라 in-plane grid가 2이고, 현행 oc20 계약은 z를 항상
+    1로 둔다. Phase 1의 grid_mode 일반화 뒤에도 surface 경로는 정확히 이 값을 유지해야
+    하고, 새 isotropic 경로만 z에도 공식을 적용해 (2,2,2)를 만들게 된다.
+    """
+
+    protocol = VaspProtocolConfig.from_yaml()
+    potcar_root = tmp_path / "potpaw_PBE"
+    _write_fake_potcar(potcar_root, "H")
+    snapshot = build_potcar_snapshot(["H"], protocol, potcar_root=potcar_root)
+    structure = AtomicStructure(
+        Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=[18.18, 18.18, 18.18], pbc=True),
+        structure_id="frame-cube",
+    )
+    directory = tmp_path / "calculation"
+    directory.mkdir()
+    write_vasp_single_point_inputs(
+        structure,
+        directory,
+        protocol,
+        potcar_root=potcar_root,
+        potcar_snapshot=snapshot,
+        source_to_comparison_cell_basis_permutation=(0, 1, 2),
+    )
+
+    assert "2 2 1" in (directory / "KPOINTS").read_text()

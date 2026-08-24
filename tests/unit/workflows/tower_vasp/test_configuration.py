@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
@@ -148,3 +148,29 @@ def test_energy_force_subset_config_rejects_invalid_axis_limits(tmp_path) -> Non
 
     with pytest.raises(ValueError, match="minimum < maximum"):
         EnergyForceSubsetConfig.from_yaml(path)
+
+
+def test_root_config_rejects_cross_validation_mismatches() -> None:
+    """method↔protocol·NCORE·PBC 교차검증의 거부 동작을 리팩터 전에 고정한다 (Phase 1).
+
+    Phase 1에서 rpbe-d3 하드코딩 가드가 protocol_type 계약 조회로 바뀐 뒤에도 같은
+    입력이 같은 이유로 거부되어야 한다. 기본 YAML을 실제로 읽고 dataclasses.replace로
+    한 필드씩만 바꿔, 임시 YAML 없이 현행 거부 경로 전부를 공개 계약으로 고정한다.
+    """
+
+    config = TowerVaspConfig.from_yaml_paths()
+    protocol = config.vasp_protocol
+
+    with pytest.raises(ValueError, match="method_id do not match"):
+        replace(config, vasp_protocol=replace(protocol, method_id="rpbe"))
+    with pytest.raises(ValueError, match="does not match loaded protocol"):
+        replace(config, vasp_protocol=replace(protocol, protocol_id="oc20-unknown"))
+    with pytest.raises(ValueError, match="not divisible by NCORE"):
+        replace(
+            config,
+            vasp_protocol=replace(protocol, incar={**dict(protocol.incar), "NCORE": 7}),
+        )
+    with pytest.raises(ValueError, match="source_pbc"):
+        replace(config.energy_force, source_pbc=(True, True, True))
+    with pytest.raises(ValueError, match="comparison pbc"):
+        replace(config.energy_force, comparison_pbc=(True, True, False))
