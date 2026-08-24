@@ -387,7 +387,7 @@ src/arcas/workflows/tower_vasp/
 │   ├── __init__.py
 │   ├── frame_sampling.py
 │   ├── preparation.py
-│   ├── reference_pool.py
+│   ├── traj_pool.py
 │   └── validation_results.py
 └── runtime/
     ├── __init__.py
@@ -437,7 +437,7 @@ public workflows
 - 동일 입력과 seed에서는 같은 frame ID와 순서를 반환한다.
 - anomaly frame은 primary parity 대상에서 제외한다.
 
-### `energy_force/reference_pool.py`
+### `energy_force/traj_pool.py` (구 reference_pool.py, 2026-08-18 개명)
 
 - trajectory에서 대규모 SevenNet reference pool을 만드는 기능을 보존한다.
 - 현재 12,000개 pool은 이미 만들어졌으므로 bundle 준비 단계에서 재계산하지 않는다.

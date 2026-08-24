@@ -385,7 +385,7 @@ unexpected = set(prepared[0]) - set(schema.names)   # 모르는 열만 오류
 ```text
 build/lib/arcas/**   88 파일 · 1.1 MB   ← src 의 구버전 사본
   build/lib/arcas/storage/dbv5_adsorption_trajectory_repository.py   ← src 에 없는 옛 이름
-  src/arcas/storage/adsorption_trajectory_repository.py              ← 현재 이름
+  src/arcas/storage/adsorption_traj_repository.py                    ← 현재 이름 (2026-08-18 traj 축약 개명)
 ```
 
 `.gitignore`에 있어 **저장소는 깨끗하다**(추적 중인 쓰레기 0건). 문제는 로컬 검색이다 —
@@ -399,7 +399,8 @@ rm -rf build/ && find . -name __pycache__ -type d -exec rm -rf {} +
 
 ### [x] 2. Tower VASP ReferencePool 배선과 책임 분리 — 2026-08-13 처리
 
-기존 미배선 파일은 `workflows/tower_vasp/energy_force/reference_pool.py`로 편입했다.
+기존 미배선 파일은 `workflows/tower_vasp/energy_force/reference_pool.py`로 편입했다
+(2026-08-18에 `traj_pool.py`로 개명 — 파일명 어휘 traj 통일, HEC 계획서 결정 12).
 ReferencePool 생성·GPU shard 계산만 소유하며, bundle 생성과 누리온 제출은 각각
 `energy_force/preparation.py`, `runtime/submission.py`가 담당한다. 일반 사용자는
 `arcas.workflows`의 공개 함수만 호출한다.

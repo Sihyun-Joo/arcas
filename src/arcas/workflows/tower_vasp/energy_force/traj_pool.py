@@ -22,7 +22,7 @@ import pyarrow.parquet as pq
 from arcas.calculations.execution import CalculationExecutor
 from arcas.config import file_sha256, load_yaml_mapping, text_sha256
 from arcas.storage import write_atomic_yaml
-from arcas.storage.adsorption_trajectory_repository import (
+from arcas.storage.adsorption_traj_repository import (
     AdsorptionTrajectoryRepository,
 )
 from arcas.storage.vasp_validation_repository import (

@@ -7,7 +7,7 @@ import numpy as np
 from ase import Atoms
 
 from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
-from arcas.storage.adsorption_trajectory_repository import ReconstructedAdsorptionFrame
+from arcas.storage.adsorption_traj_repository import ReconstructedAdsorptionFrame
 from arcas.storage.fingerprints import atoms_fingerprint
 from arcas.structures.base import AtomicStructure
 from arcas.workflows.tower_vasp.energy_force.frame_sampling import (

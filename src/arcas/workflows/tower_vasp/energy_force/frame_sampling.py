@@ -15,7 +15,7 @@ from arcas.adsorption.anomalies import (
 )
 from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
 from arcas.config.checksums import text_sha256
-from arcas.storage.adsorption_trajectory_repository import (
+from arcas.storage.adsorption_traj_repository import (
     AdsorptionTrajectoryRepository,
     ReconstructedAdsorptionFrame,
 )

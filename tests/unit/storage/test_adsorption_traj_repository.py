@@ -4,7 +4,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from arcas.storage.adsorption_trajectory_repository import (
+from arcas.storage.adsorption_traj_repository import (
     AdsorptionTrajectoryRepository,
 )
 

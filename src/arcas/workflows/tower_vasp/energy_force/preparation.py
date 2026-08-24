@@ -21,7 +21,7 @@ from arcas.calculations.calculation_identifiers import (
 from arcas.calculations.vasp.vasp_inputs import make_right_handed_cell_copy
 from arcas.config import file_sha256, load_yaml_mapping, text_sha256
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
-from arcas.storage.adsorption_trajectory_repository import ReconstructedAdsorptionFrame
+from arcas.storage.adsorption_traj_repository import ReconstructedAdsorptionFrame
 from arcas.storage.vasp_validation_repository import (
     VaspValidationRepository,
     structure_from_prepared_frame_row,

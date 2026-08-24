@@ -17,7 +17,7 @@ from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.storage.fingerprints import atoms_fingerprint
-from arcas.storage.adsorption_trajectory_repository import (
+from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
 )
 from arcas.structures.base import AtomicStructure

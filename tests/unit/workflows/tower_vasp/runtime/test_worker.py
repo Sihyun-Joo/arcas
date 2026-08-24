@@ -8,7 +8,7 @@ from ase import Atoms
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.calculations.vasp.vasp_results import VaspProcessResult
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
-from arcas.storage.adsorption_trajectory_repository import (
+from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
 )
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
