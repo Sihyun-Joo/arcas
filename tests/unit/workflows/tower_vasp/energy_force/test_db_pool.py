@@ -12,7 +12,7 @@ from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import EnergyForceValidationConfig
 import arcas.workflows.tower_vasp.energy_force.db_pool as db_pool
-from arcas.workflows.tower_vasp.energy_force.traj_pool import ReferencePoolConfig
+from arcas.workflows.tower_vasp.energy_force.pool_lifecycle import ReferencePoolConfig
 
 
 def _write_structure_db(path, rows) -> None:

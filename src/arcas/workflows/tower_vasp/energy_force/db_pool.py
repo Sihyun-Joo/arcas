@@ -39,12 +39,12 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
     calculate_arcas_source_tree_fingerprint,
     copy_tower_vasp_config_snapshots,
 )
-from arcas.workflows.tower_vasp.energy_force.traj_pool import (
+from arcas.workflows.tower_vasp.energy_force.pool_lifecycle import (
     ReferencePoolConfig,
-    _utc_now,
     reference_definition_sha256,
     require_prepared_source_tree,
     submit_gpu_shards,
+    utc_now,
 )
 
 
@@ -263,7 +263,7 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
         "validation_type": "energy_force_reference_pool",
         "structure_source": "structure_db",
         "status": "prepared",
-        "created_at_utc": _utc_now(),
+        "created_at_utc": utc_now(),
         "reference_datapoints_per_source_label": dict(counts),
         "prepared_frame_count": len(prepared_rows),
         "gpu_shard_count": config.gpu_shard_count,
@@ -367,7 +367,7 @@ def calculate_gpu_shard(config: ReferencePoolConfig, shard_index: int) -> Path:
             "shard_index": shard_index,
             "shard_count": config.gpu_shard_count,
             "frame_count": len(result_rows),
-            "completed_at_utc": _utc_now(),
+            "completed_at_utc": utc_now(),
             "part_sha256": file_sha256(written),
         },
         replace_existing=False,
