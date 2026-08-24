@@ -40,6 +40,7 @@ HEC216 bulk 15,000개 구조의 SevenNet-0 ↔ VASP(PBE, MPtrj 정렬) energy/fo
 
 - 흡착 계보의 동작은 characterization test가 무수정 통과로 보존을 증명한다.
 - `runtime/`(queue·controller·worker·PBS)는 이 확장에서 diff 0이다.
+  (2026-08-24 재편에서 `for_nurion/`으로 개명 — 아래 절, 로직 diff는 여전히 0.)
 - 2026-08-18 이전 pool/campaign 산출물의 저장 ID·스키마는 그대로이며, 재사용은
   해당 시점 commit으로 한다.
 
@@ -48,3 +49,18 @@ HEC216 bulk 15,000개 구조의 SevenNet-0 ↔ VASP(PBE, MPtrj 정렬) energy/fo
 - 재계산 SevenNet-0 energy vs 원서버 저장 스칼라: **|ΔE| 최대 3.05e-4 eV**
   (216원자 total, 허용오차 5e-3의 1/16) — checkpoint·구조 매핑·zero adapter 실증.
 - pool→bundle 생성·tgz 재검증 왕복 통과 (`hec-smoke8-bundle-v1`).
+
+## 2026-08-24 구조 재편 (사용자 승인, `1a6ef96`..`7401f79`)
+
+HEC 확장 완료 후 AI 피드백 4건을 수용/거부 분류해 반영했다.
+
+| 결정 | 내용 | 근거 |
+|---|---|---|
+| `runtime/`→`for_nurion/` | PBS 제출·controller·worker·queue는 "누리온이라는 HPC를 위한 코드"다. 향후 다른 HPC는 `for_{}` 디렉터리로 나란히 추가한다. `entrypoint.py`는 두 계보 공용이므로 `tower_vasp` 루트로 승격 | 이름이 책임을 말하게 (대원칙 [7] 이름 사전 상의) |
+| `pool_lifecycle.py` 분리 | pool 설정·checksum·GPU shard 제출은 traj/db 공용 수명주기다. `db_pool`이 `traj_pool`(흡착 계보 파일)을 import하던 어색한 의존을 끊었다 | 계보 중립 코드는 중립 모듈에 (대원칙 [4] 중복 금지) |
+| packaging guard 테스트 | `tests/unit/config/test_packaged_data_files.py`가 공식 config·lookup 디렉터리의 모든 YAML이 pyproject data-files에 있는지 검사한다. 도입 즉시 mptrj 2건 외 **기존 누락** `configs/structures/equivalence.yaml`을 적발했다 | wheel 환경과 git checkout의 침묵 괴리 차단 |
+| pair 스키마 중립화 | 공유 pair 테이블 `surface_id`→`structure_ref`, `adsorbate`→`group_label` (schema_name v2). finalize summary가 `structure_ref_holds`/`group_label_holds`로 계보별 원본 필드를 명시 (summary schema 2). subset config는 `structures_per_group` (schema 3) | bulk 값이 흡착 이름의 컬럼에 들어가는 용어 혼동 제거 (대원칙 [6]) |
+| **거부**: protocol_type 계약의 YAML화 | `_PROTOCOL_TYPE_CONTRACTS`는 tunable 상수가 아니라 protocol의 **신원 정의**이며 YAML을 교차 검증하는 쪽이다. YAML로 빼면 검증자와 피검증물이 같은 층이 된다 | 대원칙 [3]의 대상 아님 |
+
+재편 후 상태: 286 tests. 2026-08-24 이전 campaign 산출물(pair 컬럼 구명 포함)의
+재사용은 해당 시점 commit으로 한다 — 불변 경계 절과 동일 규칙.

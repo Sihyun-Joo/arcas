@@ -293,6 +293,17 @@ Tower VASP가 bulk 구조 DB 계보를 얻었다: method 재편(`oc20`/`oc20-d3`
 무수정 통과로 보존이 증명됐고 `runtime/`은 diff 0이다. 결정·근거·실측은
 `docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`와 HEC workspace 계획서를 본다.
 
+### 2026-08-24 구조 재편 후
+
+```text
+tests/  286 tests 통과 (multi)
+```
+
+`runtime/`→`for_nurion/` 개명(+`entrypoint.py` 루트 승격), pool 공용 수명주기
+`energy_force/pool_lifecycle.py` 분리, pyproject data-files guard 테스트, 공유 pair
+테이블 중립 컬럼 `structure_ref`/`group_label`(스키마 v2, subset config schema 3).
+근거는 `docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`의 2026-08-24 재편 절.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |
