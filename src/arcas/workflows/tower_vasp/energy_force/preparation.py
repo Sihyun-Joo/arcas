@@ -385,6 +385,16 @@ def _write_vasp_bundle_config_snapshots(
 
     energy_document = load_yaml_mapping(tower_config.energy_force.source_path)
     energy_document["campaign_id"] = bundle_config.campaign_id
+    comparison = energy_document.get("comparison")
+    if not isinstance(comparison, dict):
+        raise ValueError("ReferencePool energy_force.yaml has no comparison mapping")
+    # protocol override campaign에서도 snapshot이 자기완결·자기일관이 되도록, 실제 로드된
+    # protocol의 신원을 snapshot에 기록한다 (sibling vasp_protocol.yaml과 항상 일치).
+    energy_document["comparison"] = {
+        **comparison,
+        "vasp_protocol_id": tower_config.vasp_protocol.protocol_id,
+        "vasp_protocol_config": tower_config.energy_force.vasp_protocol_config,
+    }
     if tower_config.energy_force.source_type == "adsorption_trajectory":
         sampling = energy_document.get("sampling")
         if not isinstance(sampling, dict):
@@ -704,6 +714,26 @@ def create_energy_force_vasp_bundle(
     source_tower_config = TowerVaspConfig.from_yaml_paths(
         energy_force_config_path=pool_energy_config,
     )
+    if bundle_config.vasp_protocol_config is not None:
+        # 같은 pool에서 protocol만 다른 campaign(ISPIN=2 paired 등). protocol을 바꿔치운
+        # 뒤 dataclasses.replace가 __post_init__을 다시 실행하므로 method·protocol_type·
+        # KPAR/NCORE 교차검증이 전부 재적용된다 — 검증을 우회하는 입구가 아니다.
+        from dataclasses import replace as dataclass_replace
+
+        from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
+
+        override_protocol = VaspProtocolConfig.from_yaml(
+            bundle_config.vasp_protocol_config
+        )
+        source_tower_config = dataclass_replace(
+            source_tower_config,
+            vasp_protocol=override_protocol,
+            energy_force=dataclass_replace(
+                source_tower_config.energy_force,
+                vasp_protocol_id=override_protocol.protocol_id,
+                vasp_protocol_config=str(bundle_config.vasp_protocol_config),
+            ),
+        )
     starting_source_hash, source_entries = calculate_arcas_source_tree_fingerprint(
         source_tower_config
     )

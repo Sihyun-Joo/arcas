@@ -722,6 +722,9 @@ class EnergyForceVaspBundleConfig:
     source_path: Path
     campaign_id: str
     reference_pool_directory: Path
+    # 같은 pool에서 VASP protocol만 다른 campaign(예: ISPIN=2 paired 대조)을 만들 때
+    # pool snapshot의 protocol을 대체할 YAML. null이면 pool의 선언을 그대로 쓴다.
+    vasp_protocol_config: Path | None
     datapoints_per_group: Mapping[str, int]
     selection_seed: int
     frame_ids_path: Path | None
@@ -746,6 +749,8 @@ class EnergyForceVaspBundleConfig:
             raise ValueError("selection_seed cannot be negative")
         if self.frame_ids_path is not None and not self.frame_ids_path.is_file():
             raise FileNotFoundError(self.frame_ids_path)
+        if self.vasp_protocol_config is not None and not self.vasp_protocol_config.is_file():
+            raise FileNotFoundError(self.vasp_protocol_config)
         if not self.source_path.is_file():
             raise FileNotFoundError(self.source_path)
         if not self.reference_pool_directory.is_dir():
@@ -796,6 +801,17 @@ class EnergyForceVaspBundleConfig:
                 candidate = source.parent / candidate
             return candidate.resolve()
 
+        protocol_value = sections["input"].get("vasp_protocol_config")
+        if protocol_value is None:
+            protocol_override = None
+        elif isinstance(protocol_value, str) and protocol_value.strip():
+            candidate = Path(protocol_value).expanduser()
+            protocol_override = (
+                candidate if candidate.is_absolute() else source.parent / candidate
+            ).resolve()
+        else:
+            raise ValueError("input.vasp_protocol_config must be null or a path string")
+
         frame_ids_value = sections["selection"].get("frame_ids_path")
         if frame_ids_value is None:
             frame_ids_path = None
@@ -813,6 +829,7 @@ class EnergyForceVaspBundleConfig:
             reference_pool_directory=resolved_path(
                 "input", "reference_pool_directory"
             ),
+            vasp_protocol_config=protocol_override,
             datapoints_per_group={
                 str(label): int(count) for label, count in targets.items()
             },
@@ -833,6 +850,11 @@ class EnergyForceVaspBundleConfig:
             "campaign_id": self.campaign_id,
             "input": {
                 "reference_pool_directory": str(self.reference_pool_directory),
+                "vasp_protocol_config": (
+                    None
+                    if self.vasp_protocol_config is None
+                    else str(self.vasp_protocol_config)
+                ),
             },
             "selection": {
                 "datapoints_per_group": dict(self.datapoints_per_group),

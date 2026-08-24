@@ -301,3 +301,130 @@ def test_bulk_pool_feeds_bundle_creation_end_to_end(tmp_path, monkeypatch) -> No
         "production_mc",
         "random_poscar",
     }
+
+
+def test_bundle_protocol_override_builds_ispin2_paired_campaign(tmp_path, monkeypatch) -> None:
+    """같은 pool에서 protocol만 바꾼 paired campaign(ISPIN=2)의 계약을 고정한다.
+
+    override는 검증 우회가 아니다 — replace가 교차검증을 재실행하며, campaign snapshot의
+    vasp_protocol.yaml과 energy_force comparison이 함께 override protocol을 가리켜
+    자기일관이 유지된다 (HEC 계획서 결정 1의 paired 대조 메커니즘).
+    """
+
+    import arcas.workflows.tower_vasp.energy_force.preparation as energy_force_run
+    from arcas.config import file_sha256
+    from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+
+    db_path = tmp_path / "hec_small.db"
+    _write_structure_db(
+        db_path,
+        [(_atoms(), _kvp(0)), (_atoms(), _kvp(1, label="random_poscar"))],
+    )
+    config = _pool_config(tmp_path, _energy_force_yaml(tmp_path, db_path))
+    pool = db_pool.prepare_reference_pool(config)
+
+    tower = TowerVaspConfig.from_yaml_paths(
+        energy_force_config_path=pool / "configs/energy_force.yaml"
+    )
+    repository = VaspValidationRepository.open_existing(pool)
+    prepared = repository.read_prepared_frames().to_pylist()
+    result_rows = [
+        {
+            "campaign_id": tower.energy_force.campaign_id,
+            "frame_id": row["frame_id"],
+            "calculation_id": f"calc-{row['frame_id']}",
+            "run_id": f"calc-{row['frame_id']}__r01",
+            "structure_id": row["frame_id"],
+            "task": "single_point_with_forces",
+            "purpose": "bulk_reference",
+            "case_id": "energy-force-validation",
+            "method_id": "zero",
+            "protocol_id": tower.calculation.single_point.with_forces_protocol_id,
+            "status": "success",
+            "natoms": 2,
+            "energy_eV": row["stored_sevennet_total_energy_eV"],
+            "forces_eV_A": [0.0] * 6,
+            "mobility_mask": [True, True],
+            "profile_id": "fake-profile",
+            "profile_validation_status": "test",
+            "requested_batch_size": 1,
+            "actual_batch_size": 1,
+            "method_registry_sha256": tower.method_registry.source_sha256,
+            "batch_profile_sha256": tower.batch_profiles.source_sha256,
+            "model_artifact_id": "sevennet_zero",
+            "model_artifact_sha256": "a" * 64,
+        }
+        for row in prepared
+    ]
+    part = repository.write_sevennet_results("gpu-shard-000", result_rows)
+    write_atomic_yaml(
+        pool / "provenance/gpu-shard-000.yaml",
+        {
+            "schema_version": 1,
+            "shard_index": 0,
+            "shard_count": 1,
+            "frame_count": len(result_rows),
+            "completed_at_utc": "2026-08-18T00:00:00+00:00",
+            "part_sha256": file_sha256(part),
+        },
+        replace_existing=False,
+    )
+    frame_ids_path = tmp_path / "frame_ids.yaml"
+    write_atomic_yaml(
+        frame_ids_path,
+        {"schema_version": 1, "frame_ids": ["DFT15K_00000"]},
+        replace_existing=False,
+    )
+    bundle_yaml = tmp_path / "bundle_ispin2.yaml"
+    write_atomic_yaml(
+        bundle_yaml,
+        {
+            "schema_version": 4,
+            "campaign_id": "hec-ispin2-paired-test",
+            "input": {
+                "reference_pool_directory": str(pool),
+                "vasp_protocol_config": str(
+                    Path(db_pool.__file__).resolve().parents[5]
+                    / "configs/calculations/vasp/mptrj_pbe_ispin2_static.yaml"
+                ),
+            },
+            "selection": {
+                "datapoints_per_group": {"production_mc": 1},
+                "selection_seed": 20260818,
+                "frame_ids_path": str(frame_ids_path),
+            },
+            "storage": {"prepared_frames_per_part": 100},
+            "output": {
+                "local_run_directory": str(tmp_path / "runs"),
+                "outgoing_directory": str(tmp_path / "outgoing"),
+            },
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": "1" * 40,
+            "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+
+    energy_force_run.create_energy_force_vasp_bundle(config_path=bundle_yaml)
+
+    campaign = tmp_path / "runs/hec-ispin2-paired-test"
+    snapshot = yaml.safe_load(
+        (campaign / "configs/vasp_protocol.yaml").read_text(encoding="utf-8")
+    )
+    assert snapshot["protocol_id"] == "mptrj-pbe-ispin2-static"
+    assert snapshot["incar"]["ISPIN"] == 2
+    energy_snapshot = yaml.safe_load(
+        (campaign / "configs/energy_force.yaml").read_text(encoding="utf-8")
+    )
+    assert energy_snapshot["comparison"]["vasp_protocol_id"] == "mptrj-pbe-ispin2-static"
+    tasks = VaspValidationRepository.open_existing(campaign).read_tasks().to_pylist()
+    assert [row["vasp_protocol_id"] for row in tasks] == ["mptrj-pbe-ispin2-static"]
+    manifest = yaml.safe_load((campaign / "manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["sampling"]["selection_policy"] == "explicit_frame_ids"
