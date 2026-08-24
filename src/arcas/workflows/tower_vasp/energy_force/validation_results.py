@@ -512,8 +512,15 @@ def _unique_rows(rows: Sequence[Mapping[str, Any]], key: str, name: str):
 
 
 def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
-    """prepared/SevenNet/VASP success를 frame/task 기준 1:1 pair row로 결합한다."""
+    """prepared/SevenNet/VASP success를 frame/task 기준 1:1 pair row로 결합한다.
 
+    pair 테이블의 스키마(컬럼명 `adsorbate` 포함)는 두 계보가 공유한다. structure_db
+    campaign에서는 그 자리에 `source_label` 값이 들어가며(HEC 계획서 §4.3 분기 4),
+    이 사실은 finalize summary의 ``pair_adsorbate_column_holds``가 명시한다. bulk에는
+    anomaly 개념이 없으므로 audit code 목록은 빈 list다.
+    """
+
+    bulk = repository.structure_source == "structure_db"
     frames = _unique_rows(
         repository.read_prepared_frames().to_pylist(), "frame_id", "prepared frame"
     )
@@ -588,16 +595,22 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
                 "campaign_id": campaign_id,
                 "frame_id": frame_id,
                 "task_id": task_id,
-                "surface_id": frame["surface_id"],
-                "adsorbate": frame["adsorbate"],
+                "surface_id": (
+                    frame["structure_hash"] if bulk else frame["surface_id"]
+                ),
+                "adsorbate": (
+                    frame["source_label"] if bulk else frame["adsorbate"]
+                ),
                 "natoms": natoms,
                 "atomic_numbers": frame["atomic_numbers"],
                 "tags": frame["tags"],
                 "primary_parity_included": frame["primary_parity_included"],
-                "selected_anomaly_detected_codes": frame[
-                    "selected_anomaly_detected_codes"
-                ],
-                "audit_membership_codes": frame["audit_membership_codes"],
+                "selected_anomaly_detected_codes": (
+                    [] if bulk else frame["selected_anomaly_detected_codes"]
+                ),
+                "audit_membership_codes": (
+                    [] if bulk else frame["audit_membership_codes"]
+                ),
                 # 엔진의 raw total energy는 재현·감사용으로 그대로 보존합니다.
                 "sevennet_energy_eV": sevennet_energy_eV,
                 "vasp_e0_eV": vasp_e0_eV,
@@ -990,6 +1003,12 @@ def finalize_energy_force_validation(
                 "schema_version": 1,
                 "campaign_id": tower_config.energy_force.campaign_id,
                 "requested_task_count": counts["total"],
+                # pair 테이블의 adsorbate 컬럼이 실제로 담고 있는 그룹 라벨의 의미.
+                "pair_adsorbate_column_holds": (
+                    "source_label"
+                    if repository.structure_source == "structure_db"
+                    else "adsorbate"
+                ),
                 "successful_task_count": counts["done"],
                 "terminal_failed_task_count": counts["failed"],
                 "failure_attempt_record_count": failures.num_rows,

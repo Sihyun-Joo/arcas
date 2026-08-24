@@ -477,6 +477,15 @@ def _validate_reference_pool(
         raise ValueError("input directory is not an energy-force ReferencePool")
     if manifest.get("status") not in {"prepared", "complete"}:
         raise ValueError(f"ReferencePool has unsupported status: {manifest.get('status')!r}")
+    # 검사 루프는 공유 컬럼만 사용하므로 pool 종류가 달라도 하나다. 그룹 컬럼과 manifest
+    # 개수 키만 출처에 따라 다르다 (HEC 계획서 §4.3 분기 2).
+    is_structure_db = repository.structure_source == "structure_db"
+    group_column = "source_label" if is_structure_db else "adsorbate"
+    counts_key = (
+        "reference_datapoints_per_source_label"
+        if is_structure_db
+        else "reference_datapoints_per_adsorbate"
+    )
 
     frame_rows = order_frame_rows(repository.read_prepared_frames().to_pylist())
     result_rows = order_frame_rows(repository.read_sevennet_results().to_pylist())
@@ -485,11 +494,11 @@ def _validate_reference_pool(
     if frame_ids != result_ids:
         raise ValueError("ReferencePool prepared-frame and SevenNet frame IDs differ")
 
-    available_raw = manifest.get("reference_datapoints_per_adsorbate")
+    available_raw = manifest.get(counts_key)
     if not isinstance(available_raw, Mapping):
-        raise ValueError("ReferencePool manifest lacks per-adsorbate counts")
+        raise ValueError(f"ReferencePool manifest lacks {counts_key}")
     available = {str(label): int(count) for label, count in available_raw.items()}
-    actual_counts = Counter(str(row["adsorbate"]) for row in frame_rows)
+    actual_counts = Counter(str(row[group_column]) for row in frame_rows)
     expected_total = sum(available.values())
     if (
         len(frame_rows) != expected_total
@@ -501,12 +510,12 @@ def _validate_reference_pool(
             "ReferencePool manifest/counts do not match stored rows: "
             f"manifest={available}, actual={dict(actual_counts)}"
         )
-    missing_adsorbates = sorted(
+    missing_groups = sorted(
         set(bundle_config.datapoints_per_group).difference(available)
     )
-    if missing_adsorbates:
+    if missing_groups:
         raise ValueError(
-            f"ReferencePool lacks requested adsorbates: {missing_adsorbates}"
+            f"ReferencePool lacks requested groups: {missing_groups}"
         )
     too_large = {
         label: count
@@ -560,6 +569,18 @@ def _validate_reference_pool(
                 raise ValueError(f"ReferencePool {field} is missing for {frame_id}")
         if not str(result.get("model_artifact_id", "")).strip():
             raise ValueError(f"ReferencePool model artifact ID is missing: {frame_id}")
+        if is_structure_db:
+            # bundle 재검증에서도 재계산-저장 energy 정합이 다시 확인되게 한다 (결정 10).
+            tolerance = float(tower_config.energy_force.stored_energy_tolerance_eV)
+            difference = abs(
+                float(result["energy_eV"])
+                - float(frame["stored_sevennet_total_energy_eV"])
+            )
+            if not difference <= tolerance:
+                raise ValueError(
+                    "ReferencePool recomputed energy disagrees with stored scalar "
+                    f"for {frame_id}: |dE|={difference:.6g} eV > {tolerance:g} eV"
+                )
 
     hashes = _reference_pool_input_hashes(root)
     result_parts = sorted((root / "inputs/sevennet_results").glob("part-*.parquet"))
@@ -580,6 +601,8 @@ def _selected_bundle_rows(
     result_rows: Sequence[Mapping[str, Any]],
     bundle_config: EnergyForceVaspBundleConfig,
     tower_config: TowerVaspConfig,
+    *,
+    group_column: str,
 ) -> tuple[
     tuple[dict[str, Any], ...],
     tuple[dict[str, Any], ...],
@@ -593,6 +616,7 @@ def _selected_bundle_rows(
             frame_rows,
             bundle_config.datapoints_per_group,
             bundle_config.selection_seed,
+            group_column=group_column,
         )
     else:
         selected_source_frames = select_frame_rows_by_ids(
@@ -600,7 +624,7 @@ def _selected_bundle_rows(
             _load_explicit_frame_ids(bundle_config.frame_ids_path),
         )
         selected_counts = Counter(
-            str(row["adsorbate"]) for row in selected_source_frames
+            str(row[group_column]) for row in selected_source_frames
         )
         if dict(selected_counts) != dict(bundle_config.datapoints_per_group):
             raise ValueError(
@@ -684,17 +708,22 @@ def create_energy_force_vasp_bundle(
         source_tower_config
     )
     (
-        _pool_repository,
+        pool_repository,
         frame_rows,
         result_rows,
         pool_manifest,
         pool_input_hashes,
     ) = _validate_reference_pool(bundle_config, source_tower_config)
+    campaign_structure_source = pool_repository.structure_source
+    group_column = (
+        "source_label" if campaign_structure_source == "structure_db" else "adsorbate"
+    )
     selected_frames, selected_results, task_rows, prepared_frame_parts = _selected_bundle_rows(
         frame_rows,
         result_rows,
         bundle_config,
         source_tower_config,
+        group_column=group_column,
     )
 
     bundle_config.local_run_directory.mkdir(parents=True, exist_ok=True)
@@ -722,7 +751,9 @@ def create_energy_force_vasp_bundle(
     staged_bundle = bundle_staging_parent / bundle.name
     campaign_was_committed = False
     try:
-        repository = VaspValidationRepository.create_new(staged_campaign)
+        repository = VaspValidationRepository.create_new(
+            staged_campaign, structure_source=campaign_structure_source
+        )
         config_hashes = _write_vasp_bundle_config_snapshots(
             source_tower_config,
             bundle_config,
@@ -749,7 +780,7 @@ def create_energy_force_vasp_bundle(
         repository.write_tasks("prepare", task_rows)
 
         selected_ids = tuple(str(row["frame_id"]) for row in selected_frames)
-        selected_counts = Counter(str(row["adsorbate"]) for row in selected_frames)
+        selected_counts = Counter(str(row[group_column]) for row in selected_frames)
         producer_git = pool_manifest.get("git")
         producer_commit = (
             producer_git.get("commit")
@@ -806,6 +837,7 @@ def create_energy_force_vasp_bundle(
         manifest = {
             "schema_version": 1,
             "validation_type": "energy_force",
+            "structure_source": campaign_structure_source,
             "campaign_id": bundle_config.campaign_id,
             "status": "ready_for_nurion",
             "created_at_utc": datetime.now(timezone.utc).isoformat(),

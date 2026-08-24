@@ -178,3 +178,126 @@ def test_stored_energy_agreement_gate() -> None:
     ]
     with pytest.raises(RuntimeError, match="disagree.*B"):
         db_pool.verify_stored_energy_agreement(prepared, drifted, 5.0e-3)
+
+
+def test_bulk_pool_feeds_bundle_creation_end_to_end(tmp_path, monkeypatch) -> None:
+    """bulk pool에서 VASP bundle 생성까지 이어지는 §4.3 분기 사슬을 고정한다.
+
+    validator의 그룹/개수 키 분기(분기 2), 표본 선택의 group_column(분기 3),
+    staged campaign의 BULK 스키마 상속(분기 1), manifest의 structure_source 전파를
+    가짜 계산 없이 한 번에 검증한다.
+    """
+
+    import arcas.workflows.tower_vasp.energy_force.preparation as energy_force_run
+    from arcas.config import file_sha256
+    from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+
+    db_path = tmp_path / "hec_small.db"
+    _write_structure_db(
+        db_path,
+        [
+            (_atoms(), _kvp(0)),
+            (_atoms(), _kvp(1, energy=-7.30)),
+            (_atoms(), _kvp(2, label="random_poscar", energy=-7.10)),
+        ],
+    )
+    config = _pool_config(tmp_path, _energy_force_yaml(tmp_path, db_path))
+    pool = db_pool.prepare_reference_pool(config)
+
+    tower = TowerVaspConfig.from_yaml_paths(
+        energy_force_config_path=pool / "configs/energy_force.yaml"
+    )
+    repository = VaspValidationRepository.open_existing(pool)
+    prepared = repository.read_prepared_frames().to_pylist()
+    result_rows = [
+        {
+            "campaign_id": tower.energy_force.campaign_id,
+            "frame_id": row["frame_id"],
+            "calculation_id": f"calc-{row['frame_id']}",
+            "run_id": f"calc-{row['frame_id']}__r01",
+            "structure_id": row["frame_id"],
+            "task": "single_point_with_forces",
+            "purpose": "bulk_reference",
+            "case_id": "energy-force-validation",
+            "method_id": "zero",
+            "protocol_id": tower.calculation.single_point.with_forces_protocol_id,
+            "status": "success",
+            "natoms": 2,
+            # 재계산-저장 대조를 통과하는 값 (허용오차 5e-3 eV 내).
+            "energy_eV": row["stored_sevennet_total_energy_eV"] + 1.0e-4,
+            "forces_eV_A": [0.0] * 6,
+            "mobility_mask": [True, True],
+            "profile_id": "fake-profile",
+            "profile_validation_status": "test",
+            "requested_batch_size": 1,
+            "actual_batch_size": 1,
+            "method_registry_sha256": tower.method_registry.source_sha256,
+            "batch_profile_sha256": tower.batch_profiles.source_sha256,
+            "model_artifact_id": "sevennet_zero",
+            "model_artifact_sha256": "a" * 64,
+        }
+        for row in prepared
+    ]
+    part = repository.write_sevennet_results("gpu-shard-000", result_rows)
+    write_atomic_yaml(
+        pool / "provenance/gpu-shard-000.yaml",
+        {
+            "schema_version": 1,
+            "shard_index": 0,
+            "shard_count": 1,
+            "frame_count": len(result_rows),
+            "completed_at_utc": "2026-08-18T00:00:00+00:00",
+            "part_sha256": file_sha256(part),
+        },
+        replace_existing=False,
+    )
+
+    bundle_yaml = tmp_path / "bundle.yaml"
+    write_atomic_yaml(
+        bundle_yaml,
+        {
+            "schema_version": 4,
+            "campaign_id": "hec-bundle-test",
+            "input": {"reference_pool_directory": str(pool)},
+            "selection": {
+                "datapoints_per_group": {"production_mc": 1, "random_poscar": 1},
+                "selection_seed": 20260818,
+                "frame_ids_path": None,
+            },
+            "storage": {"prepared_frames_per_part": 100},
+            "output": {
+                "local_run_directory": str(tmp_path / "runs"),
+                "outgoing_directory": str(tmp_path / "outgoing"),
+            },
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": "1" * 40,
+            "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+
+    bundle = energy_force_run.create_energy_force_vasp_bundle(config_path=bundle_yaml)
+    assert bundle.name == "hec-bundle-test.tgz"
+
+    campaign = tmp_path / "runs/hec-bundle-test"
+    manifest = yaml.safe_load((campaign / "manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["structure_source"] == "structure_db"
+    assert manifest["sampling"]["selected_datapoints_per_group"] == {
+        "production_mc": 1,
+        "random_poscar": 1,
+    }
+    assert manifest["counts"]["vasp_tasks"] == 2
+    campaign_repository = VaspValidationRepository.open_existing(campaign)
+    assert campaign_repository.structure_source == "structure_db"
+    selected = campaign_repository.read_prepared_frames().to_pylist()
+    assert {row["source_label"] for row in selected} == {
+        "production_mc",
+        "random_poscar",
+    }
