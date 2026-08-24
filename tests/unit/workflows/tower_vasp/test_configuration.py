@@ -174,3 +174,67 @@ def test_root_config_rejects_cross_validation_mismatches() -> None:
         replace(config.energy_force, source_pbc=(True, True, True))
     with pytest.raises(ValueError, match="comparison pbc"):
         replace(config.energy_force, comparison_pbc=(True, True, False))
+
+
+def test_root_config_validates_kpar_pool_divisibility() -> None:
+    """KPAR 반영 NCORE 일반식이 enabled 큐 전수에 대해 load 시점에 판정함을 고정한다.
+
+    HEC 계획서 §5.2: 잘못된 KPAR/NCORE 조합은 누리온 제출 전에 죽어야 한다.
+    norm_skl 40 rank가 가장 작은 큐이므로 KPAR=3(40 비가분)과 KPAR=2·NCORE=8
+    (pool 20 비가분)이 대표 거부 사례다.
+    """
+
+    config = TowerVaspConfig.from_yaml_paths()
+    incar = {
+        "SYSTEM": "HEC216-test",
+        "GGA": "PE",
+        "ENCUT": 520.0,
+        "PREC": "Accurate",
+        "ALGO": "Fast",
+        "EDIFF": 1.0e-5,
+        "ISMEAR": 0,
+        "SIGMA": 0.05,
+        "ISPIN": 1,
+        "ISYM": 0,
+        "LREAL": "Auto",
+        "LASPH": True,
+        "LWAVE": False,
+        "LCHARG": False,
+        "ICHARG": 2,
+        "NELM": 100,
+        "NELMIN": 4,
+        "NSW": 0,
+        "IBRION": -1,
+        "ISIF": 2,
+        "LMAXMIX": 6,
+        "NCORE": 4,
+        "KPAR": 2,
+    }
+
+    def mptrj_config(**incar_changes):
+        protocol = replace(
+            config.vasp_protocol,
+            protocol_id="mptrj-pbe-ispin1-static",
+            protocol_type="mptrj-pbe-static",
+            method_id="pbe",
+            incar={**incar, **incar_changes},
+            kpoint_grid_mode="isotropic",
+            kpoint_z_grid=None,
+            potcar_setup_profile="mp_like",
+            potcar_element_variants={"H": ""},
+        )
+        energy_force = replace(
+            config.energy_force,
+            sevennet_method_id="pbe",
+            vasp_protocol_id="mptrj-pbe-ispin1-static",
+        )
+        return replace(config, vasp_protocol=protocol, energy_force=energy_force)
+
+    # KPAR=2·NCORE=4는 모든 enabled 큐(40/64/128 rank)에서 나누어떨어져 통과한다.
+    accepted = mptrj_config()
+    assert accepted.vasp_protocol.incar["KPAR"] == 2
+
+    with pytest.raises(ValueError, match="not divisible by KPAR"):
+        mptrj_config(KPAR=3)
+    with pytest.raises(ValueError, match="not divisible by NCORE"):
+        mptrj_config(NCORE=8)

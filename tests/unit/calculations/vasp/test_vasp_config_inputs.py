@@ -194,3 +194,119 @@ def test_vasp_protocol_rejects_unknown_protocol_type() -> None:
     protocol = VaspProtocolConfig.from_yaml()
     with pytest.raises(ValueError, match="unknown VASP protocol_type"):
         replace(protocol, protocol_type="mptrj-typo-static")
+
+
+_MPTRJ_TEST_INCAR = {
+    "SYSTEM": "HEC216-test",
+    "GGA": "PE",
+    "ENCUT": 520.0,
+    "PREC": "Accurate",
+    "ALGO": "Fast",
+    "EDIFF": 1.0e-5,
+    "ISMEAR": 0,
+    "SIGMA": 0.05,
+    "ISPIN": 1,
+    "ISYM": 0,
+    "LREAL": "Auto",
+    "LASPH": True,
+    "LWAVE": False,
+    "LCHARG": False,
+    "ICHARG": 2,
+    "NELM": 100,
+    "NELMIN": 4,
+    "NSW": 0,
+    "IBRION": -1,
+    "ISIF": 2,
+    "LMAXMIX": 6,
+    "NCORE": 4,
+    "KPAR": 2,
+}
+
+
+def _mptrj_protocol():
+    """mptrj-pbe-static 계약을 만족하는 시험용 protocol 인스턴스를 만든다.
+
+    2-c에서 만들 실제 YAML보다 먼저 계약 분기(isotropic·KPAR·variant 명시)를
+    고정하기 위해, oc20 기본 protocol에서 계약 관련 필드만 바꿔 구성한다.
+    """
+
+    base = VaspProtocolConfig.from_yaml()
+    return replace(
+        base,
+        protocol_id="mptrj-pbe-ispin1-static",
+        protocol_type="mptrj-pbe-static",
+        method_id="pbe",
+        incar=dict(_MPTRJ_TEST_INCAR),
+        kpoint_grid_mode="isotropic",
+        kpoint_z_grid=None,
+        potcar_setup_profile="mp_like",
+        potcar_element_variants={"H": "", "Cu": "_pv"},
+    )
+
+
+def test_mptrj_contract_accepts_hec_incar_and_rejects_variations() -> None:
+    """mptrj-pbe-static 계약의 수용·거부 동작을 YAML 작성(2-c) 전에 고정한다."""
+
+    protocol = _mptrj_protocol()
+    assert protocol.contract.required_method_dispersion is None
+
+    with pytest.raises(ValueError, match="unsupported INCAR tags"):
+        replace(protocol, incar={**_MPTRJ_TEST_INCAR, "IVDW": 12})
+    with pytest.raises(ValueError, match="MPtrj-aligned PBE static"):
+        replace(protocol, incar={**_MPTRJ_TEST_INCAR, "GGA": "RP"})
+    with pytest.raises(ValueError, match="MPtrj-aligned PBE static"):
+        replace(protocol, incar={**_MPTRJ_TEST_INCAR, "NSW": 5})
+    with pytest.raises(ValueError, match="grid_mode"):
+        replace(protocol, kpoint_grid_mode="surface", kpoint_z_grid=1)
+    with pytest.raises(ValueError, match="must not declare z_grid"):
+        replace(protocol, kpoint_z_grid=1)
+    with pytest.raises(ValueError, match="mp_like"):
+        replace(protocol, potcar_setup_profile="minimal")
+
+
+def test_mptrj_isotropic_kpoints_write_2x2x2_for_hec_cell(tmp_path) -> None:
+    """isotropic 공식이 18.18 Å HEC cell에서 2×2×2를 생성함을 고정한다.
+
+    같은 밀도 상수 40으로 surface protocol은 (2,2,1), isotropic protocol은 (2,2,2)를
+    만들어야 한다 — HEC 계획서 결정 5의 산출 계약이다.
+    """
+
+    protocol = _mptrj_protocol()
+    potcar_root = tmp_path / "potpaw_PBE"
+    _write_fake_potcar(potcar_root, "H")
+    snapshot = build_potcar_snapshot(["H"], protocol, potcar_root=potcar_root)
+    structure = AtomicStructure(
+        Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=[18.18, 18.18, 18.18], pbc=True),
+        structure_id="frame-hec-cube",
+    )
+    directory = tmp_path / "calculation"
+    directory.mkdir()
+    write_vasp_single_point_inputs(
+        structure,
+        directory,
+        protocol,
+        potcar_root=potcar_root,
+        potcar_snapshot=snapshot,
+        source_to_comparison_cell_basis_permutation=(0, 1, 2),
+    )
+
+    assert "2 2 2" in (directory / "KPOINTS").read_text()
+    incar_text = (directory / "INCAR").read_text()
+    assert "GGA = PE" in incar_text
+    assert "KPAR = 2" in incar_text
+    assert "LASPH = .TRUE." in incar_text
+    assert "IVDW" not in incar_text
+
+
+def test_mp_like_profile_rejects_unlisted_potcar_element(tmp_path) -> None:
+    """mp_like profile은 variant 표에 없는 원소를 bare 이름으로 통과시키지 않는다.
+
+    목록 밖 원소가 MP와 다른 POTCAR로 조용히 계산되는 것이 가장 발견하기 어려운
+    오류이므로, snapshot 생성 시점에 즉시 거부한다.
+    """
+
+    protocol = _mptrj_protocol()
+    potcar_root = tmp_path / "potpaw_PBE"
+    _write_fake_potcar(potcar_root, "Ag")
+    with pytest.raises(ValueError, match="requires an explicit"):
+        build_potcar_snapshot(["Ag"], protocol, potcar_root=potcar_root)

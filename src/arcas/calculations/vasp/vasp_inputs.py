@@ -23,9 +23,20 @@ def _unique_in_order(values: Sequence[str]) -> tuple[str, ...]:
 
 
 def _potcar_variant(symbol: str, protocol: VaspProtocolConfig) -> str:
-    """원소 기호를 OC20 minimal POTCAR directory 이름으로 바꾼다."""
+    """원소 기호를 protocol의 POTCAR variant directory 이름으로 바꾼다.
 
-    return f"{symbol}{protocol.potcar_element_variants.get(symbol, '')}"
+    minimal profile(oc20)은 legacy처럼 표에 없는 원소를 bare 이름으로 쓰지만,
+    variant 명시를 요구하는 profile(mp_like)에서는 목록 밖 원소가 MP와 다른
+    POTCAR로 조용히 계산되는 것을 막기 위해 즉시 거부한다.
+    """
+
+    variants = protocol.potcar_element_variants
+    if protocol.contract.require_potcar_variant_listing and symbol not in variants:
+        raise ValueError(
+            f"POTCAR profile {protocol.potcar_setup_profile!r} requires an explicit "
+            f"element_variants entry for element {symbol!r}"
+        )
+    return f"{symbol}{variants.get(symbol, '')}"
 
 
 def _find_potcar_component(potcar_root: Path, variant: str) -> Path:

@@ -72,6 +72,9 @@ class VaspProtocolTypeContract:
     required_method_dispersion: str | None
     potcar_family: str
     potcar_setup_profile: str
+    # True이면 계약 원소 variant 표에 없는 원소를 bare 이름으로 조용히 통과시키지 않고
+    # 거부한다. MP-like profile에서 목록 밖 원소가 MP와 다른 POTCAR로 계산되는 것을 막는다.
+    require_potcar_variant_listing: bool
     # "surface"는 a,b에만 밀도 공식을 적용하고 z를 고정 grid로 두는 표면 계약,
     # "isotropic"은 세 축 모두 같은 공식을 적용하는 bulk 계약이다. 비교 구조의 PBC가
     # slab/bulk 모두 TTT라 구조에서 자동 판별할 수 없으므로 계약이 명시 선언한다.
@@ -112,7 +115,52 @@ _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyT
             required_method_dispersion="d3",
             potcar_family="PBE",
             potcar_setup_profile="minimal",
+            require_potcar_variant_listing=False,
             kpoints_grid_mode="surface",
+        ),
+        # HEC bulk 계열: SevenNet-0(MPtrj 학습)과 정렬된 PBE static bulk 계산.
+        # MPRelaxSet과의 대조·의도적 편차는 HEC 계획서 §1.3에 실측 기록되어 있다.
+        # ISPIN은 ispin1/ispin2 protocol이 서로 다르게 갖는 값이므로 고정하지 않는다.
+        "mptrj-pbe-static": VaspProtocolTypeContract(
+            required_incar_tags=frozenset(
+                {
+                    "SYSTEM",
+                    "GGA",
+                    "ENCUT",
+                    "PREC",
+                    "ALGO",
+                    "EDIFF",
+                    "ISMEAR",
+                    "SIGMA",
+                    "ISPIN",
+                    "ISYM",
+                    "LREAL",
+                    "LASPH",
+                    "LWAVE",
+                    "LCHARG",
+                    "ICHARG",
+                    "NELM",
+                    "NELMIN",
+                    "NSW",
+                    "IBRION",
+                    "ISIF",
+                    "LMAXMIX",
+                    "NCORE",
+                    "KPAR",
+                }
+            ),
+            # IVDW가 required 집합에 없고 태그 집합이 exact이므로 dispersion 태그는
+            # 구조적으로 들어올 수 없다 — SevenNet-0가 무보정 MPtrj 학습이기 때문이다.
+            fixed_incar_values=MappingProxyType(
+                {"IBRION": -1, "NSW": 0, "ISIF": 2, "GGA": "PE"}
+            ),
+            physics_label="MPtrj-aligned PBE static",
+            required_method_functional="pbe",
+            required_method_dispersion=None,
+            potcar_family="PBE",
+            potcar_setup_profile="mp_like",
+            require_potcar_variant_listing=True,
+            kpoints_grid_mode="isotropic",
         ),
     }
 )

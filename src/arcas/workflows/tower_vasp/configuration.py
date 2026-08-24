@@ -981,13 +981,21 @@ class TowerVaspConfig:
                 f"{self.vasp_protocol.protocol_type!r}"
             )
         ncore = int(self.vasp_protocol.incar["NCORE"])
+        # KPAR가 없는 protocol은 k-point pool이 1개인 것과 같으므로 기존 검증과 동일하다.
+        kpar = int(self.vasp_protocol.incar.get("KPAR", 1))
         for name, queue in self.nurion.queues.items():
             if not queue["enabled"]:
                 continue
             mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
-            if mpi_ranks % ncore != 0:
+            if mpi_ranks % kpar != 0:
                 raise ValueError(
-                    f"enabled queue {name!r} MPI ranks={mpi_ranks} is not divisible by NCORE={ncore}"
+                    f"enabled queue {name!r} MPI ranks={mpi_ranks} is not divisible by KPAR={kpar}"
+                )
+            ranks_per_kpar_pool = mpi_ranks // kpar
+            if ranks_per_kpar_pool % ncore != 0:
+                raise ValueError(
+                    f"enabled queue {name!r} ranks per KPAR pool={ranks_per_kpar_pool} "
+                    f"is not divisible by NCORE={ncore}"
                 )
 
     @classmethod
