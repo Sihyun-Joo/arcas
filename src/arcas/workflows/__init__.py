@@ -28,7 +28,7 @@ calculations/         properties/
 | ``surface_energy``| ``single_point_without_forces``  | relaxation 없음 → force 불필요 |
 | ``wulff``         | 없음                             | γ property만 소비          |
 | ``adsorption``    | ``single_point_without_forces`` + ``relaxation`` | clean slab 1회 + 배치마다 relaxation |
-| ``energy_above_hull`` | ``single_point_without_forces`` 또는 ``relaxation`` | **``pbe`` method 전용** (hull이 PBE DFT) |
+| ``energy_above_hull`` | ``single_point_without_forces`` 또는 ``relaxation`` | **``mpa`` method 전용** (hull이 PBE DFT) |
 | ``relaxation``    | ``relaxation``                   | 범용                        |
 | ``electrocatalysis`` | 없음                          | 저장된 E_ads를 물성으로 변환 |
 """

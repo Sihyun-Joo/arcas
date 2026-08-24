@@ -3,7 +3,7 @@ schema_version: 1
 # 사용자는 method_id만 선택합니다. 아래 값은 CalculationMethodRegistry가 읽어
 # 실제 모델, modal, dispersion과 reference set의 조합을 고정합니다.
 calculation_methods:
-  rpbe:
+  oc20:
     functional: rpbe
     model_artifact_id: sevennet_omni
     modal: oc20
@@ -15,7 +15,7 @@ calculation_methods:
 
     adsorbate_reference_set_id: oc20_no_d3_atom_refs_v1
 
-  rpbe-d3:
+  oc20-d3:
     functional: rpbe
     model_artifact_id: sevennet_omni
     modal: oc20
@@ -37,7 +37,7 @@ calculation_methods:
   # 실측(LeMat bulk 250개, 2026-08-06):
   #   E_mpa/atom - E_LeMAT-DFT/atom  평균 +0.0012 eV/atom, 표준편차 0.0106 eV/atom
   # 이 산포가 EAH 의 불확실성 하한이다.
-  pbe:
+  mpa:
     functional: pbe
     model_artifact_id: sevennet_omni
     modal: mpa

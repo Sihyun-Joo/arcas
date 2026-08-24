@@ -3,7 +3,7 @@
 이 패키지는 **"어떤 방법으로, 어떻게 계산하는가"** 하나만 담당한다.
 
 ```text
-registry.py                 어떤 method 인가 (pbe / rpbe / rpbe-d3)
+registry.py                 어떤 method 인가 (oc20 / oc20-d3 / mpa)
 sevennet.py                 그 method 를 실제 모델로 여는 adapter
 batch_profiles.py           GPU 메모리에 맞춘 batch 분할 정책
 calculation_identifiers.py  계산 종류·용도와 사람이 읽는 ID

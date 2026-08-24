@@ -40,7 +40,7 @@ profiles:
   # Force를 만들지 않는 energy-only batched forward입니다.
   # value는 한 번의 model forward에 함께 넣는 구조 수(batch_size)입니다.
   - profile_id: rtx6000ada_rpbe_single_point_without_forces_v1
-    method_id: rpbe
+    method_id: oc20
     task: single_point_without_forces
     execution_unit: batch_size
     validation_status: production_validated
@@ -56,7 +56,7 @@ profiles:
   # value는 SevenNet forward와 torch-dftd 외부 batch 양쪽에 동일하게 적용됩니다.
   # 정확한 method profile을 제공하기 위해 같은 보수값으로 시작하되 상태를 구분합니다.
   - profile_id: rtx6000ada_rpbe_d3_single_point_without_forces_v1
-    method_id: rpbe-d3
+    method_id: oc20-d3
     task: single_point_without_forces
     execution_unit: batch_size
     validation_status: initial_unvalidated
@@ -72,7 +72,7 @@ profiles:
   # 아직 실증 전이므로 OOM이 발생하면 해당 구간의 값을 낮추고 다시 기록합니다.
   # value는 한 번의 force forward에서 동시에 처리하는 구조 수(active_batch_size)입니다.
   - profile_id: rtx6000ada_rpbe_single_point_with_forces_v1
-    method_id: rpbe
+    method_id: oc20
     task: single_point_with_forces
     execution_unit: active_batch_size
     validation_status: initial_unvalidated
@@ -84,7 +84,7 @@ profiles:
       - {max_natoms_inclusive: null, value: 4}
 
   - profile_id: rtx6000ada_rpbe_d3_single_point_with_forces_v1
-    method_id: rpbe-d3
+    method_id: oc20-d3
     task: single_point_with_forces
     execution_unit: active_batch_size
     validation_status: initial_unvalidated
@@ -98,7 +98,7 @@ profiles:
   # Relaxation의 value는 model batch 크기가 아니라 GPU 하나에서 동시에 실행하는
   # 독립 ASE worker 수입니다. single-point의 batch_size와 같은 값으로 해석하면 안 됩니다.
   - profile_id: rtx6000ada_rpbe_relaxation_mps_v1
-    method_id: rpbe
+    method_id: oc20
     task: relaxation
     execution_unit: workers_per_gpu
     mps_enabled: true
@@ -111,7 +111,7 @@ profiles:
       - {max_natoms_inclusive: null, value: 8}
 
   - profile_id: rtx6000ada_rpbe_relaxation_no_mps_v1
-    method_id: rpbe
+    method_id: oc20
     task: relaxation
     execution_unit: workers_per_gpu
     mps_enabled: false
@@ -126,7 +126,7 @@ profiles:
   # RPBE-D3 legacy relaxation에서 실제 사용한 process 수입니다. 다만 D3 조건만을
   # 대상으로 새로 측정한 calibration 자료는 아니므로 검증 상태를 분리합니다.
   - profile_id: rtx6000ada_rpbe_d3_relaxation_v1
-    method_id: rpbe-d3
+    method_id: oc20-d3
     task: relaxation
     execution_unit: workers_per_gpu
     mps_enabled: null
@@ -145,7 +145,7 @@ profiles:
   # 달라 별도 profile 이 필요합니다. rpbe 의 같은 task 값을 초기값으로 쓰되, mpa modal 에서
   # 실제 OOM 실증을 하지 않았으므로 상태를 initial_unvalidated 로 구분합니다.
   - profile_id: rtx6000ada_pbe_single_point_without_forces_v1
-    method_id: pbe
+    method_id: mpa
     modal: mpa
     task: single_point_without_forces
     execution_unit: batch_size
@@ -159,7 +159,7 @@ profiles:
       - {max_natoms_inclusive: null, value: 2}
 
   - profile_id: rtx6000ada_pbe_single_point_with_forces_v1
-    method_id: pbe
+    method_id: mpa
     modal: mpa
     task: single_point_with_forces
     execution_unit: active_batch_size
@@ -172,7 +172,7 @@ profiles:
       - {max_natoms_inclusive: null, value: 4}
 
   - profile_id: rtx6000ada_pbe_relaxation_no_mps_v1
-    method_id: pbe
+    method_id: mpa
     modal: mpa
     task: relaxation
     execution_unit: workers_per_gpu

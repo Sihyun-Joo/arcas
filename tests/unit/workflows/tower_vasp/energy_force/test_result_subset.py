@@ -49,7 +49,7 @@ def _pair_row(adsorbate: str, index: int) -> dict[str, object]:
         "sevennet_forces_eV_A": sevennet_forces.tolist(),
         "vasp_forces_eV_A": vasp_forces.tolist(),
         "force_error_eV_A": force_error.tolist(),
-        "method_id": "rpbe-d3",
+        "method_id": "oc20-d3",
         "sevennet_protocol_id": "single-point-with-forces-v1",
         "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
     }

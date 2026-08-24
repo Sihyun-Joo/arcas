@@ -7,10 +7,10 @@ from arcas.calculations import CalculationMethodRegistry
 
 
 def test_real_adsorbate_asset_uses_method_selected_reference_set() -> None:
-    """실제 4-tuple asset의 OOH를 rpbe-d3 기준 에너지와 연결한다."""
+    """실제 4-tuple asset의 OOH를 oc20-d3(RPBE-D3) 기준 에너지와 연결한다."""
 
     adsorbate = AdsorbateRepository().get_by_smiles("*OOH")
-    method = CalculationMethodRegistry.from_yaml().get("rpbe-d3")
+    method = CalculationMethodRegistry.from_yaml().get("oc20-d3")
     reference = AdsorbateReferenceEnergyRepository().get_for_method(
         method,
         adsorbate,

@@ -235,7 +235,7 @@ def _mptrj_protocol():
         base,
         protocol_id="mptrj-pbe-ispin1-static",
         protocol_type="mptrj-pbe-static",
-        method_id="pbe",
+        method_id="mpa",
         incar=dict(_MPTRJ_TEST_INCAR),
         kpoint_grid_mode="isotropic",
         kpoint_z_grid=None,

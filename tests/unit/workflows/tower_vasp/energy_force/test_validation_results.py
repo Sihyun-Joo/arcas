@@ -60,7 +60,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         )
 
     frame_id = "frame-1"
-    task_id = "frame-1__single_point_with_forces__energy-force-validation__rpbe-d3__oc20-rpbe-d3-static-v1"
+    task_id = "frame-1__single_point_with_forces__energy-force-validation__oc20-d3__oc20-rpbe-d3-static-v1"
     task_row = {
         "campaign_id": config.energy_force.campaign_id,
         "task_id": task_id,
@@ -139,7 +139,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "task": "single_point_with_forces",
         "purpose": "adsorption",
         "case_id": "energy-force-validation",
-        "method_id": "rpbe-d3",
+        "method_id": "oc20-d3",
         "protocol_id": config.calculation.single_point.with_forces_protocol_id,
         "status": "success",
         "natoms": 2,

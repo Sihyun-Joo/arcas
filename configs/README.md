@@ -37,9 +37,9 @@ configs/
 
 계산 방법 — `methods/`
 
-- `calculation_methods.yaml`: 사용자가 고르는 `rpbe`, `rpbe-d3`, `pbe`와 각 방법에 묶인
+- `calculation_methods.yaml`: 사용자가 고르는 `oc20`, `oc20-d3`, `mpa`와 각 방법에 묶인
   모델, modal, D3 조건, adsorbate reference set.
-  ⚠️ `pbe`의 `modal: mpa`는 hull reference가 PBE(+U) DFT이기 때문이며 바꾸면 EAH가 틀린다.
+  ⚠️ `mpa`의 `modal: mpa`는 hull reference가 PBE(+U) DFT이기 때문이며 바꾸면 EAH가 틀린다.
 
 계산 실행 설정 — `calculations/`
 
@@ -75,7 +75,7 @@ Python에서는 실행 시작 시 `AdsorptionConfig.from_yaml()`을 한 번 호�
 읽기 전용 설정을 사용합니다.
 
 계산 단계에서도 같은 원칙으로 `CalculationMethodRegistry.from_yaml()`을 실행 시작 시 한 번만
-호출합니다. 이후 `registry.get("rpbe-d3")`처럼 짧은 method ID로 읽기 전용
+호출합니다. 이후 `registry.get("oc20-d3")`처럼 짧은 method ID로 읽기 전용
 `CalculationMethod`를 조회합니다. 사용자는 reference set을 별도로 고르지 않습니다.
 
 실제 계산에서는 `CalculationConfig.from_yaml()`도 시작 시 한 번만 호출하여 세 실행기에 공유합니다.

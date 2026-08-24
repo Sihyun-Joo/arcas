@@ -18,7 +18,7 @@ Wulff construction이나 gamma처럼 force가 필요 없는 작업은
 from arcas.calculations import CalculationExecutor
 
 # 기본 YAML은 CUDA + RTX 6000 Ada profile을 사용한다.
-executor = CalculationExecutor("rpbe")
+executor = CalculationExecutor("oc20")
 
 energy_results = executor.single_point_without_forces(
     [bulk, slab],
@@ -72,12 +72,12 @@ Python에서는 실행 시작 시 `CalculationConfig.from_yaml()`을 한 번 호
 D3 조건과 adsorbate reference set을 결정한다.
 
 ```text
-rpbe      SevenNet omni / oc20 modal / FlashTP
-rpbe-d3   위 SevenNet energy·force + TorchDFTD3Calculator RPBE-D3(BJ)
-pbe       SevenNet omni / mpa  modal          ← bulk energy-above-hull 전용
+oc20      SevenNet omni / oc20 modal / FlashTP
+oc20-d3   위 SevenNet energy·force + TorchDFTD3Calculator RPBE-D3(BJ)
+mpa       SevenNet omni / mpa  modal          ← bulk energy-above-hull 전용
 ```
 
-`pbe`의 modal이 `mpa`인 이유는 hull reference가 PBE(+U) DFT라서다. 자세한 것은
+`mpa`의 modal이 `mpa`인 이유는 hull reference가 PBE(+U) DFT라서다. 자세한 것은
 `CALCULATION_METHODS_AND_REFERENCES.md` §1.
 
 모델은 `resources/artifacts.yaml`의 `sevennet_omni` 항목으로 찾는다. 결과에는 model artifact ID와
@@ -92,7 +92,7 @@ manifest SHA-256을 기록한다. CUDA를 요청했는데 사용할 수 없으�
 2. atom 수 lookup table로 batch를 나눈다.
 3. model의 `force_output` module을 제거한다.
 4. `torch.no_grad()`에서 batched forward한다.
-5. `rpbe-d3`이면 torch-dftd의 energy-only `batch_calculate(properties=["energy"])`를
+5. `oc20-d3`이면 torch-dftd의 energy-only `batch_calculate(properties=["energy"])`를
    SevenNet과 같은 batch 크기로 나누어 더한다. torch-dftd는 전달된 구조 목록을 내부에서
    다시 나누지 않으므로, 이 외부 분할이 있어야 OOM retry에서 batch를 낮추는 효과가 D3에도
    적용된다.
@@ -116,7 +116,7 @@ batch와 실제 성공 batch를 모두 저장하므로, 실증 후 YAML 값을 �
 하므로 이 경로에는 `torch.no_grad()`를 사용하지 않는다. 모델 학습은 하지 않지만 SevenNet
 `force_output` 내부 autograd는 켜 둔다.
 
-`rpbe-d3`는 같은 구조 묶음에 TorchDFTD3Calculator의 batched energy/force를 계산하여 SevenNet 값에
+`oc20-d3`는 같은 구조 묶음에 TorchDFTD3Calculator의 batched energy/force를 계산하여 SevenNet 값에
 더한다.
 
 ## 6. mobility와 raw force
@@ -163,7 +163,7 @@ lookup은 `assets/lookups/execution_batch_profiles.yaml`에 있다. 다음 값�
 - model artifact
 - modal
 - FlashTP on/off
-- method (`rpbe` / `rpbe-d3` / `pbe`)
+- method (`oc20` / `oc20-d3` / `mpa`)
 - task 전체 이름
 - relaxation scheduler에서는 MPS on/off
 

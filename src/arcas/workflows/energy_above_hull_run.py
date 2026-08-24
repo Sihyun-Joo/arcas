@@ -2,19 +2,19 @@
 
 ```text
 Bulk
- → PBE 눈금으로 total energy 계산            (simulations, pbe method = SevenNet mpa modal)
+ → PBE 눈금으로 total energy 계산            (simulations, mpa method = SevenNet mpa modal)
  → 그 화학계의 모든 부분계 기준 상 조회       (storage.hull_reference)
  → convex hull 구성과 EAH 계산                (analysis.stability)
  → bulk_stability stage 저장                  (storage.properties)
 ```
 
-왜 ``pbe`` method 여야 하는가
+왜 ``mpa`` method 여야 하는가
 ---------------------------
 hull reference(``assets/databases/bulk/hull_reference_lemat.parquet``)는 LeMat-Bulk의
 **PBE(+U) DFT** 에너지다. hull과 평가할 구조의 에너지는 같은 이론 수준이어야 하므로, SevenNet도
-PBE를 학습한 ``mpa`` modal을 써야 한다. RPBE를 학습한 ``oc20`` modal(= ``rpbe``/``rpbe-d3``
+PBE를 학습한 ``mpa`` modal을 써야 한다. RPBE를 학습한 ``oc20`` modal(= ``oc20``/``oc20-d3``
 method)을 쓰면 hull과 눈금이 어긋나 EAH가 통째로 틀린다. 이 workflow는 method의 functional이
-``pbe``가 아니면 오류를 낸다.
+``pbe``(즉 ``mpa`` method)가 아니면 오류를 낸다.
 
 정확도
 -----
@@ -81,7 +81,7 @@ def _require_pbe_scale(executor: CalculationExecutor) -> None:
             f"energy above hull requires a {HULL_REFERENCE_FUNCTIONAL!r} method because the "
             "hull reference is PBE(+U) DFT, but the executor uses "
             f"{executor.method.method_id!r} (functional={executor.method.functional!r}, "
-            f"modal={executor.method.modal!r}). Use the 'pbe' method (SevenNet mpa modal)."
+            f"modal={executor.method.modal!r}). Use the 'mpa' method (SevenNet mpa modal)."
         )
 
 
@@ -105,7 +105,7 @@ def run_energy_above_hull(
     bulks
         ``bulk_id``가 있는 :class:`Bulk` 목록.
     executor
-        ``functional='pbe'``인 :class:`CalculationExecutor`. 다른 method는 거부한다.
+        ``functional='pbe'``인 :class:`CalculationExecutor`(= ``mpa`` method). 다른 method는 거부한다.
     hull_reference
         실행 시작 시 한 번 만든 :class:`HullReferenceRepository`. 199만 행을 메모리에
         올리므로 Bulk마다 새로 만들지 않는다.
@@ -129,7 +129,7 @@ def run_energy_above_hull(
 
     오류
     ----
-    executor의 functional이 ``pbe``가 아니면 즉시 ``ValueError``를 낸다. 계산 자체는 되지만
+    executor의 functional이 ``pbe``가 아니면(즉 ``mpa`` method가 아니면) 즉시 ``ValueError``를 낸다. 계산 자체는 되지만
     hull과 눈금이 달라 결과가 조용히 틀리는 것을 막기 위해서다.
     """
 

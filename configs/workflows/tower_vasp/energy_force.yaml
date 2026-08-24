@@ -27,7 +27,7 @@ reading:
   maximum_row_group_uncompressed_bytes: 4294967296
 
 comparison:
-  sevennet_method_id: rpbe-d3
+  sevennet_method_id: oc20-d3
   vasp_protocol_id: oc20-rpbe-d3-static-v1
   # campaign/pool snapshot 안에서는 관례 파일 vasp_protocol.yaml이 우선합니다.
   vasp_protocol_config: calculations/vasp/oc20_rpbe_d3_static.yaml

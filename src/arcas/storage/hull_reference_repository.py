@@ -29,7 +29,7 @@ A-B-C 삼원계의 hull을 만들려면 그 **부분계 전부**의 상이 필�
 눈금 주의
 --------
 이 표의 에너지는 **DFT** 값이다. 새 구조를 SevenNet으로 계산해 이 hull 위에 올릴 때는 PBE를
-학습한 ``mpa`` modal(= ARCAS ``pbe`` method)을 써야 한다. RPBE를 학습한 ``oc20`` modal을 쓰면
+학습한 ``mpa`` modal(= ARCAS ``mpa`` method)을 써야 한다. RPBE를 학습한 ``oc20`` modal을 쓰면
 눈금이 어긋난다. 실측(250개 bulk)에서 ``E_mpa/atom - E_DFT/atom``은 평균 +0.0012 eV/atom,
 표준편차 0.0106 eV/atom이었고, 이 산포가 EAH 불확실성의 하한이다.
 """

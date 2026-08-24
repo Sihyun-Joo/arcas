@@ -38,7 +38,7 @@ def test_with_force_profile_uses_selected_initial_rolling_batch_values() -> None
         model_artifact_id="sevennet_omni",
         modal="oc20",
         flash_tp_enabled=True,
-        method_id="rpbe",
+        method_id="oc20",
         task=CalculationTask.SINGLE_POINT_WITH_FORCES,
     )
 
@@ -68,7 +68,7 @@ def test_profile_resolution_never_uses_a_near_match() -> None:
             model_artifact_id="sevennet_omni",
             modal="oc20",
             flash_tp_enabled=False,
-            method_id="rpbe",
+            method_id="oc20",
             task="single_point_without_forces",
         )
 
@@ -78,7 +78,7 @@ def test_profile_resolution_never_uses_a_near_match() -> None:
             model_artifact_id="sevennet_omni",
             modal="oc20",
             flash_tp_enabled=True,
-            method_id="rpbe-d3",
+            method_id="oc20-d3",
             task="relaxation",
             mps_enabled=True,
         )

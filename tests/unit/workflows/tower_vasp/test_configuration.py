@@ -28,7 +28,7 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
     }
     assert config.energy_force.source_pbc == (True, True, False)
     assert config.energy_force.comparison_pbc == (True, True, True)
-    assert config.vasp_protocol.method_id == "rpbe-d3"
+    assert config.vasp_protocol.method_id == "oc20-d3"
     assert config.nurion.queues["normal"]["select"] == 2
     assert config.nurion.controller["walltime"] == "12:00:00"
     assert config.nurion.worker["task_timeout_s"] == 21600
@@ -164,7 +164,7 @@ def test_root_config_rejects_cross_validation_mismatches() -> None:
     protocol = config.vasp_protocol
 
     with pytest.raises(ValueError, match="method_id do not match"):
-        replace(config, vasp_protocol=replace(protocol, method_id="rpbe"))
+        replace(config, vasp_protocol=replace(protocol, method_id="oc20"))
     with pytest.raises(ValueError, match="does not match loaded protocol"):
         replace(config, vasp_protocol=replace(protocol, protocol_id="oc20-unknown"))
     with pytest.raises(ValueError, match="not divisible by NCORE"):
@@ -218,7 +218,7 @@ def test_root_config_validates_kpar_pool_divisibility() -> None:
             config.vasp_protocol,
             protocol_id="mptrj-pbe-ispin1-static",
             protocol_type="mptrj-pbe-static",
-            method_id="pbe",
+            method_id="mpa",
             incar={**incar, **incar_changes},
             kpoint_grid_mode="isotropic",
             kpoint_z_grid=None,
@@ -227,7 +227,7 @@ def test_root_config_validates_kpar_pool_divisibility() -> None:
         )
         energy_force = replace(
             config.energy_force,
-            sevennet_method_id="pbe",
+            sevennet_method_id="mpa",
             vasp_protocol_id="mptrj-pbe-ispin1-static",
         )
         return replace(config, vasp_protocol=protocol, energy_force=energy_force)

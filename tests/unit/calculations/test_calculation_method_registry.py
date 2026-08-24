@@ -10,23 +10,23 @@ from arcas.calculations import CalculationMethodRegistry
 def test_registry_returns_explicit_immutable_methods() -> None:
     """현재 승인된 세 method만 읽기 전용 객체로 반환한다.
 
-    ``pbe``는 bulk energy-above-hull 전용이다. hull reference가 PBE(+U) DFT이므로 PBE를
+    ``mpa``는 bulk energy-above-hull 전용이다. hull reference가 PBE(+U) DFT이므로 PBE를
     학습한 ``mpa`` modal을 쓰고, 흡착에 쓰지 않으므로 reference set이 없다.
     """
 
     registry = CalculationMethodRegistry.from_yaml()
 
-    assert registry.ids == ("pbe", "rpbe", "rpbe-d3")
-    pbe = registry.get("pbe")
-    assert pbe.functional == "pbe"
-    assert pbe.modal == "mpa"
-    assert pbe.dispersion is None
-    assert pbe.adsorbate_reference_set_id is None
+    assert registry.ids == ("mpa", "oc20", "oc20-d3")
+    mpa = registry.get("mpa")
+    assert mpa.functional == "pbe"
+    assert mpa.modal == "mpa"
+    assert mpa.dispersion is None
+    assert mpa.adsorbate_reference_set_id is None
 
-    rpbe = registry.get("rpbe")
-    d3 = registry.get("rpbe-d3")
-    assert rpbe.dispersion is None
-    assert rpbe.d3_damping is None
+    oc20 = registry.get("oc20")
+    d3 = registry.get("oc20-d3")
+    assert oc20.dispersion is None
+    assert oc20.d3_damping is None
     assert d3.dispersion == "d3"
     assert d3.d3_damping == "bj"
     assert d3.d3_xc == "rpbe"

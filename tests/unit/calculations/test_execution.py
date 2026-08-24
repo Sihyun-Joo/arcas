@@ -111,7 +111,7 @@ def _structure(structure_id: str, *, n: int = 2) -> AtomicStructure:
 
 def _executor(backend: FakeBackend, config: CalculationConfig) -> CalculationExecutor:
     return CalculationExecutor(
-        "rpbe",
+        "oc20",
         config=config,
         method_registry=CalculationMethodRegistry.from_yaml(),
         backend=backend,
@@ -273,12 +273,12 @@ def test_identifier_helpers_use_full_task_name_and_external_run_number() -> None
         "surface-1",
         "single_point_with_forces",
         "clean",
-        "rpbe",
+        "oc20",
         "single-point-with-forces-v1",
     )
 
     assert calculation_id == (
-        "surface-1__single_point_with_forces__clean__rpbe__"
+        "surface-1__single_point_with_forces__clean__oc20__"
         "single-point-with-forces-v1"
     )
     assert make_run_id(calculation_id, 3).endswith("__r03")

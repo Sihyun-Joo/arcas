@@ -63,7 +63,7 @@ wulff:
 # bulk 안정성(energy above hull) 판정 문턱값입니다.
 #
 # hull reference 는 LeMat-Bulk 의 PBE(+U) DFT 이므로, 평가할 구조도 PBE 를 학습한 SevenNet
-# mpa modal(= ARCAS `pbe` method)로 계산해야 합니다. RPBE 를 학습한 oc20 modal 을 쓰면
+# mpa modal(= ARCAS `mpa` method)로 계산해야 합니다. RPBE 를 학습한 oc20 modal 을 쓰면
 # hull 과 눈금이 어긋납니다.
 #
 # 실측(LeMat bulk 250개, 2026-08-06): E_mpa/atom - E_DFT/atom 의 표준편차가 0.0106 eV/atom

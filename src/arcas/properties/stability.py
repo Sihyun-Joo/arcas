@@ -20,7 +20,7 @@ E_above_hull = max(reference_hull_delta, 0)
 ----------------
 hull을 이루는 기준 상과 평가할 구조의 에너지가 **같은 이론 수준**이어야 한다. ARCAS의 hull
 reference는 LeMat-Bulk의 PBE(+U) DFT이므로, 평가할 구조도 PBE를 학습한 SevenNet ``mpa``
-modal(= ``pbe`` method)로 계산해야 한다. RPBE를 학습한 ``oc20`` modal을 쓰면 hull과 눈금이
+modal(= ``mpa`` method)로 계산해야 한다. RPBE를 학습한 ``oc20`` modal을 쓰면 hull과 눈금이
 어긋나 EAH가 통째로 틀린다.
 """
 

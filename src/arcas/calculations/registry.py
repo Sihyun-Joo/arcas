@@ -31,8 +31,8 @@ class CalculationMethod:
     입력값
     ------
     method_id
-        사용자가 선택하는 짧은 이름입니다. 현재 일반/흡착 계산용 ``"rpbe"``,
-        ``"rpbe-d3"``와 bulk energy-above-hull 전용 ``"pbe"``가 등록되어 있습니다.
+        사용자가 선택하는 짧은 이름입니다. 현재 일반/흡착 계산용 ``"oc20"``,
+        ``"oc20-d3"``와 bulk energy-above-hull 전용 ``"mpa"``가 등록되어 있습니다.
     functional
         모델과 dispersion이 나타내는 exchange-correlation functional 이름입니다.
     model_artifact_id
@@ -46,7 +46,7 @@ class CalculationMethod:
     adsorbate_reference_set_id
         이 방법과 함께 사용해야 하는 adsorbate reference set ID입니다. 사용자가
         별도로 선택하는 옵션이 아닙니다. 흡착 계산에 쓰지 않는 method(예: bulk
-        energy-above-hull 전용 ``pbe``)는 ``None``입니다. ``None``인 method로 흡착종
+        energy-above-hull 전용 ``mpa``)는 ``None``입니다. ``None``인 method로 흡착종
         기준 에너지를 조회하면 다른 값으로 대체하지 않고 오류가 납니다.
 
     기능
@@ -81,7 +81,7 @@ class CalculationMethod:
             "model_artifact_id": self.model_artifact_id,
             "modal": self.modal,
         }
-        # 흡착에 쓰지 않는 method(예: bulk EAH 전용 pbe)는 reference set 이 없어도 된다.
+        # 흡착에 쓰지 않는 method(예: bulk EAH 전용 mpa)는 reference set 이 없어도 된다.
         # 값이 있으면 문자열이어야 하고, 비어 있는 문자열은 허용하지 않는다.
         if self.adsorbate_reference_set_id is not None:
             text_fields["adsorbate_reference_set_id"] = self.adsorbate_reference_set_id

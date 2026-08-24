@@ -174,7 +174,7 @@ class ExecutionBatchProfileRegistry:
                 gpu_name=str(hardware["gpu_name"]),
                 nominal_vram_GB=int(hardware["nominal_vram_GB"]),
                 model_artifact_id=str(hardware["model_artifact_id"]),
-                # method 마다 modal 이 다를 수 있다(예: pbe -> mpa). profile 이
+                # method 마다 modal 이 다를 수 있다(예: mpa method -> mpa modal). profile 이
                 # 명시하면 그 값을 쓰고, 없으면 hardware 기본값을 쓴다.
                 modal=str(raw.get("modal", hardware["modal"])),
                 flash_tp_enabled=bool(hardware["flash_tp_enabled"]),

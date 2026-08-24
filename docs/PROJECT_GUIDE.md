@@ -703,8 +703,8 @@ relaxation 또는 reconstruction 이후의 slab 좌표로 원래 bulk를 추론�
 예:
 
 ```text
-mp-103_h1k1l0_t2__adsrelax__OH-s05__rpbe-d3__adsfree-v1
-mp-103_h1k1l0_t2__gamma__clean__rpbe__static-v1
+mp-103_h1k1l0_t2__adsrelax__OH-s05__oc20-d3__adsfree-v1
+mp-103_h1k1l0_t2__gamma__clean__oc20__static-v1
 mp-103__bulkrelax__clean__pbe__allfree-v1
 ```
 
@@ -715,7 +715,7 @@ mp-103__bulkrelax__clean__pbe__allfree-v1
 | `structure_id` | `mp-103_h1k1l0_t2` | 계산 입력 구조 |
 | `task` | `adsrelax` | 수행하는 작업 |
 | `case` | `OH-s05` | adsorbate/site 또는 계산 대상 |
-| `method` | `rpbe-d3` | 사용자가 선택한 functional/method preset |
+| `method` | `oc20-d3` | 사용자가 선택한 functional/method preset |
 | `protocol` | `adsfree-v1` | mobility, optimizer, convergence 설정 묶음 |
 
 ID 문자열에서만 정보를 복원하지 않는다. DB에는 각 필드를 별도 컬럼으로 저장한다.
@@ -748,7 +748,7 @@ max_steps: 500
 예:
 
 ```text
-mp-103_h1k1l0_t2__adsrelax__OH-s05__rpbe-d3__adsfree-v1__r01
+mp-103_h1k1l0_t2__adsrelax__OH-s05__oc20-d3__adsfree-v1__r01
 ```
 
 `r01` 실패 후 같은 calculation을 재실행하면 `r02`가 된다. worker가 독립적으로 번호를 만들지
@@ -770,14 +770,14 @@ campaign_name: lemat-rpbed3-adsorption-v1
 ## 12. Calculation method와 adsorbate reference
 
 사용자는 `method_id` 하나를 선택하고, `CalculationMethodRegistry`가 이에 묶인 모델, modal, D3 조건과
-adsorbate reference set을 조회한다. 현재 method는 `rpbe`, `rpbe-d3`, `pbe` 세 개를 등록한다. `pbe`는 hull reference가 PBE(+U)
+adsorbate reference set을 조회한다. 현재 method는 `oc20`, `oc20-d3`, `mpa` 세 개를 등록한다. `mpa`는 hull reference가 PBE(+U)
 DFT이므로 PBE를 학습한 `mpa` modal을 쓰며, 흡착에 쓰지 않으므로 adsorbate reference set이 없다. 실제
 calculator와 세 기본 실행기는 `arcas.calculations` 및 `arcas.calculations`에 구현되어 있다.
 
 ```text
-rpbe     → SevenNet omni, OC20 modal, D3 없음      (RPBE, 흡착/gamma)
-rpbe-d3  → SevenNet omni, OC20 modal, D3(BJ)        (RPBE, 흡착 production)
-pbe      → SevenNet omni, mpa  modal, D3 없음       (PBE, bulk energy-above-hull 전용)
+oc20     → SevenNet omni, OC20 modal, D3 없음      (RPBE, 흡착/gamma)
+oc20-d3  → SevenNet omni, OC20 modal, D3(BJ)        (RPBE, 흡착 production)
+mpa      → SevenNet omni, mpa  modal, D3 없음       (PBE, bulk energy-above-hull 전용)
 ```
 
 실제 registry는 `configs/methods/calculation_methods.yaml`에 있다. Python에서는 실행 시작 시 한 번
@@ -787,7 +787,7 @@ pbe      → SevenNet omni, mpa  modal, D3 없음       (PBE, bulk energy-above-
 from arcas.calculations import CalculationMethodRegistry
 
 methods = CalculationMethodRegistry.from_yaml()
-method = methods.get("rpbe-d3")
+method = methods.get("oc20-d3")
 ```
 
 `CalculationMethod`는 별도 하위 설정 클래스를 늘리지 않고 필요한 값을 평평한 필드로 보존하는
@@ -822,7 +822,7 @@ D3 사용 여부에 따라 기준 에너지가 달라지고, 잘못된 set을 �
 
 실제 값은 `assets/lookups/adsorbate_reference_energies.yaml`의 versioned reference set에만 저장한다.
 SMILES나 reaction string이 아니라 실제 `Adsorbate.atoms`의 원소 조성을 읽어 합산한다. 이 방식은
-`rpbe-d3`에도 그대로 적용되며 H/O/OH/OOH 값이 위 표와 일치한다.
+`oc20-d3`에도 그대로 적용되며 H/O/OH/OOH 값이 위 표와 일치한다.
 
 현재 D3 set에는 H/O만 확정되어 있으므로 C/N을 포함한 adsorbate에는 값을 추정하지 않고 오류를
 발생시킨다. 계산/campaign YAML에서 숫자 `E_ref` 하나를 직접 덮어쓰는 입력도 제공하지 않는다.
@@ -1059,7 +1059,7 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 - 내부 원자 순서는 lineage를 위해 보존하고, VASP 출력 복사본만 원소별로 안정 정렬한다.
 - 원자 identity 필드는 `atom_uid`, 현재 배열 위치는 `atom_index`로 구분한다.
 - simulation 방법과 relaxation 조건은 config로 변경 가능해야 한다.
-- `CalculationMethodRegistry`가 `rpbe`, `rpbe-d3`를 실제 SevenNet modal/dispersion 및 호환
+- `CalculationMethodRegistry`가 `oc20`, `oc20-d3`를 실제 SevenNet modal/dispersion 및 호환
   adsorbate reference set에 연결한다.
 - calculation/run ID는 사람이 작업 내용을 알 수 있는 규칙 기반 문자열을 사용한다.
 - simulation을 구현하기 전에 산출물 계층을 먼저 설계한다.

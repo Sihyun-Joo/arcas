@@ -1,5 +1,12 @@
 # 계산 방법과 Adsorbate 기준 에너지
 
+> **2026-08-18 method ID 재편**: `rpbe`→`oc20`, `rpbe-d3`→`oc20-d3`, `pbe`→`mpa`.
+> 명명 축을 학습 데이터/모달 이름으로 통일했다 (HEC 계획서 §2 결정 3). method ID가
+> modal 값과 같은 문자열인 것은 의도적 동명이며 항상 별도 필드에 저장된다.
+> `functional` 필드(`rpbe`/`pbe`)와 reference set ID는 물리·데이터 값이므로 그대로다.
+> 이 날짜 이전에 생산된 pool·campaign의 저장 `method_id`는 옛 ID이며, 그 산출물을
+> 다시 다루려면 재편 이전 commit을 사용한다.
+
 이 문서는 사용자가 `method_id`를 골랐을 때 ARCAS가 어떤 설정과 흡착종 기준
 에너지를 사용하는지 설명한다. 실제 SevenNet/D3 calculator 생성과 세 기본 계산 실행은
 `arcas.calculations.CalculationExecutor`가 담당하며, 이 문서는 method와 reference 결합에 집중한다.
@@ -21,17 +28,17 @@ modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
 
 | `method_id` | modal | functional | dispersion | 쓰는 곳 |
 |---|---|---|---|---|
-| `rpbe` | `oc20` | RPBE | 없음 | γ, Wulff |
-| `rpbe-d3` | `oc20` | RPBE | D3(BJ) | 흡착 production |
-| `pbe` | **`mpa`** | PBE | 없음 | bulk energy-above-hull **전용** |
+| `oc20` | `oc20` | RPBE | 없음 | γ, Wulff |
+| `oc20-d3` | `oc20` | RPBE | D3(BJ) | 흡착 production |
+| `mpa` | **`mpa`** | PBE | 없음 | bulk energy-above-hull **전용** |
 
-⚠️ **`pbe`가 `mpa` modal인 것은 선택이 아니라 필수다.** hull reference
+⚠️ **`mpa`가 `mpa` modal인 것은 선택이 아니라 필수다.** hull reference
 (`assets/databases/bulk/hull_reference_lemat.parquet`)가 LeMat-Bulk의 **PBE(+U) DFT** 에너지이므로,
 평가할 구조도 PBE를 학습한 `mpa` modal로 계산해야 눈금이 맞는다. RPBE를 학습한 `oc20`을 쓰면
 EAH가 통째로 틀리는데 **값은 그럴듯하게 나온다.** 그래서 `run_energy_above_hull`은 executor의
-functional이 `pbe`가 아니면 즉시 오류를 낸다.
+functional이 `mpa`가 아니면 즉시 오류를 낸다.
 
-`pbe`는 흡착에 쓰지 않으므로 `adsorbate_reference_set_id`가 `null`이다.
+`mpa`는 흡착에 쓰지 않으므로 `adsorbate_reference_set_id`가 `null`이다.
 
 ### Adsorbate reference set
 
@@ -55,7 +62,7 @@ methods = CalculationMethodRegistry.from_yaml()
 references = AdsorbateReferenceEnergyRepository()
 adsorbates = AdsorbateRepository()
 
-method = methods.get("rpbe-d3")
+method = methods.get("oc20-d3")
 adsorbate = adsorbates.get_by_smiles("*OOH")
 reference = references.get_for_method(method, adsorbate)
 
@@ -78,7 +85,7 @@ print(reference.total_energy_eV)  # -17.93461
 - 없는 method ID를 요청하면 오류를 낸다. 비슷한 이름이나 기본 method로 바꾸지 않는다.
 - method와 reference set의 functional, dispersion, D3 damping, D3 XC, three-body 조건 중 하나라도
   다르면 오류를 낸다.
-- 선택된 set에 흡착종 원소가 없으면 오류를 낸다. 현재 `rpbe-d3` set에는 H/O만 있으므로 C/N을
+- 선택된 set에 흡착종 원소가 없으면 오류를 낸다. 현재 `oc20-d3` set에는 H/O만 있으므로 C/N을
   포함한 흡착종을 추정값으로 계산하지 않는다.
 - calculation/campaign YAML에서 숫자 `E_ref` 하나를 직접 덮어쓰는 입력은 제공하지 않는다.
   새 값이 필요하면 출처가 기록된 새 versioned reference set을 추가한다.
@@ -87,16 +94,16 @@ print(reference.total_energy_eV)  # -17.93461
 
 ## 4. 구조 계층과 계산 계층의 경계
 
-`AdsorbateSlab`은 원자 좌표, cell, PBC와 tag를 나타내는 구조 객체다. 동일한 구조를 `rpbe`와
-`rpbe-d3`로 각각 계산할 수 있으므로 구조 객체에 method나 reference set을 고정하지 않는다.
+`AdsorbateSlab`은 원자 좌표, cell, PBC와 tag를 나타내는 구조 객체다. 동일한 구조를 `oc20`와
+`oc20-d3`로 각각 계산할 수 있으므로 구조 객체에 method나 reference set을 고정하지 않는다.
 
 ```text
 AdsorbateSlab 구조
        │
-       ├── Calculation(method=rpbe)
+       ├── Calculation(method=oc20)
        │      └── oc20_no_d3_atom_refs_v1
        │
-       └── Calculation(method=rpbe-d3)
+       └── Calculation(method=oc20-d3)
               └── rpbe_d3bj_rhe_refs_v1
 ```
 

@@ -57,7 +57,7 @@ def test_run_electrocatalysis_writes_one_compact_yaml_and_one_3x2_plot(
     result = run_electrocatalysis(
         {"H": -0.1, "O": 2.0, "OH": 1.0, "OOH": 3.5},
         output_directory=output,
-        method_id="rpbe-d3",
+        method_id="oc20-d3",
         adsorbate_reference_set_id="rpbe_d3bj_rhe_refs_v1",
     )
 
@@ -105,7 +105,7 @@ def test_run_electrocatalysis_writes_one_compact_yaml_and_one_3x2_plot(
     assert document["overpotential_unit"] == "V"
     assert document["overpotentials"] == result.overpotentials()
     assert document["provenance"] == {
-        "method_id": "rpbe-d3",
+        "method_id": "oc20-d3",
         "adsorbate_reference_set_id": "rpbe_d3bj_rhe_refs_v1",
     }
     assert set(document["free_energy_paths"]) == {"her", "oer", "orr"}

@@ -19,7 +19,7 @@ def _adsorbate(formula: str) -> Adsorbate:
 def test_d3_reference_uses_element_composition_without_duplicate_species_values() -> None:
     methods = CalculationMethodRegistry.from_yaml()
     references = AdsorbateReferenceEnergyRepository()
-    method = methods.get("rpbe-d3")
+    method = methods.get("oc20-d3")
 
     hydrogen = references.get_for_method(method, _adsorbate("H"))
     oxygen = references.get_for_method(method, _adsorbate("O"))
@@ -43,14 +43,14 @@ def test_d3_missing_carbon_reference_raises_without_fallback() -> None:
     references = AdsorbateReferenceEnergyRepository()
 
     with pytest.raises(ValueError, match="no values for elements.*C"):
-        references.get_for_method(methods.get("rpbe-d3"), _adsorbate("CO"))
+        references.get_for_method(methods.get("oc20-d3"), _adsorbate("CO"))
 
 
 def test_no_d3_reference_supports_registered_carbon_and_nitrogen() -> None:
     methods = CalculationMethodRegistry.from_yaml()
     references = AdsorbateReferenceEnergyRepository()
 
-    result = references.get_for_method(methods.get("rpbe"), _adsorbate("CN"))
+    result = references.get_for_method(methods.get("oc20"), _adsorbate("CN"))
 
     assert result.element_counts == (("C", 1), ("N", 1))
     assert len(result.element_reference_energies_eV) == 2
@@ -59,7 +59,7 @@ def test_no_d3_reference_supports_registered_carbon_and_nitrogen() -> None:
 def test_method_and_reference_d3_conditions_must_match() -> None:
     methods = CalculationMethodRegistry.from_yaml()
     references = AdsorbateReferenceEnergyRepository()
-    changed_method = replace(methods.get("rpbe-d3"), d3_damping="zero")
+    changed_method = replace(methods.get("oc20-d3"), d3_damping="zero")
 
     with pytest.raises(ValueError, match="incompatible"):
         references.get_for_method(changed_method, _adsorbate("O"))

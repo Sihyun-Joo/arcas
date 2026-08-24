@@ -47,7 +47,7 @@ missing = property_repository.missing_gamma(expected_surface_ids)
 | `surface_energy` | `relax=False` → `single_point_without_forces`<br>`relax=True` → `relaxation` | relaxation 없으면 force 불필요 |
 | `wulff` | **없음** | γ property만 소비 |
 | `adsorption` | `single_point_without_forces` 또는 clean-slab `relaxation` 1회 + 배치마다 `relaxation` | mobility에 따라 다름 |
-| `energy_above_hull` | `single_point_without_forces` 또는 `relaxation` | **`pbe` method 전용** |
+| `energy_above_hull` | `single_point_without_forces` 또는 `relaxation` | **`mpa` method 전용** |
 | `relaxation` | `relaxation` | 범용 |
 | `electrocatalysis` | 없음 | 저장된 H/O/OH/OOH 흡착에너지만 소비 |
 
@@ -153,14 +153,14 @@ Bulk
  → bulk_stability stage 저장             storage.property_repository
 ```
 
-### 왜 `pbe` method 여야 하는가
+### 왜 `mpa` method 여야 하는가
 
 hull reference(`assets/databases/bulk/hull_reference_lemat.parquet`, LeMat-Bulk 199만 상)는
 **PBE(+U) DFT** 에너지다. hull과 평가할 구조가 같은 이론 수준이어야 하므로 SevenNet도 PBE를
-학습한 `mpa` modal을 써야 한다. RPBE를 학습한 `oc20` modal(= `rpbe`/`rpbe-d3`)을 쓰면 눈금이
+학습한 `mpa` modal을 써야 한다. RPBE를 학습한 `oc20` modal(= `oc20`/`oc20-d3`)을 쓰면 눈금이
 어긋나 EAH가 통째로 틀린다.
 
-`run_energy_above_hull`은 executor의 functional이 `pbe`가 아니면 **즉시 오류**를 낸다. 계산은
+`run_energy_above_hull`은 executor의 functional이 `mpa`가 아니면 **즉시 오류**를 낸다. 계산은
 되지만 결과가 조용히 틀리는 것이 가장 위험하기 때문이다.
 
 ### 검증된 정확도 (2026-08-06)
@@ -191,7 +191,7 @@ A-B-C 삼원계의 hull은 부분계 **전부**를 필요로 한다.
 ```python
 hull = HullReferenceRepository()        # 실행당 1회 (약 23초, 199만 행)
 results, failures = run_energy_above_hull(
-    bulks, executor=CalculationExecutor("pbe"), hull_reference=hull,
+    bulks, executor=CalculationExecutor("mpa"), hull_reference=hull,
     property_repository=repository, part_name="b0001",
 )
 ```
@@ -237,7 +237,7 @@ G_ads,X = E_ads,X + G_corr,X
 result = run_electrocatalysis(
     {"H": E_H, "O": E_O, "OH": E_OH, "OOH": E_OOH},
     output_directory="results/catalyst-001",
-    method_id="rpbe-d3",
+    method_id="oc20-d3",
     adsorbate_reference_set_id="rpbe_d3bj_rhe_refs_v1",
 )
 

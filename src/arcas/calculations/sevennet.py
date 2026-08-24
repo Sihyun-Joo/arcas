@@ -353,7 +353,7 @@ class SevenNetBackend:
             from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
         except ImportError as exc:
             raise ImportError(
-                "method 'rpbe-d3' requires the optional torch-dftd package"
+                f"method {self.method.method_id!r} requires the optional torch-dftd package"
             ) from exc
         self._d3_calculator = TorchDFTD3Calculator(
             damping=self.method.d3_damping,

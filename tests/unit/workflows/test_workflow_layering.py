@@ -96,7 +96,7 @@ def _cpu_config() -> CalculationConfig:
 @pytest.fixture
 def executor() -> CalculationExecutor:
     return CalculationExecutor(
-        "rpbe",
+        "oc20",
         config=_cpu_config(),
         backend=SurfacePenaltyBackend(),
     )
@@ -188,7 +188,7 @@ def test_surface_energy_workflow_fills_gamma_then_wulff_consumes_it(
         cubic_bulk,
         property_repository=repository,
         part_name="g0001",
-        method_id="rpbe",
+        method_id="oc20",
         expected_surface_ids=result.surface_ids,
         on_missing_gamma="error",
     )
@@ -614,7 +614,7 @@ def test_bulk_only_method_has_no_adsorbate_reference_set() -> None:
     from arcas.storage import AdsorbateReferenceEnergyRepository
     from arcas.calculations import CalculationMethodRegistry
 
-    method = CalculationMethodRegistry.from_yaml().get("pbe")
+    method = CalculationMethodRegistry.from_yaml().get("mpa")
     assert method.adsorbate_reference_set_id is None
     adsorbate = Adsorbate(
         Atoms("O", positions=[[0.0, 0.0, 0.0]]),

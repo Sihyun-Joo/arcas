@@ -69,7 +69,7 @@ legacy 함수의 default가 가장 아래인 이유는 실제 production wrapper
 - 한 객체의 생성자에서 수백 개 구조를 만들지 않는다.
 - 같은 기능을 다른 디렉터리에 다시 구현하지 않는다.
 - 실제로 쓰지 않는 mode와 class를 미래 가능성만으로 미리 만들지 않는다.
-- 현재 필요한 method는 `rpbe`, `rpbe-d3`, `pbe` 셋뿐이다 (`pbe`는 energy-above-hull 전용).
+- 현재 필요한 method는 `oc20`, `oc20-d3`, `mpa` 셋뿐이다 (`mpa`는 energy-above-hull 전용).
 - 현재 필요한 relaxation optimizer는 고정-cell ASE `BFGS` 하나뿐이다.
 - OrientedBulk 최소단위 reduction은 legacy `inplane` 한 가지뿐이다. `primitive_mode` 선택지는
   만들지 않는다.
@@ -342,11 +342,11 @@ reference energy의 유일한 숫자 출처는
 
 ### 8.2 CalculationMethod와 reference set
 
-사용자는 `rpbe` 또는 `rpbe-d3` method ID만 선택한다. `CalculationMethodRegistry`가 모델,
+사용자는 `oc20` 또는 `oc20-d3` method ID만 선택한다. `CalculationMethodRegistry`가 모델,
 modal, D3 설정과 호환 reference set을 함께 정한다.
 
-- `rpbe` → `oc20_no_d3_atom_refs_v1`
-- `rpbe-d3` → 내부 versioned set `rpbe_d3bj_rhe_refs_v1`
+- `oc20` → `oc20_no_d3_atom_refs_v1`
+- `oc20-d3` → 내부 versioned set `rpbe_d3bj_rhe_refs_v1`
 
 흡착종 reference는 SMILES 문자열 lookup이 아니라 실제 원소 조성을 합산한다. 예를 들어 OOH는
 `2 × E_ref(O) + E_ref(H)`다. RPBE-D3 set은 현재 H/O만 제공하므로 C/N을 추정하지 않고 오류를

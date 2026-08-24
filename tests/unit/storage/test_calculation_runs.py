@@ -39,7 +39,7 @@ def _single_point(*, persistent: bool = True) -> SinglePointResult:
         "surface-1",
         CalculationTask.SINGLE_POINT_WITH_FORCES,
         "clean",
-        "rpbe",
+        "oc20",
         "single-point-with-forces-v1",
     )
     return SinglePointResult(
@@ -49,7 +49,7 @@ def _single_point(*, persistent: bool = True) -> SinglePointResult:
         task=CalculationTask.SINGLE_POINT_WITH_FORCES,
         purpose=CalculationPurpose.ADSORPTION,
         case_id="clean",
-        method_id="rpbe",
+        method_id="oc20",
         protocol_id="single-point-with-forces-v1",
         status=RunStatus.SUCCESS,
         natoms=2,
@@ -82,7 +82,7 @@ def _relaxation() -> tuple[RelaxationResult, AtomicStructure]:
         "ads-h",
         CalculationTask.RELAXATION,
         "H-s01",
-        "rpbe",
+        "oc20",
         "fixed-cell-bfgs-v1",
     )
     frames = (
@@ -107,7 +107,7 @@ def _relaxation() -> tuple[RelaxationResult, AtomicStructure]:
         structure_id="ads-h",
         purpose=CalculationPurpose.ADSORPTION,
         case_id="H-s01",
-        method_id="rpbe",
+        method_id="oc20",
         protocol_id="fixed-cell-bfgs-v1",
         status=RunStatus.SUCCESS,
         converged=True,
@@ -127,7 +127,7 @@ def _relaxation() -> tuple[RelaxationResult, AtomicStructure]:
 
 def test_repository_round_trips_raw_forces_mask_and_trajectory(tmp_path) -> None:
     repository = CalculationRunRepository(tmp_path / "runs", create=True)
-    method = CalculationMethodRegistry.from_yaml().get("rpbe")
+    method = CalculationMethodRegistry.from_yaml().get("oc20")
     relaxation, initial = _relaxation()
     single = _single_point()
 
@@ -160,7 +160,7 @@ def test_repository_round_trips_raw_forces_mask_and_trajectory(tmp_path) -> None
 
 def test_repository_requires_centrally_assigned_run_id(tmp_path) -> None:
     repository = CalculationRunRepository(tmp_path / "runs", create=True)
-    method = CalculationMethodRegistry.from_yaml().get("rpbe")
+    method = CalculationMethodRegistry.from_yaml().get("oc20")
 
     with pytest.raises(ValueError, match="externally assigned run_number"):
         repository.write_batch(
@@ -173,7 +173,7 @@ def test_repository_requires_centrally_assigned_run_id(tmp_path) -> None:
 
 def test_repository_does_not_overwrite_part_or_run_id(tmp_path) -> None:
     repository = CalculationRunRepository(tmp_path / "runs", create=True)
-    method = CalculationMethodRegistry.from_yaml().get("rpbe")
+    method = CalculationMethodRegistry.from_yaml().get("oc20")
     result = _single_point()
     repository.write_batch("batch001", [result], method=method, config=_config())
 
