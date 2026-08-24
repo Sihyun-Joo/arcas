@@ -965,7 +965,7 @@ def finalize_energy_force_validation(
         metrics = build_energy_force_metric_rows(
             pairs,
             campaign_id=tower_config.energy_force.campaign_id,
-            adsorbates=tower_config.energy_force.adsorbates,
+            adsorbates=tower_config.energy_force.group_labels,
             force_direction_min_norm_eV_A=(
                 tower_config.energy_force.force_direction_min_norm_eV_A
             ),

@@ -294,3 +294,80 @@ def test_energy_force_config_rejects_previous_schema(tmp_path) -> None:
     write_atomic_yaml(old_style, document, replace_existing=False)
     with pytest.raises(ValueError, match="schema_version"):
         EnergyForceValidationConfig.from_yaml(old_style)
+
+
+def _structure_db_energy_force_document() -> dict:
+    """HEC bulk 갈래의 유효한 energy_force YAML 본문을 만든다."""
+
+    import yaml
+
+    base = yaml.safe_load(
+        EnergyForceValidationConfig.from_yaml().source_path.read_text(encoding="utf-8")
+    )
+    return {
+        "schema_version": 3,
+        "campaign_id": "hec-energy-force-test",
+        "source": {
+            "type": "structure_db",
+            "db_path": "/tmp/hec_dft15000.db",
+            "source_label_key": "candidate_source",
+            "stored_energy_key": "sevennet_total_energy_eV",
+            "stored_energy_tolerance_eV": 5.0e-3,
+            "source_labels": ["production_mc", "bridge_mc", "random_poscar"],
+            "source_pbc": [True, True, True],
+        },
+        "comparison": {
+            "sevennet_method_id": "zero",
+            "vasp_protocol_id": "mptrj-pbe-ispin1-static",
+            "vasp_protocol_config": "calculations/vasp/mptrj_pbe_ispin1_static.yaml",
+            "pbc": [True, True, True],
+        },
+        "metrics": dict(base["metrics"]),
+        "report": dict(base["report"]),
+    }
+
+
+def test_structure_db_source_loads_without_sampling_sections(tmp_path) -> None:
+    """bulk 갈래 config의 수용 동작과 group_labels 계약을 고정한다 (결정 13).
+
+    pool 단계 표본 추출이 없으므로 sampling/reading 절 없이 로드되고, metric 그룹은
+    선언된 source_labels가 된다.
+    """
+
+    path = tmp_path / "energy_force.yaml"
+    write_atomic_yaml(path, _structure_db_energy_force_document(), replace_existing=False)
+    config = EnergyForceValidationConfig.from_yaml(path)
+
+    assert config.source_type == "structure_db"
+    assert config.structure_db_path.name == "hec_dft15000.db"
+    assert config.stored_energy_tolerance_eV == 5.0e-3
+    assert config.group_labels == ("bridge_mc", "production_mc", "random_poscar")
+    assert config.adsorbates == ()
+    assert dict(config.trajectory_paths) == {}
+
+
+def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> None:
+    """bulk 갈래의 거부 동작을 고정한다: 절 혼입·TTF·미지 type은 조용히 넘기지 않는다."""
+
+    import yaml
+
+    document = _structure_db_energy_force_document()
+    with_sampling = {**document, "sampling": {"base_seed": 1}}
+    path = tmp_path / "with_sampling.yaml"
+    write_atomic_yaml(path, with_sampling, replace_existing=False)
+    with pytest.raises(ValueError, match="does not take sections"):
+        EnergyForceValidationConfig.from_yaml(path)
+
+    wrong_pbc = _structure_db_energy_force_document()
+    wrong_pbc["source"]["source_pbc"] = [True, True, False]
+    path = tmp_path / "wrong_pbc.yaml"
+    write_atomic_yaml(path, wrong_pbc, replace_existing=False)
+    with pytest.raises(ValueError, match="source_pbc"):
+        EnergyForceValidationConfig.from_yaml(path)
+
+    unknown = _structure_db_energy_force_document()
+    unknown["source"]["type"] = "bulk_db"
+    path = tmp_path / "unknown.yaml"
+    write_atomic_yaml(path, unknown, replace_existing=False)
+    with pytest.raises(ValueError, match="unsupported source.type"):
+        EnergyForceValidationConfig.from_yaml(path)

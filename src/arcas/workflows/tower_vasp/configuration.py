@@ -161,27 +161,43 @@ class EnergyForceReportConfig:
 
 @dataclass(frozen=True, slots=True)
 class EnergyForceValidationConfig:
-    """Adsorption trajectory frame 표본과 SevenNet–VASP 비교 정책.
+    """Energy-force 검증 campaign의 구조 source 갈래와 SevenNet–VASP 비교 정책.
 
     입력값
     ------
-    source 경로/PBC, 표본 수·seed, 대용량 Parquet 읽기 상한, 두 engine의 method/protocol,
-    metric/report 설정을 ``energy_force.yaml``에서 읽습니다.
+    ``source.type``이 구조의 출처 갈래를 정합니다 (HEC 계획서 결정 13).
+
+    - ``adsorption_trajectory``: DB_v5 흡착 trajectory에서 frame을 표집하는 기존 경로.
+    - ``structure_db``: ASE 구조 DB의 전 row를 사용하는 bulk 경로(HEC). pool 단계
+      표본 추출이 없으므로 sampling/reading 절 자체를 갖지 않고, 그룹 표본 선택은
+      bundle 단계(``selection.datapoints_per_group``)의 책임입니다.
 
     기능
     ----
     campaign 중 바뀌면 안 되는 선택 정책을 한 번 검증해 전체 prepare에 전달합니다.
+    갈래에 속하지 않는 절·필드가 YAML에 있으면 조용히 무시하지 않고 거부합니다.
     """
 
     campaign_id: str
-    static_structure_path: Path
+    source_type: str
+    # --- adsorption_trajectory 갈래 필드 (structure_db에서는 존재 금지) ---
+    static_structure_path: Path | None
     trajectory_paths: Mapping[str, Path]
     campaign_tags_path: Path | None
-    source_pbc: tuple[bool, bool, bool]
-    base_seed: int
+    base_seed: int | None
     datapoints_per_adsorbate: Mapping[str, int]
-    maximum_cached_row_groups: int
-    maximum_row_group_uncompressed_bytes: int
+    maximum_cached_row_groups: int | None
+    maximum_row_group_uncompressed_bytes: int | None
+    # --- structure_db 갈래 필드 (adsorption_trajectory에서는 존재 금지) ---
+    structure_db_path: Path | None
+    source_label_key: str | None
+    stored_energy_key: str | None
+    # 재계산 SevenNet energy와 DB 저장 스칼라의 전수 대조 허용오차. 목적은 구조
+    # 매핑·checkpoint 착오 적발이며(착오면 수 eV 어긋남), fp 비결정성 여유만 둔다.
+    stored_energy_tolerance_eV: float | None
+    source_labels: tuple[str, ...]
+    # --- 공통 ---
+    source_pbc: tuple[bool, bool, bool]
     sevennet_method_id: str
     vasp_protocol_id: str
     # 이 campaign이 사용할 VASP protocol YAML. campaign/pool snapshot 안에서는 관례
@@ -194,10 +210,44 @@ class EnergyForceValidationConfig:
     source_sha256: str
 
     def __post_init__(self) -> None:
-        """source/PBC/quota/읽기 상한의 타입과 상호 관계를 검사한다."""
+        """공통 비교 정책을 검사한 뒤 source 갈래별 필수·금지 필드를 검사한다."""
 
         if not _ID_PATTERN.fullmatch(self.campaign_id):
             raise ValueError("campaign_id contains unsupported characters")
+        if self.comparison_pbc != (True, True, True):
+            raise ValueError("the first parity protocol requires comparison pbc=[T,T,T]")
+        if self.force_direction_min_norm_eV_A <= 0:
+            raise ValueError("force direction norm threshold must be positive")
+        if not self.sevennet_method_id.strip() or not self.vasp_protocol_id.strip():
+            raise ValueError("comparison method/protocol IDs cannot be empty")
+        if not str(self.vasp_protocol_config).strip():
+            raise ValueError("comparison.vasp_protocol_config cannot be empty")
+        if self.source_type == "adsorption_trajectory":
+            self._validate_adsorption_trajectory_source()
+        elif self.source_type == "structure_db":
+            self._validate_structure_db_source()
+        else:
+            raise ValueError(f"unsupported source.type: {self.source_type!r}")
+
+    def _validate_adsorption_trajectory_source(self) -> None:
+        """기존 DB_v5 trajectory 갈래의 계약을 현행 그대로 검사한다."""
+
+        forbidden = {
+            "structure_db_path": self.structure_db_path,
+            "source_label_key": self.source_label_key,
+            "stored_energy_key": self.stored_energy_key,
+            "stored_energy_tolerance_eV": self.stored_energy_tolerance_eV,
+        }
+        wrong = sorted(name for name, value in forbidden.items() if value is not None)
+        if wrong or self.source_labels:
+            raise ValueError(
+                "adsorption_trajectory source cannot carry structure_db fields: "
+                f"{wrong or ['source_labels']}"
+            )
+        if self.static_structure_path is None or self.base_seed is None:
+            raise ValueError(
+                "adsorption_trajectory source requires static_structure_path and base_seed"
+            )
         trajectories = dict(self.trajectory_paths)
         targets = {
             str(label): int(count)
@@ -215,24 +265,66 @@ class EnergyForceValidationConfig:
             )
         if min(targets.values()) < 1:
             raise ValueError("datapoints_per_adsorbate values must be positive")
-        integer_values = (
-            self.maximum_cached_row_groups,
-            self.maximum_row_group_uncompressed_bytes,
-        )
-        if min(integer_values) < 1:
+        if (
+            self.maximum_cached_row_groups is None
+            or self.maximum_row_group_uncompressed_bytes is None
+            or min(
+                self.maximum_cached_row_groups,
+                self.maximum_row_group_uncompressed_bytes,
+            )
+            < 1
+        ):
             raise ValueError("Parquet reading limits must be positive")
         if self.source_pbc != (True, True, False):
             raise ValueError("the first DB_v5 adapter requires source_pbc=[T,T,F]")
-        if self.comparison_pbc != (True, True, True):
-            raise ValueError("the first parity protocol requires comparison pbc=[T,T,T]")
-        if self.force_direction_min_norm_eV_A <= 0:
-            raise ValueError("force direction norm threshold must be positive")
-        if not self.sevennet_method_id.strip() or not self.vasp_protocol_id.strip():
-            raise ValueError("comparison method/protocol IDs cannot be empty")
-        if not str(self.vasp_protocol_config).strip():
-            raise ValueError("comparison.vasp_protocol_config cannot be empty")
         object.__setattr__(self, "trajectory_paths", MappingProxyType(trajectories))
         object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType(targets))
+
+    def _validate_structure_db_source(self) -> None:
+        """bulk 구조 DB 갈래의 필수 필드와 TTT 계약을 검사한다."""
+
+        forbidden = {
+            "static_structure_path": self.static_structure_path,
+            "campaign_tags_path": self.campaign_tags_path,
+            "base_seed": self.base_seed,
+            "maximum_cached_row_groups": self.maximum_cached_row_groups,
+            "maximum_row_group_uncompressed_bytes": (
+                self.maximum_row_group_uncompressed_bytes
+            ),
+        }
+        wrong = sorted(name for name, value in forbidden.items() if value is not None)
+        if wrong or dict(self.trajectory_paths) or dict(self.datapoints_per_adsorbate):
+            raise ValueError(
+                "structure_db source cannot carry adsorption_trajectory fields: "
+                f"{wrong or ['trajectory_paths/datapoints_per_adsorbate']}"
+            )
+        if self.structure_db_path is None:
+            raise ValueError("structure_db source requires db_path")
+        for name, value in (
+            ("source_label_key", self.source_label_key),
+            ("stored_energy_key", self.stored_energy_key),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"structure_db source requires non-empty {name}")
+        tolerance = self.stored_energy_tolerance_eV
+        if (
+            tolerance is None
+            or isinstance(tolerance, bool)
+            or not math.isfinite(float(tolerance))
+            or float(tolerance) <= 0
+        ):
+            raise ValueError("stored_energy_tolerance_eV must be a positive finite number")
+        labels = tuple(str(value) for value in self.source_labels)
+        if not labels or any(not value.strip() for value in labels):
+            raise ValueError("structure_db source requires non-empty source_labels")
+        if len(labels) != len(set(labels)):
+            raise ValueError("source_labels cannot contain duplicates")
+        # bulk 입력 구조는 3차원 주기 그대로가 비교 대상이므로 TTT를 요구한다.
+        if self.source_pbc != (True, True, True):
+            raise ValueError("structure_db source requires source_pbc=[T,T,T]")
+        object.__setattr__(self, "source_labels", labels)
+        object.__setattr__(self, "trajectory_paths", MappingProxyType({}))
+        object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType({}))
 
     def resolved_vasp_protocol_path(self) -> Path:
         """이 campaign의 VASP protocol YAML 경로를 결정론적 2단계 규칙으로 해석한다.
@@ -254,13 +346,25 @@ class EnergyForceValidationConfig:
 
     @property
     def adsorbates(self) -> tuple[str, ...]:
-        """YAML target mapping에 기록된 흡착종을 안정적인 순서로 반환한다."""
+        """흡착 갈래의 YAML target mapping에 기록된 흡착종을 안정적인 순서로 반환한다."""
 
         return tuple(sorted(self.datapoints_per_adsorbate))
 
+    @property
+    def group_labels(self) -> tuple[str, ...]:
+        """metric·plot 그룹 라벨을 갈래와 무관한 하나의 이름으로 반환한다.
+
+        흡착 갈래는 흡착종 목록, bulk 갈래는 선언된 source_labels다. finalize가 이
+        property만 보게 하여 그룹 개념의 소유처를 config 한 곳으로 만든다.
+        """
+
+        if self.source_type == "structure_db":
+            return tuple(sorted(self.source_labels))
+        return self.adsorbates
+
     @classmethod
     def from_yaml(cls, path: str | Path | None = None) -> "EnergyForceValidationConfig":
-        """기본 또는 사용자 energy-force YAML을 immutable 설정으로 읽는다."""
+        """기본 또는 사용자 energy-force YAML을 갈래별 필수 절과 함께 읽는다."""
 
         source_path = (
             default_config_path("workflows/tower_vasp/energy_force.yaml")
@@ -270,29 +374,88 @@ class EnergyForceValidationConfig:
         document = load_yaml_mapping(source_path)
         if document.get("schema_version") != 3:
             raise ValueError("unsupported energy-force config schema_version")
-        sections: dict[str, dict[str, Any]] = {}
-        for name in ("source", "sampling", "reading", "comparison", "metrics", "report"):
+        source_section = document.get("source")
+        if not isinstance(source_section, dict):
+            raise ValueError("energy-force YAML requires mapping section 'source'")
+        source_type = str(source_section.get("type", ""))
+        # 미지 type이 기본 갈래로 조용히 흘러가면 "sampling 절 없음" 같은 엉뚱한 오류가
+        # 되므로, 갈래 결정 전에 여기서 즉시 거부한다.
+        if source_type not in ("adsorption_trajectory", "structure_db"):
+            raise ValueError(f"unsupported source.type: {source_type!r}")
+        common_sections = ("comparison", "metrics", "report")
+        if source_type == "structure_db":
+            required_sections = common_sections
+            forbidden_sections = ("sampling", "reading")
+        else:
+            required_sections = ("sampling", "reading", *common_sections)
+            forbidden_sections = ()
+        sections: dict[str, dict[str, Any]] = {"source": dict(source_section)}
+        for name in required_sections:
             raw = document.get(name)
             if not isinstance(raw, dict):
                 raise ValueError(f"energy-force YAML requires mapping section {name!r}")
             sections[name] = dict(raw)
+        present_forbidden = [name for name in forbidden_sections if name in document]
+        if present_forbidden:
+            raise ValueError(
+                f"structure_db source does not take sections: {present_forbidden}"
+            )
+        report = EnergyForceReportConfig.from_mapping(sections["report"])
+        comparison = sections["comparison"]
+        common_arguments = dict(
+            campaign_id=str(document["campaign_id"]),
+            source_type=source_type,
+            sevennet_method_id=str(comparison["sevennet_method_id"]),
+            vasp_protocol_id=str(comparison["vasp_protocol_id"]),
+            vasp_protocol_config=str(comparison["vasp_protocol_config"]),
+            comparison_pbc=_pbc_tuple(comparison["pbc"], "comparison.pbc"),
+            force_direction_min_norm_eV_A=float(
+                sections["metrics"]["force_direction_min_norm_eV_A"]
+            ),
+            report=report,
+            source_path=source_path,
+            source_sha256=file_sha256(source_path),
+        )
+        if source_type == "structure_db":
+            return cls(
+                **common_arguments,
+                static_structure_path=None,
+                trajectory_paths={},
+                campaign_tags_path=None,
+                base_seed=None,
+                datapoints_per_adsorbate={},
+                maximum_cached_row_groups=None,
+                maximum_row_group_uncompressed_bytes=None,
+                structure_db_path=Path(
+                    str(sections["source"]["db_path"])
+                ).expanduser(),
+                source_label_key=str(sections["source"]["source_label_key"]),
+                stored_energy_key=str(sections["source"]["stored_energy_key"]),
+                stored_energy_tolerance_eV=float(
+                    sections["source"]["stored_energy_tolerance_eV"]
+                ),
+                source_labels=tuple(
+                    str(value) for value in sections["source"]["source_labels"]
+                ),
+                source_pbc=_pbc_tuple(sections["source"]["source_pbc"], "source_pbc"),
+            )
         trajectories = sections["source"].get("trajectory_paths")
         if not isinstance(trajectories, dict):
             raise ValueError("source.trajectory_paths must be a mapping")
         targets = sections["sampling"].get("datapoints_per_adsorbate")
         if not isinstance(targets, dict):
             raise ValueError("sampling.datapoints_per_adsorbate must be a mapping")
-        report = EnergyForceReportConfig.from_mapping(sections["report"])
         tags = sections["source"].get("campaign_tags_path")
         return cls(
-            campaign_id=str(document["campaign_id"]),
-            static_structure_path=Path(sections["source"]["static_structure_path"]).expanduser(),
+            **common_arguments,
+            static_structure_path=Path(
+                sections["source"]["static_structure_path"]
+            ).expanduser(),
             trajectory_paths={
                 str(label): Path(path_value).expanduser()
                 for label, path_value in trajectories.items()
             },
             campaign_tags_path=None if tags is None else Path(tags).expanduser(),
-            source_pbc=_pbc_tuple(sections["source"]["source_pbc"], "source_pbc"),
             base_seed=int(sections["sampling"]["base_seed"]),
             datapoints_per_adsorbate={
                 str(label): int(count) for label, count in targets.items()
@@ -303,42 +466,59 @@ class EnergyForceValidationConfig:
             maximum_row_group_uncompressed_bytes=int(
                 sections["reading"]["maximum_row_group_uncompressed_bytes"]
             ),
-            sevennet_method_id=str(sections["comparison"]["sevennet_method_id"]),
-            vasp_protocol_id=str(sections["comparison"]["vasp_protocol_id"]),
-            vasp_protocol_config=str(sections["comparison"]["vasp_protocol_config"]),
-            comparison_pbc=_pbc_tuple(sections["comparison"]["pbc"], "comparison.pbc"),
-            force_direction_min_norm_eV_A=float(
-                sections["metrics"]["force_direction_min_norm_eV_A"]
-            ),
-            report=report,
-            source_path=source_path,
-            source_sha256=file_sha256(source_path),
+            structure_db_path=None,
+            source_label_key=None,
+            stored_energy_key=None,
+            stored_energy_tolerance_eV=None,
+            source_labels=(),
+            source_pbc=_pbc_tuple(sections["source"]["source_pbc"], "source_pbc"),
         )
 
     def to_dict(self) -> dict[str, Any]:
         """bundle manifest에 넣을 plain dictionary snapshot을 반환한다."""
 
-        return {
-            "schema_version": 3,
-            "campaign_id": self.campaign_id,
-            "source": {
+        if self.source_type == "structure_db":
+            source: dict[str, Any] = {
+                "type": self.source_type,
+                "db_path": str(self.structure_db_path),
+                "source_label_key": self.source_label_key,
+                "stored_energy_key": self.stored_energy_key,
+                "stored_energy_tolerance_eV": self.stored_energy_tolerance_eV,
+                "source_labels": list(self.source_labels),
+                "source_pbc": list(self.source_pbc),
+            }
+            optional_sections: dict[str, Any] = {}
+        else:
+            source = {
+                "type": self.source_type,
                 "static_structure_path": str(self.static_structure_path),
                 "trajectory_paths": {
                     label: str(path) for label, path in self.trajectory_paths.items()
                 },
                 "campaign_tags_path": (
-                    None if self.campaign_tags_path is None else str(self.campaign_tags_path)
+                    None
+                    if self.campaign_tags_path is None
+                    else str(self.campaign_tags_path)
                 ),
                 "source_pbc": list(self.source_pbc),
-            },
-            "sampling": {
-                "base_seed": self.base_seed,
-                "datapoints_per_adsorbate": dict(self.datapoints_per_adsorbate),
-            },
-            "reading": {
-                "maximum_cached_row_groups": self.maximum_cached_row_groups,
-                "maximum_row_group_uncompressed_bytes": self.maximum_row_group_uncompressed_bytes,
-            },
+            }
+            optional_sections = {
+                "sampling": {
+                    "base_seed": self.base_seed,
+                    "datapoints_per_adsorbate": dict(self.datapoints_per_adsorbate),
+                },
+                "reading": {
+                    "maximum_cached_row_groups": self.maximum_cached_row_groups,
+                    "maximum_row_group_uncompressed_bytes": (
+                        self.maximum_row_group_uncompressed_bytes
+                    ),
+                },
+            }
+        return {
+            "schema_version": 3,
+            "campaign_id": self.campaign_id,
+            "source": source,
+            **optional_sections,
             "comparison": {
                 "sevennet_method_id": self.sevennet_method_id,
                 "vasp_protocol_id": self.vasp_protocol_id,

@@ -385,14 +385,17 @@ def _write_vasp_bundle_config_snapshots(
 
     energy_document = load_yaml_mapping(tower_config.energy_force.source_path)
     energy_document["campaign_id"] = bundle_config.campaign_id
-    sampling = energy_document.get("sampling")
-    if not isinstance(sampling, dict):
-        raise ValueError("ReferencePool energy_force.yaml has no sampling mapping")
-    energy_document["sampling"] = {
-        **sampling,
-        "base_seed": bundle_config.selection_seed,
-        "datapoints_per_adsorbate": dict(bundle_config.datapoints_per_group),
-    }
+    if tower_config.energy_force.source_type == "adsorption_trajectory":
+        sampling = energy_document.get("sampling")
+        if not isinstance(sampling, dict):
+            raise ValueError("ReferencePool energy_force.yaml has no sampling mapping")
+        energy_document["sampling"] = {
+            **sampling,
+            "base_seed": bundle_config.selection_seed,
+            "datapoints_per_adsorbate": dict(bundle_config.datapoints_per_group),
+        }
+    # structure_db 갈래의 pool 설정에는 sampling 절이 없다. 이번 campaign의 표본 선택은
+    # 같은 snapshot 디렉터리의 bundle_config.yaml이 정본으로 보존한다.
     write_atomic_yaml(
         destination / "energy_force.yaml",
         energy_document,

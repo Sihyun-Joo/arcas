@@ -2,6 +2,8 @@ schema_version: 3
 campaign_id: dbv5-h-o-oh-ooh-energy-force-rpbed3-v1
 
 source:
+  # 구조 출처 갈래입니다 (adsorption_trajectory | structure_db).
+  type: adsorption_trajectory
   static_structure_path: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/static_structure.parquet
   trajectory_paths:
     H: /home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/03_trajectory/traj_H.parquet
