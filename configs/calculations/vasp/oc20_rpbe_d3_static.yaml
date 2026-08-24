@@ -1,5 +1,7 @@
-schema_version: 1
+schema_version: 2
 protocol_id: oc20-rpbe-d3-static-v1
+# 검증 계약의 범주입니다. vasp_config.py의 _PROTOCOL_TYPE_CONTRACTS 항목과 일치해야 합니다.
+protocol_type: oc20-rpbe-d3-static
 method_id: rpbe-d3
 
 # SevenNet OC20 RPBE-D3(BJ)와 같은 계산 조건을 겨냥한 static VASP protocol입니다.

@@ -969,8 +969,17 @@ class TowerVaspConfig:
             raise ValueError("SevenNet method and VASP protocol method_id do not match")
         if self.energy_force.vasp_protocol_id != self.vasp_protocol.protocol_id:
             raise ValueError("energy-force VASP protocol ID does not match loaded protocol")
-        if method.functional != "rpbe" or method.dispersion != "d3":
-            raise ValueError("the first Tower VASP protocol requires rpbe-d3")
+        contract = self.vasp_protocol.contract
+        # 물리 요구조건은 protocol별 하드코딩이 아니라 protocol_type 계약이 소유한다.
+        if (
+            method.functional != contract.required_method_functional
+            or method.dispersion != contract.required_method_dispersion
+        ):
+            raise ValueError(
+                f"method {method.method_id!r} (functional={method.functional!r}, "
+                f"dispersion={method.dispersion!r}) does not satisfy protocol_type "
+                f"{self.vasp_protocol.protocol_type!r}"
+            )
         ncore = int(self.vasp_protocol.incar["NCORE"])
         for name, queue in self.nurion.queues.items():
             if not queue["enabled"]:

@@ -1,4 +1,4 @@
-"""OC20 정렬 static VASP protocol의 immutable YAML 설정."""
+"""Static VASP protocol의 immutable YAML 설정과 protocol_type 검증 계약."""
 
 from __future__ import annotations
 
@@ -10,26 +10,139 @@ from typing import Any, Mapping
 from arcas.config import default_config_path, file_sha256, load_yaml_mapping
 
 
-_SUPPORTED_INCAR_TAGS = frozenset(
+# INCAR 태그별 "값의 형태" 검증 어휘입니다. 물리 상수가 아니라 스키마 정보(어떤 태그가
+# 어떤 타입의 값을 갖는가)이므로 YAML이 아니라 모듈 상수로 둡니다. 실제로 허용되는 태그
+# 집합은 각 protocol_type 계약이 정하며, 이 표는 등록된 태그의 타입 검사에만 쓰입니다.
+_INCAR_TAG_VALUE_KINDS: Mapping[str, str] = MappingProxyType(
     {
-        "IBRION",
-        "NSW",
-        "ISIF",
-        "ISPIN",
-        "ISYM",
-        "LREAL",
-        "EDIFFG",
-        "SYMPREC",
-        "ENCUT",
-        "LAECHG",
-        "LWAVE",
-        "NCORE",
-        "GGA",
-        "IVDW",
-        "NELM",
-        "EDIFF",
+        "IBRION": "integer",
+        "NSW": "integer",
+        "ISIF": "integer",
+        "ISPIN": "positive_integer",
+        "ISYM": "integer",
+        "LREAL": "text",
+        "EDIFFG": "number",
+        "SYMPREC": "positive_number",
+        "ENCUT": "positive_number",
+        "LAECHG": "boolean",
+        "LWAVE": "boolean",
+        "LCHARG": "boolean",
+        "LASPH": "boolean",
+        "NCORE": "positive_integer",
+        "KPAR": "positive_integer",
+        "GGA": "text",
+        "IVDW": "positive_integer",
+        "NELM": "positive_integer",
+        "NELMIN": "positive_integer",
+        "EDIFF": "positive_number",
+        "ISMEAR": "integer",
+        "SIGMA": "positive_number",
+        "ALGO": "text",
+        "PREC": "text",
+        "ICHARG": "integer",
+        "LMAXMIX": "positive_integer",
+        "SYSTEM": "text",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class VaspProtocolTypeContract:
+    """protocol_type 하나가 요구하는 INCAR 태그 집합과 물리 고정값의 선언.
+
+    기능
+    ----
+    검증 루프는 :class:`VaspProtocolConfig` 한 곳에만 두고, protocol_type별 차이는 이
+    선언 데이터로만 표현합니다. 새 계산 계열을 추가할 때 검증 코드를 복제하지 않고
+    ``_PROTOCOL_TYPE_CONTRACTS``에 계약 한 항목과 protocol YAML 한 장만 더하기 위한
+    구조입니다 (2026-08-18 HEC 계획서 §4.1).
+
+    주의
+    ----
+    허용 태그는 ``required_incar_tags``가 전부입니다(exact set). 계약에 없는 태그는
+    오타이거나 미검토 설정이므로 조용히 통과시키지 않고 거부합니다.
+    """
+
+    required_incar_tags: frozenset[str]
+    fixed_incar_values: Mapping[str, Any]
+    # 고정값 위반 메시지에 물리 계약의 이름을 남겨, 사용자가 어느 계산 계열의 규칙에
+    # 걸렸는지 오류 문장만 보고 알 수 있게 합니다.
+    physics_label: str
+    required_method_functional: str
+    required_method_dispersion: str | None
+    potcar_family: str
+    potcar_setup_profile: str
+
+
+_PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyType(
+    {
+        # 흡착 계열: SevenNet OC20 modal과 정렬된 RPBE-D3(BJ) static 표면 계산.
+        # 기존 "첫 protocol 전용" 하드코딩 가드를 그대로 옮긴 것으로, 흡착 경로의
+        # 수용·거부 동작은 characterization test가 무수정으로 고정한다.
+        "oc20-rpbe-d3-static": VaspProtocolTypeContract(
+            required_incar_tags=frozenset(
+                {
+                    "IBRION",
+                    "NSW",
+                    "ISIF",
+                    "ISPIN",
+                    "ISYM",
+                    "LREAL",
+                    "EDIFFG",
+                    "SYMPREC",
+                    "ENCUT",
+                    "LAECHG",
+                    "LWAVE",
+                    "NCORE",
+                    "GGA",
+                    "IVDW",
+                    "NELM",
+                    "EDIFF",
+                }
+            ),
+            fixed_incar_values=MappingProxyType(
+                {"IBRION": -1, "NSW": 0, "ISIF": 0, "GGA": "RP", "IVDW": 12}
+            ),
+            physics_label="RPBE-D3(BJ) static",
+            required_method_functional="rpbe",
+            required_method_dispersion="d3",
+            potcar_family="PBE",
+            potcar_setup_profile="minimal",
+        ),
+    }
+)
+
+# 계약에 등록된 태그가 타입 어휘에 빠져 있으면 프로그래밍 오류이므로 import 시점에 막는다.
+for _contract_name, _contract in _PROTOCOL_TYPE_CONTRACTS.items():
+    _unregistered = sorted(
+        _contract.required_incar_tags.difference(_INCAR_TAG_VALUE_KINDS)
+    )
+    if _unregistered:
+        raise RuntimeError(
+            f"protocol_type {_contract_name!r} uses INCAR tags without a value kind: "
+            f"{_unregistered}"
+        )
+
+
+def _validate_incar_value(tag: str, value: Any, kind: str) -> None:
+    """등록된 태그 하나의 값 형태를 계약과 무관한 공통 규칙으로 검사한다."""
+
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            raise TypeError(f"INCAR {tag} must be a boolean")
+        return
+    if kind == "text":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"INCAR {tag} must be non-empty text")
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"INCAR {tag} must be a number")
+    if kind in {"integer", "positive_integer"} and not isinstance(value, int):
+        raise TypeError(f"INCAR {tag} must be an integer")
+    if kind == "positive_integer" and value < 1:
+        raise ValueError(f"INCAR {tag} must be a positive integer")
+    if kind == "positive_number" and value <= 0:
+        raise ValueError(f"INCAR {tag} must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,16 +156,14 @@ class VaspProtocolConfig:
     기능
     ----
     INCAR, KPOINTS, POTCAR variant와 입력 검증 tolerance를 수정 불가능한 한 객체로
-    묶습니다. PBS 자원이나 trajectory sampling 값은 포함하지 않습니다.
-
-    반환값
-    ------
-    이 class 자체가 하위 VASP 함수에 전달되는 설정입니다.
+    묶습니다. 어떤 태그·물리 고정값이 유효한지는 YAML이 선언한 ``protocol_type``의
+    계약(:class:`VaspProtocolTypeContract`)이 정합니다. PBS 자원이나 trajectory
+    sampling 값은 포함하지 않습니다.
 
     오류
     ----
-    현재 지원하지 않는 VASP mode/tag, 비양수 수치 또는 RPBE-D3 static 계약과 맞지
-    않는 값은 생성 즉시 거부합니다.
+    미지 protocol_type, 계약 밖 INCAR 태그, 계약 고정값 위반, 비정상 수치 또는
+    계약과 다른 POTCAR profile은 생성 즉시 거부합니다.
 
     주의
     ----
@@ -61,6 +172,7 @@ class VaspProtocolConfig:
     """
 
     protocol_id: str
+    protocol_type: str
     method_id: str
     incar: Mapping[str, Any]
     kpoint_density_multiplier: float
@@ -77,27 +189,35 @@ class VaspProtocolConfig:
     source_sha256: str
 
     def __post_init__(self) -> None:
-        """지원하는 static RPBE-D3 protocol과 수치 범위를 생성 즉시 검사한다."""
+        """protocol_type 계약과 수치 범위를 생성 즉시 검사한다."""
 
         if not self.protocol_id.strip() or not self.method_id.strip():
             raise ValueError("VASP protocol_id and method_id cannot be empty")
+        contract = _PROTOCOL_TYPE_CONTRACTS.get(self.protocol_type)
+        if contract is None:
+            raise ValueError(
+                f"unknown VASP protocol_type: {self.protocol_type!r} "
+                f"(supported: {sorted(_PROTOCOL_TYPE_CONTRACTS)})"
+            )
         incar = dict(self.incar)
-        unknown = sorted(set(incar).difference(_SUPPORTED_INCAR_TAGS))
+        unknown = sorted(set(incar).difference(contract.required_incar_tags))
         if unknown:
-            raise ValueError(f"unsupported INCAR tags: {unknown}")
-        if set(incar) != _SUPPORTED_INCAR_TAGS:
-            missing = sorted(_SUPPORTED_INCAR_TAGS.difference(incar))
+            raise ValueError(
+                f"unsupported INCAR tags for protocol_type "
+                f"{self.protocol_type!r}: {unknown}"
+            )
+        missing = sorted(contract.required_incar_tags.difference(incar))
+        if missing:
             raise ValueError(f"VASP protocol is missing required INCAR tags: {missing}")
-        if incar["IBRION"] != -1 or incar["NSW"] != 0 or incar["ISIF"] != 0:
-            raise ValueError("the first VASP protocol only supports a static calculation")
-        if incar["GGA"] != "RP" or incar["IVDW"] != 12:
-            raise ValueError("the first VASP protocol only supports RPBE-D3(BJ)")
-        for name in ("ENCUT", "SYMPREC", "NELM", "EDIFF", "NCORE"):
-            value = incar[name]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-                raise ValueError(f"INCAR {name} must be positive")
-        if not isinstance(incar["LAECHG"], bool) or not isinstance(incar["LWAVE"], bool):
-            raise TypeError("INCAR LAECHG and LWAVE must be booleans")
+        for tag, expected in contract.fixed_incar_values.items():
+            if incar[tag] != expected:
+                raise ValueError(
+                    f"INCAR {tag}={incar[tag]!r} violates the {contract.physics_label} "
+                    f"contract of protocol_type {self.protocol_type!r} "
+                    f"(expected {expected!r})"
+                )
+        for tag, value in incar.items():
+            _validate_incar_value(tag, value, _INCAR_TAG_VALUE_KINDS[tag])
         if self.kpoint_density_multiplier <= 0:
             raise ValueError("KPOINTS density multiplier must be positive")
         if self.kpoint_vector_norm != "infinity":
@@ -106,8 +226,15 @@ class VaspProtocolConfig:
             raise ValueError("KPOINTS grid values must be positive")
         if self.kpoint_centering != "Monkhorst-Pack":
             raise ValueError("only Monkhorst-Pack KPOINTS are supported")
-        if self.potcar_family != "PBE" or self.potcar_setup_profile != "minimal":
-            raise ValueError("only the OC20 PBE/minimal POTCAR profile is supported")
+        if (
+            self.potcar_family != contract.potcar_family
+            or self.potcar_setup_profile != contract.potcar_setup_profile
+        ):
+            raise ValueError(
+                f"protocol_type {self.protocol_type!r} requires the "
+                f"{contract.potcar_family}/{contract.potcar_setup_profile} "
+                "POTCAR profile"
+            )
         if self.minimum_abs_cell_volume_A3 <= 0:
             raise ValueError("minimum_abs_cell_volume_A3 must be positive")
         if self.poscar_roundtrip_tolerance_A <= 0:
@@ -117,6 +244,16 @@ class VaspProtocolConfig:
             raise ValueError("POTCAR element variants must be non-empty symbol/string pairs")
         object.__setattr__(self, "incar", MappingProxyType(incar))
         object.__setattr__(self, "potcar_element_variants", MappingProxyType(variants))
+
+    @property
+    def contract(self) -> VaspProtocolTypeContract:
+        """이 protocol이 선언한 검증 계약을 반환한다.
+
+        method↔protocol 교차검증(TowerVaspConfig)이 물리 요구조건을 protocol별
+        하드코딩 대신 여기서 조회하게 하여 규칙의 소유처를 한 곳으로 만든다.
+        """
+
+        return _PROTOCOL_TYPE_CONTRACTS[self.protocol_type]
 
     @classmethod
     def from_yaml(cls, path: str | Path | None = None) -> "VaspProtocolConfig":
@@ -128,7 +265,7 @@ class VaspProtocolConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 1:
+        if document.get("schema_version") != 2:
             raise ValueError(
                 "unsupported VASP protocol schema_version: "
                 f"{document.get('schema_version')!r}"
@@ -144,6 +281,7 @@ class VaspProtocolConfig:
             raise ValueError("VASP POTCAR section requires element_variants mapping")
         return cls(
             protocol_id=str(document["protocol_id"]),
+            protocol_type=str(document["protocol_type"]),
             method_id=str(document["method_id"]),
             incar={str(key).upper(): value for key, value in document["incar"].items()},
             kpoint_density_multiplier=float(kpoints["density_multiplier"]),
@@ -164,8 +302,9 @@ class VaspProtocolConfig:
         """manifest에 저장할 독립 plain dictionary를 반환한다."""
 
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "protocol_id": self.protocol_id,
+            "protocol_type": self.protocol_type,
             "method_id": self.method_id,
             "incar": dict(self.incar),
             "kpoints": {

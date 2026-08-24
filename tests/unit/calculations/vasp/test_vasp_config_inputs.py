@@ -182,3 +182,15 @@ def test_surface_kpoint_grid_keeps_z_one_for_large_cubic_cell(tmp_path) -> None:
     )
 
     assert "2 2 1" in (directory / "KPOINTS").read_text()
+
+
+def test_vasp_protocol_rejects_unknown_protocol_type() -> None:
+    """계약 표에 없는 protocol_type은 조용한 기본값 없이 즉시 거부한다.
+
+    protocol_type 오타가 다른 계약으로 조용히 해석되면 물리 설정 검증 전체가
+    무의미해지므로, 지원 목록을 오류 문장에 함께 보여 준다.
+    """
+
+    protocol = VaspProtocolConfig.from_yaml()
+    with pytest.raises(ValueError, match="unknown VASP protocol_type"):
+        replace(protocol, protocol_type="mptrj-typo-static")
