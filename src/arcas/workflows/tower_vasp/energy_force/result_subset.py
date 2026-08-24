@@ -37,8 +37,8 @@ _ENERGY_COLUMNS = (
     "campaign_id",
     "frame_id",
     "task_id",
-    "surface_id",
-    "adsorbate",
+    "structure_ref",
+    "group_label",
     "natoms",
     "method_id",
     "sevennet_protocol_id",
@@ -54,8 +54,8 @@ _ENERGY_COLUMNS = (
 _FORCE_COLUMNS = (
     "campaign_id",
     "frame_id",
-    "surface_id",
-    "adsorbate",
+    "structure_ref",
+    "group_label",
     "arcas_atom_index",
     "atomic_number",
     "tag",
@@ -214,8 +214,8 @@ def _force_csv_rows(pairs: Sequence[Mapping[str, Any]]):
             yield {
                 "campaign_id": row["campaign_id"],
                 "frame_id": row["frame_id"],
-                "surface_id": row["surface_id"],
-                "adsorbate": row["adsorbate"],
+                "structure_ref": row["structure_ref"],
+                "group_label": row["group_label"],
                 "arcas_atom_index": atom_index,
                 "atomic_number": row["atomic_numbers"][atom_index],
                 "tag": row["tags"][atom_index],
@@ -237,11 +237,11 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
     입력값
     ------
     config_path
-        원본 result, 흡착종별 구조 수, seed, 선택적 공통축과 새 출력 경로를 기록한 YAML.
+        원본 result, 그룹 라벨별 구조 수, seed, 선택적 공통축과 새 출력 경로를 기록한 YAML.
 
     기능
     ----
-    원본 result checksum을 먼저 전부 검증하고, 기존 흡착종별 selector로 구조를 선택합니다.
+    원본 result checksum을 먼저 전부 검증하고, 기존 그룹별 seeded selector로 구조를 선택합니다.
     force는 구조를 고른 뒤 모든 원자를 보존하며 별도로 재표집하지 않습니다. 임시 형제
     디렉터리에서 모든 CSV·metric·그림과 checksum을 만든 뒤에만 최종 경로로 이동합니다.
 
@@ -263,13 +263,14 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
     primary_pairs = _validated_primary_pairs(config.result_directory, campaign_id)
     selected = select_frame_rows_by_group(
         primary_pairs,
-        config.structures_per_adsorbate,
+        config.structures_per_group,
         config.random_seed,
+        group_column="group_label",
     )
     metrics = build_energy_force_metric_rows(
         selected,
         campaign_id=campaign_id,
-        adsorbates=tuple(sorted(config.structures_per_adsorbate)),
+        group_labels=tuple(sorted(config.structures_per_group)),
         force_direction_min_norm_eV_A=direction_threshold,
     )
     repository_root = find_arcas_git_repository()
@@ -317,8 +318,8 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
 
         selected_frame_ids = [str(row["frame_id"]) for row in selected]
         selected_counts = {
-            adsorbate: sum(row["adsorbate"] == adsorbate for row in selected)
-            for adsorbate in sorted(config.structures_per_adsorbate)
+            group_label: sum(row["group_label"] == group_label for row in selected)
+            for group_label in sorted(config.structures_per_group)
         }
         pair_path = (
             config.result_directory
@@ -329,7 +330,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
         write_atomic_yaml(
             temporary / "subset_metadata.yaml",
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "source": {
                     "campaign_id": campaign_id,
                     "result_directory": str(config.result_directory),
@@ -337,7 +338,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
                 },
                 "selection": {
                     "random_seed": config.random_seed,
-                    "structures_per_adsorbate": selected_counts,
+                    "structures_per_group": selected_counts,
                     "frame_ids_sha256": text_sha256(
                         "\n".join(selected_frame_ids)
                     ),
@@ -359,10 +360,10 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
             replace_existing=False,
             inline_sequences=True,
         )
-        if energy_row_count != sum(config.structures_per_adsorbate.values()):
+        if energy_row_count != sum(config.structures_per_group.values()):
             raise AssertionError("energy CSV row count differs from requested subset")
-        if selected_counts != dict(config.structures_per_adsorbate):
-            raise AssertionError("selected adsorbate counts differ from requested subset")
+        if selected_counts != dict(config.structures_per_group):
+            raise AssertionError("selected group counts differ from requested subset")
         write_directory_checksums(temporary)
         if output.exists():
             raise FileExistsError(output)

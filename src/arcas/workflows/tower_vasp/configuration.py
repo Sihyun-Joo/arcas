@@ -559,8 +559,9 @@ class EnergyForceSubsetConfig:
     ------
     result_directory, output_directory
         checksum이 있는 읽기 전용 원본 result와 새 파생 결과 경로입니다.
-    structures_per_adsorbate, random_seed
-        흡착종별 구조 수와 기존 seeded selector에 전달할 seed입니다.
+    structures_per_group, random_seed
+        그룹 라벨(흡착 계보는 흡착종, bulk 계보는 source_label)별 구조 수와 기존
+        seeded selector에 전달할 seed입니다.
     energy_per_atom_axis_limits_eV, force_component_axis_limits_eV_A
         각 항목은 하나 이상의 축 variant입니다. ``None``은 자동축, 두 값은 x/y에 함께
         적용할 parity 공통축이며 variant마다 별도 PNG를 만듭니다.
@@ -573,7 +574,7 @@ class EnergyForceSubsetConfig:
 
     source_path: Path
     result_directory: Path
-    structures_per_adsorbate: Mapping[str, int]
+    structures_per_group: Mapping[str, int]
     random_seed: int
     energy_per_atom_axis_limits_eV: tuple[tuple[float, float] | None, ...]
     force_component_axis_limits_eV_A: tuple[tuple[float, float] | None, ...]
@@ -596,13 +597,13 @@ class EnergyForceSubsetConfig:
             raise ValueError("random_seed cannot be negative")
         targets = {
             str(label): int(count)
-            for label, count in self.structures_per_adsorbate.items()
+            for label, count in self.structures_per_group.items()
         }
         if not targets or any(not label.strip() for label in targets):
-            raise ValueError("structures_per_adsorbate requires non-empty labels")
+            raise ValueError("structures_per_group requires non-empty labels")
         if min(targets.values()) < 1:
-            raise ValueError("structures_per_adsorbate values must be positive")
-        object.__setattr__(self, "structures_per_adsorbate", MappingProxyType(targets))
+            raise ValueError("structures_per_group values must be positive")
+        object.__setattr__(self, "structures_per_group", MappingProxyType(targets))
         object.__setattr__(
             self,
             "energy_per_atom_axis_limits_eV",
@@ -626,7 +627,7 @@ class EnergyForceSubsetConfig:
 
         source = Path(path).expanduser().resolve()
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 2:
+        if document.get("schema_version") != 3:
             raise ValueError("unsupported energy-force subset schema_version")
         sections: dict[str, dict[str, Any]] = {}
         for name in ("source", "sampling", "plot", "output"):
@@ -634,9 +635,9 @@ class EnergyForceSubsetConfig:
             if not isinstance(value, dict):
                 raise ValueError(f"subset YAML requires mapping section {name!r}")
             sections[name] = dict(value)
-        targets = sections["sampling"].get("structures_per_adsorbate")
+        targets = sections["sampling"].get("structures_per_group")
         if not isinstance(targets, dict):
-            raise ValueError("sampling.structures_per_adsorbate must be a mapping")
+            raise ValueError("sampling.structures_per_group must be a mapping")
 
         def resolved_path(section: str, key: str) -> Path:
             """빈 경로를 거부하고 상대경로를 subset YAML 옆에서 해석한다."""
@@ -655,7 +656,7 @@ class EnergyForceSubsetConfig:
         return cls(
             source_path=source,
             result_directory=resolved_path("source", "result_directory"),
-            structures_per_adsorbate={
+            structures_per_group={
                 str(label): int(count) for label, count in targets.items()
             },
             random_seed=seed_value,
@@ -674,10 +675,10 @@ class EnergyForceSubsetConfig:
         """metadata에 그대로 기록할 직렬화 가능한 subset 설정을 반환한다."""
 
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "source": {"result_directory": str(self.result_directory)},
             "sampling": {
-                "structures_per_adsorbate": dict(self.structures_per_adsorbate),
+                "structures_per_group": dict(self.structures_per_group),
                 "random_seed": self.random_seed,
             },
             "plot": {

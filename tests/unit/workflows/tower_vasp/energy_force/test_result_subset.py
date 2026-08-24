@@ -32,8 +32,8 @@ def _pair_row(adsorbate: str, index: int) -> dict[str, object]:
         "campaign_id": "source-campaign",
         "frame_id": frame_id,
         "task_id": f"task-{frame_id}",
-        "surface_id": f"surface-{index}",
-        "adsorbate": adsorbate,
+        "structure_ref": f"surface-{index}",
+        "group_label": adsorbate,
         "natoms": natoms,
         "atomic_numbers": [29, 1],
         "tags": [1, 2],
@@ -61,10 +61,10 @@ def _write_subset_config(path, source, output) -> None:
     write_atomic_yaml(
         path,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "source": {"result_directory": str(source)},
             "sampling": {
-                "structures_per_adsorbate": {
+                "structures_per_group": {
                     "H": 2,
                     "O": 2,
                     "OH": 2,
@@ -151,7 +151,7 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
     assert len(energy_rows) == 8
     assert len(force_rows) == 16
     assert {
-        adsorbate: sum(row["adsorbate"] == adsorbate for row in energy_rows)
+        adsorbate: sum(row["group_label"] == adsorbate for row in energy_rows)
         for adsorbate in ("H", "O", "OH", "OOH")
     } == {"H": 2, "O": 2, "OH": 2, "OOH": 2}
     component_mae = next(

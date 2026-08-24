@@ -258,3 +258,6 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     assert (campaign / "reports/force_component_parity.png").is_file()
     summary = yaml.safe_load((campaign / "reports/summary.yaml").read_text())
     assert summary["successful_task_count"] == 1
+    # 중립 컬럼이 흡착 계보에서 무엇을 담는지 summary가 명시하는 계약을 고정한다.
+    assert summary["structure_ref_holds"] == "surface_id"
+    assert summary["group_label_holds"] == "adsorbate"

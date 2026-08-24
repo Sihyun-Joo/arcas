@@ -339,7 +339,7 @@ def write_energy_force_parity_plots(
         sevennet_energy_per_atom = np.asarray(
             [row["sevennet_energy_per_atom_eV"] for row in normal], dtype=float
         )
-        adsorbates = [str(row["adsorbate"]) for row in normal]
+        group_labels = [str(row["group_label"]) for row in normal]
         energy_mae = _required_metric(
             metric_summaries,
             scope="normal_energy",
@@ -357,7 +357,7 @@ def write_energy_force_parity_plots(
             "energy_per_atom_parity",
             vasp_energy_per_atom,
             sevennet_energy_per_atom,
-            adsorbates,
+            group_labels,
             axis_variants=energy_axis_variants,
             explicit_variants=explicit_energy_variants,
             x_label="VASP E0 (eV/atom)",
@@ -514,10 +514,12 @@ def _unique_rows(rows: Sequence[Mapping[str, Any]], key: str, name: str):
 def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
     """prepared/SevenNet/VASP success를 frame/task 기준 1:1 pair row로 결합한다.
 
-    pair 테이블의 스키마(컬럼명 `adsorbate` 포함)는 두 계보가 공유한다. structure_db
-    campaign에서는 그 자리에 `source_label` 값이 들어가며(HEC 계획서 §4.3 분기 4),
-    이 사실은 finalize summary의 ``pair_adsorbate_column_holds``가 명시한다. bulk에는
-    anomaly 개념이 없으므로 audit code 목록은 빈 list다.
+    pair 테이블은 두 계보가 공유하므로 식별 컬럼은 중립 이름을 쓴다.
+    ``structure_ref``/``group_label``에는 흡착 계보의 surface_id/adsorbate 값 또는
+    bulk 구조 DB 계보의 structure_hash/source_label 값이 들어가며(HEC 계획서 §4.3
+    분기 4), 어느 쪽인지는 finalize summary의 ``structure_ref_holds``/
+    ``group_label_holds``가 명시한다. bulk에는 anomaly 개념이 없으므로 audit code
+    목록은 빈 list다.
     """
 
     bulk = repository.structure_source == "structure_db"
@@ -595,10 +597,10 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
                 "campaign_id": campaign_id,
                 "frame_id": frame_id,
                 "task_id": task_id,
-                "surface_id": (
+                "structure_ref": (
                     frame["structure_hash"] if bulk else frame["surface_id"]
                 ),
-                "adsorbate": (
+                "group_label": (
                     frame["source_label"] if bulk else frame["adsorbate"]
                 ),
                 "natoms": natoms,
@@ -721,21 +723,21 @@ def build_energy_force_metric_rows(
     pairs: Sequence[Mapping[str, Any]],
     *,
     campaign_id: str,
-    adsorbates: Sequence[str],
+    group_labels: Sequence[str],
     force_direction_min_norm_eV_A: float,
 ) -> tuple[dict[str, Any], ...]:
     """normal pair의 eV/atom energy와 eV/A force metric row를 한 번 만든다.
 
     finalize와 완료 결과 subset이 같은 metric 정의를 사용하도록 config root 대신 필요한
-    식별자·흡착종·direction threshold만 받습니다.
+    식별자·그룹 라벨·direction threshold만 받습니다.
     """
 
     normal = [row for row in pairs if bool(row["primary_parity_included"])]
     output: list[dict[str, Any]] = []
     energy_groups: dict[str, list[Mapping[str, Any]]] = {"all": normal}
-    for adsorbate in adsorbates:
-        energy_groups[f"adsorbate={adsorbate}"] = [
-            row for row in normal if row["adsorbate"] == adsorbate
+    for group_label in group_labels:
+        energy_groups[f"group_label={group_label}"] = [
+            row for row in normal if row["group_label"] == group_label
         ]
     for group_key, rows in energy_groups.items():
         summary = calculate_energy_error_summary(
@@ -978,7 +980,7 @@ def finalize_energy_force_validation(
         metrics = build_energy_force_metric_rows(
             pairs,
             campaign_id=tower_config.energy_force.campaign_id,
-            adsorbates=tower_config.energy_force.group_labels,
+            group_labels=tower_config.energy_force.group_labels,
             force_direction_min_norm_eV_A=(
                 tower_config.energy_force.force_direction_min_norm_eV_A
             ),
@@ -1000,11 +1002,16 @@ def finalize_energy_force_validation(
         write_atomic_yaml(
             summary_path,
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "campaign_id": tower_config.energy_force.campaign_id,
                 "requested_task_count": counts["total"],
-                # pair 테이블의 adsorbate 컬럼이 실제로 담고 있는 그룹 라벨의 의미.
-                "pair_adsorbate_column_holds": (
+                # pair 테이블의 중립 컬럼이 실제로 담고 있는 계보별 원본 필드 이름.
+                "structure_ref_holds": (
+                    "structure_hash"
+                    if repository.structure_source == "structure_db"
+                    else "surface_id"
+                ),
+                "group_label_holds": (
                     "source_label"
                     if repository.structure_source == "structure_db"
                     else "adsorbate"

@@ -98,10 +98,10 @@ def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(
     write_atomic_yaml(
         path,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "source": {"result_directory": "source-result"},
             "sampling": {
-                "structures_per_adsorbate": {"H": 2, "O": 2},
+                "structures_per_group": {"H": 2, "O": 2},
                 "random_seed": 20260817,
             },
             "plot": {
@@ -121,7 +121,7 @@ def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(
     assert config.energy_per_atom_axis_limits_eV == (None,)
     assert config.force_component_axis_limits_eV_A == (None, (-10.0, 10.0))
     with pytest.raises(TypeError):
-        config.structures_per_adsorbate["H"] = 3  # type: ignore[index]
+        config.structures_per_group["H"] = 3  # type: ignore[index]
 
 
 def test_energy_force_subset_config_rejects_invalid_axis_limits(tmp_path) -> None:
@@ -133,10 +133,10 @@ def test_energy_force_subset_config_rejects_invalid_axis_limits(tmp_path) -> Non
     write_atomic_yaml(
         path,
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "source": {"result_directory": "source-result"},
             "sampling": {
-                "structures_per_adsorbate": {"H": 1},
+                "structures_per_group": {"H": 1},
                 "random_seed": 1,
             },
             "plot": {

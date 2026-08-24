@@ -23,7 +23,7 @@ HEC216 bulk 15,000개 구조의 SevenNet-0 ↔ VASP(PBE, MPtrj 정렬) energy/fo
 | source.type | `adsorption_trajectory`(기존) / `structure_db`(ASE DB 전수, sampling 절 금지) | `EnergyForceValidationConfig` |
 | BULK 스키마 | 입구 전용 `BULK_PREPARED_FRAME_SCHEMA` (흡착 컬럼 부재, 좌표 1벌, `source_label` 그룹) — manifest `structure_source`가 open 시 1회 선택 | `vasp_validation_repository.py` |
 | pool 입구 | `db_pool.py` (traj_pool과 대칭) — **재계산 energy를 DB 저장 스칼라와 전수 대조** 후에만 저장 | `energy_force/db_pool.py` |
-| 하류 분기 4곳 | validator 그룹 키·표본 선택 `group_column`·staged 상속·finalize join 매핑(pair.adsorbate에 source_label, summary `pair_adsorbate_column_holds` 명시) | `preparation.py`, `validation_results.py` |
+| 하류 분기 4곳 | validator 그룹 키·표본 선택 `group_column`·staged 상속·finalize join 매핑(중립 컬럼 `structure_ref`/`group_label`에 계보별 값, summary `structure_ref_holds`/`group_label_holds` 명시) | `preparation.py`, `validation_results.py` |
 | 파일명 어휘 | trajectory→`traj`: `traj_pool.py`(구 reference_pool.py), `adsorption_traj_repository.py`. 개념어(ReferencePool 등)·클래스명 유지 | 2026-08-18 개명 |
 | bundle 어휘 | `selection.datapoints_per_group` (schema 4) — 흡착 어휘가 bulk YAML에 새지 않게 | `EnergyForceVaspBundleConfig` |
 | protocol 선택 | campaign snapshot 관례 `configs/vasp_protocol.yaml`(sibling 우선), energy_force `comparison.vasp_protocol_config` 선언. 옛 이름 스냅샷(v4 결과)은 either-or로 계속 검증 가능 | `resolved_vasp_protocol_path` |

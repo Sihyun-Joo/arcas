@@ -237,8 +237,10 @@ ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
         ("campaign_id", pa.string()),
         ("frame_id", pa.string()),
         ("task_id", pa.string()),
-        ("surface_id", pa.string()),
-        ("adsorbate", pa.string()),
+        # 두 계보가 공유하는 중립 식별 컬럼. 흡착 계보는 surface_id/adsorbate 값을,
+        # bulk 구조 DB 계보는 structure_hash/source_label 값을 담는다 (summary가 명시).
+        ("structure_ref", pa.string()),
+        ("group_label", pa.string()),
         ("natoms", pa.int32()),
         ("atomic_numbers", _LIST_I16),
         ("tags", _LIST_I8),
@@ -258,7 +260,7 @@ ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
         ("sevennet_protocol_id", pa.string()),
         ("vasp_protocol_id", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_energy_force_pairs_v1"},
+    metadata={b"schema_name": b"arcas_tower_vasp_energy_force_pairs_v2"},
 )
 
 METRIC_SCHEMA = pa.schema(
