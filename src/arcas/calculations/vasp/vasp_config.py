@@ -72,6 +72,10 @@ class VaspProtocolTypeContract:
     required_method_dispersion: str | None
     potcar_family: str
     potcar_setup_profile: str
+    # "surface"는 a,b에만 밀도 공식을 적용하고 z를 고정 grid로 두는 표면 계약,
+    # "isotropic"은 세 축 모두 같은 공식을 적용하는 bulk 계약이다. 비교 구조의 PBC가
+    # slab/bulk 모두 TTT라 구조에서 자동 판별할 수 없으므로 계약이 명시 선언한다.
+    kpoints_grid_mode: str
 
 
 _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyType(
@@ -108,6 +112,7 @@ _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyT
             required_method_dispersion="d3",
             potcar_family="PBE",
             potcar_setup_profile="minimal",
+            kpoints_grid_mode="surface",
         ),
     }
 )
@@ -178,7 +183,9 @@ class VaspProtocolConfig:
     kpoint_density_multiplier: float
     kpoint_vector_norm: str
     kpoint_minimum_grid: int
-    kpoint_z_grid: int
+    kpoint_grid_mode: str
+    # surface protocol만 갖는 진공 축 고정 grid. isotropic protocol은 None이어야 한다.
+    kpoint_z_grid: int | None
     kpoint_centering: str
     potcar_family: str
     potcar_setup_profile: str
@@ -222,8 +229,25 @@ class VaspProtocolConfig:
             raise ValueError("KPOINTS density multiplier must be positive")
         if self.kpoint_vector_norm != "infinity":
             raise ValueError("only KPOINTS vector_norm='infinity' is supported")
-        if self.kpoint_minimum_grid < 1 or self.kpoint_z_grid < 1:
+        if self.kpoint_minimum_grid < 1:
             raise ValueError("KPOINTS grid values must be positive")
+        if self.kpoint_grid_mode != contract.kpoints_grid_mode:
+            raise ValueError(
+                f"protocol_type {self.protocol_type!r} requires KPOINTS "
+                f"grid_mode={contract.kpoints_grid_mode!r}"
+            )
+        if self.kpoint_grid_mode == "surface":
+            # 표면 계약: 진공 축은 밀도 공식 대상이 아니므로 고정 grid를 명시해야 한다.
+            if not isinstance(self.kpoint_z_grid, int) or self.kpoint_z_grid < 1:
+                raise ValueError("surface KPOINTS require a positive integer z_grid")
+        elif self.kpoint_grid_mode == "isotropic":
+            # bulk 계약: z에도 같은 공식을 적용하므로 남은 z_grid는 조용한 모순이 된다.
+            if self.kpoint_z_grid is not None:
+                raise ValueError("isotropic KPOINTS must not declare z_grid")
+        else:
+            raise ValueError(
+                f"unsupported KPOINTS grid_mode: {self.kpoint_grid_mode!r}"
+            )
         if self.kpoint_centering != "Monkhorst-Pack":
             raise ValueError("only Monkhorst-Pack KPOINTS are supported")
         if (
@@ -287,7 +311,10 @@ class VaspProtocolConfig:
             kpoint_density_multiplier=float(kpoints["density_multiplier"]),
             kpoint_vector_norm=str(kpoints["vector_norm"]),
             kpoint_minimum_grid=int(kpoints["minimum_grid"]),
-            kpoint_z_grid=int(kpoints["z_grid"]),
+            kpoint_grid_mode=str(kpoints["grid_mode"]),
+            kpoint_z_grid=(
+                None if kpoints.get("z_grid") is None else int(kpoints["z_grid"])
+            ),
             kpoint_centering=str(kpoints["centering"]),
             potcar_family=str(potcar["family"]),
             potcar_setup_profile=str(potcar["setup_profile"]),
@@ -311,6 +338,7 @@ class VaspProtocolConfig:
                 "density_multiplier": self.kpoint_density_multiplier,
                 "vector_norm": self.kpoint_vector_norm,
                 "minimum_grid": self.kpoint_minimum_grid,
+                "grid_mode": self.kpoint_grid_mode,
                 "z_grid": self.kpoint_z_grid,
                 "centering": self.kpoint_centering,
             },

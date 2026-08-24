@@ -210,24 +210,33 @@ def _write_incar(path: Path, protocol: VaspProtocolConfig) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _surface_kpoint_grid(
+def _kpoint_grid(
     structure: AtomicStructure,
     protocol: VaspProtocolConfig,
 ) -> tuple[int, int, int]:
-    """Legacy OC20 표면식으로 Monkhorst-Pack grid를 계산한다."""
+    """protocol의 grid_mode에 따라 Monkhorst-Pack grid를 계산한다.
+
+    밀도 공식 ``k_i = max(minimum_grid, round(density/‖a_i‖∞))``은 legacy OC20
+    표면식 그대로다. surface protocol은 진공 축인 z에 공식 대신 고정 z_grid를 쓰고,
+    isotropic protocol(bulk)은 세 축 모두 같은 공식을 적용한다 — 축 취급만 계약이
+    정하며 새 상수는 없다.
+    """
 
     cell = np.asarray(structure.to_atoms(copy=False).cell.array, dtype=float)
-    in_plane_norms = np.max(np.abs(cell[:2]), axis=1)
-    if np.any(in_plane_norms <= 0):
-        raise ValueError("in-plane cell vectors require non-zero infinity norm")
-    grids = tuple(
+    formula_axes = 2 if protocol.kpoint_grid_mode == "surface" else 3
+    norms = np.max(np.abs(cell[:formula_axes]), axis=1)
+    if np.any(norms <= 0):
+        raise ValueError("cell vectors require non-zero infinity norm for KPOINTS")
+    grids = [
         max(
             protocol.kpoint_minimum_grid,
             int(round(protocol.kpoint_density_multiplier / float(norm))),
         )
-        for norm in in_plane_norms
-    )
-    return grids[0], grids[1], protocol.kpoint_z_grid
+        for norm in norms
+    ]
+    if protocol.kpoint_grid_mode == "surface":
+        grids.append(int(protocol.kpoint_z_grid))
+    return grids[0], grids[1], grids[2]
 
 
 def _write_kpoints(
@@ -237,7 +246,7 @@ def _write_kpoints(
 ) -> tuple[int, int, int]:
     """OC20와 같은 Monkhorst-Pack KPOINTS를 쓰고 grid를 반환한다."""
 
-    grid = _surface_kpoint_grid(structure, protocol)
+    grid = _kpoint_grid(structure, protocol)
     path.write_text(
         "KPOINTS created by ARCAS\n"
         "0\n"
