@@ -25,7 +25,7 @@ from arcas.workflows.tower_vasp.configuration import (
     EnergyForceSubsetConfig,
 )
 from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
-    select_frame_rows_by_adsorbate,
+    select_frame_rows_by_group,
 )
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     build_energy_force_metric_rows,
@@ -261,7 +261,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
         _source_result_settings(config.result_directory)
     )
     primary_pairs = _validated_primary_pairs(config.result_directory, campaign_id)
-    selected = select_frame_rows_by_adsorbate(
+    selected = select_frame_rows_by_group(
         primary_pairs,
         config.structures_per_adsorbate,
         config.random_seed,

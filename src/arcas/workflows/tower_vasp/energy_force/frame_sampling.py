@@ -171,31 +171,35 @@ def partition_frame_rows(
     return order_frame_rows(rows)[worker_index::worker_count]
 
 
-def select_frame_rows_by_adsorbate(
+def select_frame_rows_by_group(
     rows: Sequence[Mapping[str, Any]],
-    datapoints_per_adsorbate: Mapping[str, int],
+    datapoints_per_group: Mapping[str, int],
     seed: int,
+    *,
+    group_column: str = "adsorbate",
 ) -> tuple[dict[str, Any], ...]:
-    """고정 pool에서 흡착종별 요청 개수를 재현 가능하게 부분 선택한다.
+    """고정 pool에서 그룹 라벨별 요청 개수를 재현 가능하게 부분 선택한다.
 
-    VASP pilot처럼 이미 고정된 큰 SevenNet pool의 부분집합을 만들 때 사용합니다. 흡착종별
-    RNG stream을 분리하므로 mapping 순서나 다른 흡착종 추가가 기존 종의 선택을 바꾸지 않습니다.
+    VASP pilot처럼 이미 고정된 큰 SevenNet pool의 부분집합을 만들 때 사용합니다. 그룹은
+    흡착 계보에서는 흡착종(``adsorbate`` 컬럼), bulk 구조 DB 계보에서는 출처
+    (``source_label`` 컬럼)입니다. 그룹별 RNG stream을 분리하므로 mapping 순서나 다른
+    그룹 추가가 기존 그룹의 선택을 바꾸지 않습니다.
     """
 
-    targets = {str(label): int(count) for label, count in datapoints_per_adsorbate.items()}
+    targets = {str(label): int(count) for label, count in datapoints_per_group.items()}
     if not targets or min(targets.values()) < 1:
-        raise ValueError("datapoints_per_adsorbate must contain positive counts")
+        raise ValueError("datapoints_per_group must contain positive counts")
     ordered = order_frame_rows(rows)
     selected: list[dict[str, Any]] = []
-    for adsorbate in sorted(targets):
-        candidates = tuple(row for row in ordered if row["adsorbate"] == adsorbate)
-        requested = targets[adsorbate]
+    for group in sorted(targets):
+        candidates = tuple(row for row in ordered if row[group_column] == group)
+        requested = targets[group]
         if len(candidates) < requested:
             raise ValueError(
-                f"not enough frame rows for {adsorbate}: "
+                f"not enough frame rows for group {group!r}: "
                 f"required={requested}, found={len(candidates)}"
             )
-        generator = _adsorbate_generator(seed, adsorbate)
+        generator = _adsorbate_generator(seed, group)
         indices = np.sort(
             generator.choice(len(candidates), size=requested, replace=False)
         )

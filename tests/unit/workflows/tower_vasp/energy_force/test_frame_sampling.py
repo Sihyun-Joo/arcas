@@ -14,7 +14,7 @@ from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     make_energy_force_frame_id,
     partition_frame_rows,
     select_energy_force_frames,
-    select_frame_rows_by_adsorbate,
+    select_frame_rows_by_group,
     select_frame_rows_by_ids,
 )
 from arcas.workflows.tower_vasp.configuration import EnergyForceValidationConfig
@@ -193,12 +193,12 @@ def test_frame_pool_partition_and_adsorbate_subset_are_reproducible() -> None:
     )
     assert len(first) == len(second) == 10
 
-    subset = select_frame_rows_by_adsorbate(
+    subset = select_frame_rows_by_group(
         rows,
         {"H": 3, "O": 2},
         seed=20260811,
     )
-    replay = select_frame_rows_by_adsorbate(
+    replay = select_frame_rows_by_group(
         list(reversed(rows)),
         {"O": 2, "H": 3},
         seed=20260811,

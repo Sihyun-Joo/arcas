@@ -34,7 +34,7 @@ from arcas.workflows.tower_vasp.bundle import (
 )
 from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     order_frame_rows,
-    select_frame_rows_by_adsorbate,
+    select_frame_rows_by_group,
     select_frame_rows_by_ids,
 )
 from arcas.workflows.tower_vasp.configuration import (
@@ -391,7 +391,7 @@ def _write_vasp_bundle_config_snapshots(
     energy_document["sampling"] = {
         **sampling,
         "base_seed": bundle_config.selection_seed,
-        "datapoints_per_adsorbate": dict(bundle_config.datapoints_per_adsorbate),
+        "datapoints_per_adsorbate": dict(bundle_config.datapoints_per_group),
     }
     write_atomic_yaml(
         destination / "energy_force.yaml",
@@ -499,7 +499,7 @@ def _validate_reference_pool(
             f"manifest={available}, actual={dict(actual_counts)}"
         )
     missing_adsorbates = sorted(
-        set(bundle_config.datapoints_per_adsorbate).difference(available)
+        set(bundle_config.datapoints_per_group).difference(available)
     )
     if missing_adsorbates:
         raise ValueError(
@@ -507,7 +507,7 @@ def _validate_reference_pool(
         )
     too_large = {
         label: count
-        for label, count in bundle_config.datapoints_per_adsorbate.items()
+        for label, count in bundle_config.datapoints_per_group.items()
         if count > available[label]
     }
     if too_large:
@@ -586,9 +586,9 @@ def _selected_bundle_rows(
     """고정 pool에서 표본을 고르고 세 table의 campaign ID를 새 ID로 맞춘다."""
 
     if bundle_config.frame_ids_path is None:
-        selected_source_frames = select_frame_rows_by_adsorbate(
+        selected_source_frames = select_frame_rows_by_group(
             frame_rows,
-            bundle_config.datapoints_per_adsorbate,
+            bundle_config.datapoints_per_group,
             bundle_config.selection_seed,
         )
     else:
@@ -599,11 +599,11 @@ def _selected_bundle_rows(
         selected_counts = Counter(
             str(row["adsorbate"]) for row in selected_source_frames
         )
-        if dict(selected_counts) != dict(bundle_config.datapoints_per_adsorbate):
+        if dict(selected_counts) != dict(bundle_config.datapoints_per_group):
             raise ValueError(
-                "explicit frame IDs do not match datapoints_per_adsorbate: "
+                "explicit frame IDs do not match datapoints_per_group: "
                 f"selected={dict(selected_counts)}, "
-                f"requested={dict(bundle_config.datapoints_per_adsorbate)}"
+                f"requested={dict(bundle_config.datapoints_per_group)}"
             )
     selected_frames = tuple(
         {**row, "campaign_id": bundle_config.campaign_id}
@@ -830,7 +830,7 @@ def create_energy_force_vasp_bundle(
                 "selection_policy": (
                     "explicit_frame_ids"
                     if bundle_config.frame_ids_path is not None
-                    else "deterministic_per_adsorbate_without_replacement"
+                    else "deterministic_per_group_without_replacement"
                 ),
                 "selection_seed": bundle_config.selection_seed,
                 "frame_ids_source_sha256": (
@@ -838,10 +838,10 @@ def create_energy_force_vasp_bundle(
                     if bundle_config.frame_ids_path is None
                     else file_sha256(bundle_config.frame_ids_path)
                 ),
-                "requested_datapoints_per_adsorbate": dict(
-                    bundle_config.datapoints_per_adsorbate
+                "requested_datapoints_per_group": dict(
+                    bundle_config.datapoints_per_group
                 ),
-                "selected_datapoints_per_adsorbate": dict(selected_counts),
+                "selected_datapoints_per_group": dict(selected_counts),
                 "selected_frame_ids_sha256": text_sha256(
                     "\n".join(selected_ids)
                 ),

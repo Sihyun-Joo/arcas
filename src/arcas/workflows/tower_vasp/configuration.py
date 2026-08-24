@@ -512,8 +512,9 @@ class EnergyForceVaspBundleConfig:
         Pilot/production처럼 이번 VASP campaign을 구분하는 사람이 읽을 수 있는 ID입니다.
     reference_pool_directory
         이미 SevenNet energy와 전체 원자 force 계산이 끝난 read-only ReferencePool입니다.
-    datapoints_per_adsorbate, selection_seed
-        흡착종별 VASP 표본 수와 그 부분집합을 재현할 seed입니다.
+    datapoints_per_group, selection_seed
+        그룹 라벨(흡착종 또는 source_label)별 VASP 표본 수와 그 부분집합을 재현할
+        seed입니다.
     local_run_directory, outgoing_directory
         현재 서버에 남길 campaign directory와 누리온으로 보낼 tgz의 상위 경로입니다.
 
@@ -527,7 +528,7 @@ class EnergyForceVaspBundleConfig:
     source_path: Path
     campaign_id: str
     reference_pool_directory: Path
-    datapoints_per_adsorbate: Mapping[str, int]
+    datapoints_per_group: Mapping[str, int]
     selection_seed: int
     frame_ids_path: Path | None
     prepared_frames_per_part: int
@@ -541,12 +542,12 @@ class EnergyForceVaspBundleConfig:
             raise ValueError("campaign_id contains unsupported characters")
         targets = {
             str(label): int(count)
-            for label, count in self.datapoints_per_adsorbate.items()
+            for label, count in self.datapoints_per_group.items()
         }
         if not targets or any(not label.strip() for label in targets):
-            raise ValueError("datapoints_per_adsorbate requires non-empty labels")
+            raise ValueError("datapoints_per_group requires non-empty labels")
         if min(targets.values()) < 1:
-            raise ValueError("datapoints_per_adsorbate values must be positive")
+            raise ValueError("datapoints_per_group values must be positive")
         if self.selection_seed < 0:
             raise ValueError("selection_seed cannot be negative")
         if self.frame_ids_path is not None and not self.frame_ids_path.is_file():
@@ -557,7 +558,7 @@ class EnergyForceVaspBundleConfig:
             raise FileNotFoundError(self.reference_pool_directory)
         if self.prepared_frames_per_part < 1:
             raise ValueError("prepared_frames_per_part must be positive")
-        object.__setattr__(self, "datapoints_per_adsorbate", MappingProxyType(targets))
+        object.__setattr__(self, "datapoints_per_group", MappingProxyType(targets))
 
     @property
     def campaign_directory(self) -> Path:
@@ -577,7 +578,9 @@ class EnergyForceVaspBundleConfig:
 
         source = Path(path).expanduser().resolve()
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 3:
+        # schema 4 (2026-08-18): selection.datapoints_per_adsorbate가 그룹 중립적인
+        # datapoints_per_group이 되었다. 흡착 어휘가 bulk campaign YAML로 새는 것을 막는다.
+        if document.get("schema_version") != 4:
             raise ValueError("unsupported energy-force VASP bundle schema_version")
         sections: dict[str, dict[str, Any]] = {}
         for name in ("input", "selection", "storage", "output"):
@@ -585,9 +588,9 @@ class EnergyForceVaspBundleConfig:
             if not isinstance(value, dict):
                 raise ValueError(f"bundle YAML requires mapping section {name!r}")
             sections[name] = dict(value)
-        targets = sections["selection"].get("datapoints_per_adsorbate")
+        targets = sections["selection"].get("datapoints_per_group")
         if not isinstance(targets, dict):
-            raise ValueError("selection.datapoints_per_adsorbate must be a mapping")
+            raise ValueError("selection.datapoints_per_group must be a mapping")
         def resolved_path(section: str, key: str) -> Path:
             """빈 문자열을 거부하고 상대경로를 bundle YAML 옆에서 해석한다."""
 
@@ -616,7 +619,7 @@ class EnergyForceVaspBundleConfig:
             reference_pool_directory=resolved_path(
                 "input", "reference_pool_directory"
             ),
-            datapoints_per_adsorbate={
+            datapoints_per_group={
                 str(label): int(count) for label, count in targets.items()
             },
             selection_seed=int(sections["selection"]["selection_seed"]),
@@ -632,13 +635,13 @@ class EnergyForceVaspBundleConfig:
         """manifest와 snapshot에 쓸 직렬화 가능한 설정 복사본을 반환한다."""
 
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "campaign_id": self.campaign_id,
             "input": {
                 "reference_pool_directory": str(self.reference_pool_directory),
             },
             "selection": {
-                "datapoints_per_adsorbate": dict(self.datapoints_per_adsorbate),
+                "datapoints_per_group": dict(self.datapoints_per_group),
                 "selection_seed": self.selection_seed,
                 "frame_ids_path": (
                     None if self.frame_ids_path is None else str(self.frame_ids_path)

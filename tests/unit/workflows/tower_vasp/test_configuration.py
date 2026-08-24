@@ -62,11 +62,11 @@ def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path
     write_atomic_yaml(
         path,
         {
-            "schema_version": 3,
+            "schema_version": 4,
             "campaign_id": "pilot-v1",
             "input": {"reference_pool_directory": "pool"},
             "selection": {
-                "datapoints_per_adsorbate": {"H": 2},
+                "datapoints_per_group": {"H": 2},
                 "selection_seed": 7,
                 "frame_ids_path": None,
             },
@@ -84,7 +84,7 @@ def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path
     assert config.campaign_directory == tmp_path / "runs/pilot-v1"
     assert config.bundle_path == tmp_path / "outgoing/pilot-v1.tgz"
     with pytest.raises(TypeError):
-        config.datapoints_per_adsorbate["H"] = 3  # type: ignore[index]
+        config.datapoints_per_group["H"] = 3  # type: ignore[index]
 
 
 def test_energy_force_subset_config_resolves_paths_axes_and_freezes_targets(

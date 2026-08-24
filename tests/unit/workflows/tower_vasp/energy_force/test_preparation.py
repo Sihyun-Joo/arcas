@@ -188,11 +188,11 @@ def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, mon
     write_atomic_yaml(
         config_path,
         {
-            "schema_version": 3,
+            "schema_version": 4,
             "campaign_id": "energy-force-pilot-test",
             "input": {"reference_pool_directory": str(pool)},
             "selection": {
-                "datapoints_per_adsorbate": {"H": 1},
+                "datapoints_per_group": {"H": 1},
                 "selection_seed": 20260813,
                 "frame_ids_path": None,
             },
