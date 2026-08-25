@@ -304,6 +304,18 @@ tests/  286 tests 통과 (multi)
 테이블 중립 컬럼 `structure_ref`/`group_label`(스키마 v2, subset config schema 3).
 근거는 `docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`의 2026-08-24 재편 절.
 
+### 2026-08-26 k-point 규칙 정정 + vasp_gam 자동 선택 후
+
+```text
+tests/  296 tests 통과 (multi)
+```
+
+MPtrj protocol의 k-point를 MPRelaxSet 규칙(pymatgen `automatic_density_by_vol`, `reciprocal_density: 64`)
+그대로 쓴다 → HEC216은 Γ. protocol schema 3(`kpoints.generation_method`), `VaspInputRecord.is_gamma_only`,
+Nurion schema 5(`vasp_binary_environment_variables {standard, gamma}`), snapshot schema 2, 결과 v3·실패 v4.
+worker가 Γ-only 입력만 vasp_gam으로 보낸다. 근거·거부한 대안은
+`docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`의 2026-08-26 절.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |

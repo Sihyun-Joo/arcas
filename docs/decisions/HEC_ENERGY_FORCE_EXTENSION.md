@@ -17,7 +17,7 @@ HEC216 bulk 15,000개 구조의 SevenNet-0 ↔ VASP(PBE, MPtrj 정렬) energy/fo
 | method 재편 | `rpbe`→`oc20`, `rpbe-d3`→`oc20-d3`, `pbe`→`mpa`, 신설 `zero`(SevenNet-0, MPtrj 학습, modal 없음) | `configs/methods/calculation_methods.yaml`, registry modal-null 갈래 |
 | protocol_type | 검증 계약을 선언 데이터로 분리 ("family"는 `potcar_family`·Miller family와 충돌해 폐기) | `vasp_config.py` `_PROTOCOL_TYPE_CONTRACTS` |
 | mptrj protocol | `mptrj-pbe-ispin1-static` + ISPIN=2 대조용 `mptrj-pbe-ispin2-static` (버전 접미사 없음 — 내용이 바뀌면 서술적 새 이름) | `configs/calculations/vasp/mptrj_pbe_*.yaml` |
-| kpoints | 밀도 공식을 축 정책으로 승격: `grid_mode: surface`(z 고정)/`isotropic`(3축) — 18.18 Å HEC cell → 2×2×2 | `vasp_inputs._kpoint_grid` |
+| kpoints | (2026-08-18) 밀도 공식을 축 정책으로 승격 — 18.18 Å HEC cell → 2×2×2. **2026-08-26 철회**: protocol schema 3의 `generation_method`로 계보별 규칙 분리, MPtrj는 MPRelaxSet 규칙(Γ) — 아래 절 | `vasp_inputs._length_density_grid`, `_reciprocal_density_kpoints` |
 | POTCAR | `mp_like` profile — MPRelaxSet mapping, 목록 밖 원소 bare fallback 금지 | protocol YAML `element_variants`, `require_potcar_variant_listing` |
 | KPAR/NCORE | `(ranks/KPAR) % NCORE == 0`을 enabled 큐 전수에 load 시점 검증 | `TowerVaspConfig.__post_init__` |
 | source.type | `adsorption_trajectory`(기존) / `structure_db`(ASE DB 전수, sampling 절 금지) | `EnergyForceValidationConfig` |
@@ -32,8 +32,8 @@ HEC216 bulk 15,000개 구조의 SevenNet-0 ↔ VASP(PBE, MPtrj 정렬) energy/fo
 
 - VASP 기준 = **MPtrj(MPRelaxSet) 정렬** — SevenNet-0 checkpoint의 validset 경로
   (`chgnet_val_dataset_uncorrected`)로 직접 확인. **MP2020 보정 없이 raw E0 비교.**
-- 의도적 편차: ISPIN=1(짝수 NELECT 전제, paired ispin2 10개로 실측), 2×2×2 k점
-  (MP는 이 cell에서 Γ), EDIFF 1e-5 총합(MP 대비 엄격).
+- 의도적 편차: ISPIN=1(짝수 NELECT 전제, paired ispin2 10개로 실측), EDIFF 1e-5 총합
+  (MP 대비 엄격). ~~2×2×2 k점~~ — 2026-08-26 철회, k-point는 MPRelaxSet 규칙 그대로(Γ).
 - LDAU 없음(chalcogenide — pymatgen 실측), POTCAR mapping은 MPRelaxSet과 전수 일치.
 
 ## 불변 경계
@@ -64,3 +64,38 @@ HEC 확장 완료 후 AI 피드백 4건을 수용/거부 분류해 반영했다.
 
 재편 후 상태: 286 tests. 2026-08-24 이전 campaign 산출물(pair 컬럼 구명 포함)의
 재사용은 해당 시점 commit으로 한다 — 불변 경계 절과 동일 규칙.
+
+## 2026-08-26 k-point 규칙 정정과 vasp_gam 자동 선택 (`9d725d9`..)
+
+### 결정 변경 — "의도적 2×2×2" → "MPRelaxSet 규칙 그대로"
+
+| | 이전 (2026-08-18) | 변경 (2026-08-26) |
+|---|---|---|
+| 근거 | MP보다 조밀한 k점이 더 정확하다 | 비교 대상은 MPtrj로 학습된 SevenNet-0이므로 **학습 PES와 같은 k-point**여야 한다 |
+| 규칙 | 길이 밀도 `round(40/‖a‖∞)` (OC20 상수 이월) | pymatgen `Kpoints.automatic_density_by_vol(structure, 64)` — MPRelaxSet.yaml `reciprocal_density: 64` 원값 |
+| HEC216 결과 | 2×2×2 Monkhorst-Pack, KPAR 2 | **1×1×1 Gamma, KPAR 1** |
+| 비용 | task당 262 SRU초(KNL 32랭크×2노드 실측) | k-point 1/4 + vasp_gam ≈ 1/2 + 코어 회수 → 추정 25~40 SRU초 (pilot 실측 예정) |
+
+단순히 밀도 상수를 25.13(=2π·64^{1/3})으로 바꾸는 안은 **거부**했다: MP 규칙은 round가 아니라
+floor이고(15 Å 정육면체에서 round 2 / floor 1), 홀수 grid·hexagonal·face-centered면 Gamma
+centering으로 바뀌는 등 규칙의 일부라서 pymatgen 함수를 그대로 호출해야 한다. 채택한 규칙의 결과는
+단위시험이 리터럴로 고정한다(12 Å→2×2×2 MP, 15 Å→Γ, 18.18 Å→Γ, hexagonal→(5,5,3) Γ).
+
+### 계층 — 두 사실을 두 계층에
+
+| 사실 | 소유 | 구현 |
+|---|---|---|
+| "이 protocol의 k-point 규칙" | protocol YAML schema 3 `kpoints.generation_method` (`length_density` \| `pymatgen_reciprocal_density`); protocol_type 계약이 허용 방법을 선언 | `vasp_config.LengthDensityKpoints` / `ReciprocalDensityKpoints` |
+| "이 입력은 Γ 한 점이다" | `calculations/vasp` — 입력을 만든 계층이 입력의 속성을 기록 (`VaspInputRecord.kpoint_grid/kpoint_centering/is_gamma_only`) | `vasp_inputs.write_vasp_single_point_inputs` |
+| "Γ-only면 vasp_gam" | `for_nurion/worker` — 실행 계층만 실행파일 이름을 안다 | `worker._vasp_binary_variant` |
+| 실행파일 신원 | Nurion YAML schema 5 `runtime.vasp_binary_environment_variables {standard, gamma}` → preflight가 둘 다 해석·sha256 → snapshot schema 2 `vasp_binaries`; 동일 파일 거부, recovery에서 교체 거부 | `submission._resolved_vasp_binaries` |
+| provenance | 결과 v3·실패 v4에 `kpoint_grid`/`kpoint_centering`/`vasp_binary_variant` | `vasp_validation_repository.py` |
+
+가드: Γ-only 입력에 `KPAR > 1`이면 입력 작성 단계에서 거부 (랭크 낭비를 조용히 넘기지 않음).
+protocol 이름에 `-gamma` 접미사는 붙이지 않는다 — 같은 protocol이 셀 크기에 따라 Γ도 2×2×2도 낸다.
+
+### 옛 스키마·campaign
+
+protocol schema 2, Nurion schema 3·4, snapshot schema 1은 자동 변환 없이 거부한다. 2026-08-26 이전
+campaign(pilot·probe 4개)과 pool snapshot은 그 시점 commit으로만 읽는다. Γ 계산은 새 campaign_id·
+새 bundle로 시작한다. queue·claim·heartbeat·lease 코드는 diff 0이다.
