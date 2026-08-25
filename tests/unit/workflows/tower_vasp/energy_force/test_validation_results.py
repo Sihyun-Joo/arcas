@@ -195,6 +195,9 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "potcar_component_variants": ["Cu", "H"],
         "potcar_component_titles": ["Cu", "H"],
         "potcar_component_sha256": ["5" * 64, "6" * 64],
+        "kpoint_grid": [2, 2, 1],
+        "kpoint_centering": "Monkhorst-Pack",
+        "vasp_binary_variant": "standard",
         "artifact_path": "artifacts/task",
     }
     repository.write_prepared_frames("prepare", [frame_row])

@@ -81,6 +81,10 @@ def _write_recovered_claim_failures(
                     if reason == "expired_claim_abandoned_by_user"
                     else "worker heartbeat lease expired before task commit"
                 ),
+                # lease 만료는 입력 사실을 모른다 — worker audit만 grid/variant를 갖는다.
+                "kpoint_grid": None,
+                "kpoint_centering": None,
+                "vasp_binary_variant": None,
                 "work_path": (
                     f"work/{text_sha256(task_id)}/attempt-{attempt:02d}"
                 ),

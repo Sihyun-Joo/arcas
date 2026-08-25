@@ -200,9 +200,14 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("potcar_component_variants", _LIST_TEXT),
         ("potcar_component_titles", _LIST_TEXT),
         ("potcar_component_sha256", _LIST_TEXT),
+        # 실제로 쓴 KPOINTS와 실행파일 variant. MPtrj 규칙은 grid가 셀마다 달라지고
+        # worker가 Γ-only면 vasp_gam을 고르므로 입력 파일을 지운 뒤에도 남아야 한다.
+        ("kpoint_grid", _LIST_I16),
+        ("kpoint_centering", pa.string()),
+        ("vasp_binary_variant", pa.string()),
         ("artifact_path", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_results_v2"},
+    metadata={b"schema_name": b"arcas_tower_vasp_results_v3"},
 )
 
 FAILURE_SCHEMA = pa.schema(
@@ -228,8 +233,12 @@ FAILURE_SCHEMA = pa.schema(
         ("exception_type", pa.string()),
         ("message", pa.string()),
         ("work_path", pa.string()),
+        # 입력 작성 뒤 실패한 attempt만 값이 있고, 그 전(input stage)·lease 만료는 null.
+        ("kpoint_grid", _LIST_I16),
+        ("kpoint_centering", pa.string()),
+        ("vasp_binary_variant", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_failures_v3"},
+    metadata={b"schema_name": b"arcas_tower_vasp_failures_v4"},
 )
 
 ENERGY_FORCE_PAIR_SCHEMA = pa.schema(

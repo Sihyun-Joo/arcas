@@ -64,6 +64,20 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     return document
 
 
+# 실패 audit에도 같은 이름으로 들어가는 입력 사실. 입력 작성 전 실패는 전부 None이다.
+_VASP_INPUT_FACT_NAMES = ("kpoint_grid", "kpoint_centering", "vasp_binary_variant")
+
+
+def _vasp_input_facts(input_record: VaspInputRecord) -> dict[str, Any]:
+    """결과·실패 row에 남길 KPOINTS 사실과 선택된 실행파일 variant를 만든다."""
+
+    return {
+        "kpoint_grid": list(input_record.kpoint_grid),
+        "kpoint_centering": input_record.kpoint_centering,
+        "vasp_binary_variant": _vasp_binary_variant(input_record),
+    }
+
+
 def _vasp_binary_variant(input_record: VaspInputRecord) -> str:
     """task 입력의 Γ-only 여부로 VASP 실행파일 variant를 정한다.
 
@@ -318,6 +332,7 @@ def _run_claimed_task(
     mpi_ranks: int,
     execution_provenance: Mapping[str, Any],
     worker_deadline_epoch_s: float | None,
+    input_facts: dict[str, Any],
 ) -> None:
     """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
 
@@ -353,6 +368,9 @@ def _run_claimed_task(
         )
     except Exception as exc:
         raise TowerVaspWorkerError("input", "input", False, exc) from exc
+    # 이 시점부터의 실패는 어떤 grid·실행파일로 시도했는지 audit에 남아야 하므로
+    # 호출자가 준 dict에 채워 둔다 (예외 경로는 이 함수 밖에서 row를 만든다).
+    input_facts.update(_vasp_input_facts(input_record))
     try:
         last_heartbeat = time.monotonic()
 
@@ -509,6 +527,7 @@ def _run_claimed_task(
                 "potcar_component_sha256": list(
                     input_record.potcar_component_sha256
                 ),
+                **input_facts,
                 "artifact_path": artifact.relative_to(campaign).as_posix(),
             },
         )
@@ -591,6 +610,7 @@ def run_tower_vasp_worker(
         )
         if reference is None:
             return
+        input_facts: dict[str, Any] = {}
         try:
             _run_claimed_task(
                 campaign,
@@ -604,6 +624,7 @@ def run_tower_vasp_worker(
                 mpi_ranks,
                 execution,
                 deadline,
+                input_facts,
             )
         except Exception as exc:
             run_id = make_run_id(reference.task_id, reference.attempt)
@@ -646,6 +667,7 @@ def run_tower_vasp_worker(
                         f"work/{text_sha256(reference.task_id)}/"
                         f"attempt-{reference.attempt:02d}"
                     ),
+                    **{name: input_facts.get(name) for name in _VASP_INPUT_FACT_NAMES},
                 },
             )
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)

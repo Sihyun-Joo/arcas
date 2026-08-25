@@ -236,6 +236,9 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     assert queue.counts()["done"] == 1
     # 표면 frame은 (k,k,1) grid라 Γ-only가 아니므로 standard 실행파일로 간다.
     assert observed["command"][-1] == "/usr/bin/true"
+    assert result["vasp_binary_variant"] == "standard"
+    assert result["kpoint_grid"] == [10, 10, 1]
+    assert result["kpoint_centering"] == "Monkhorst-Pack"
     artifact = campaign / result["artifact_path"]
     assert (artifact / "OUTCAR.gz").is_file()
     assert not (artifact / "POTCAR").exists()
