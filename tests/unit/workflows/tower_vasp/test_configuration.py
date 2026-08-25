@@ -5,6 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
+from arcas.calculations.vasp.vasp_config import ReciprocalDensityKpoints
 from arcas.storage import write_atomic_yaml
 from arcas.workflows.tower_vasp.configuration import (
     EnergyForceSubsetConfig,
@@ -220,8 +221,7 @@ def test_root_config_validates_kpar_pool_divisibility() -> None:
             protocol_type="mptrj-pbe-static",
             method_id="mpa",
             incar={**incar, **incar_changes},
-            kpoint_grid_mode="isotropic",
-            kpoint_z_grid=None,
+            kpoints=ReciprocalDensityKpoints(reciprocal_density=64),
             potcar_setup_profile="mp_like",
             potcar_element_variants={"H": ""},
         )

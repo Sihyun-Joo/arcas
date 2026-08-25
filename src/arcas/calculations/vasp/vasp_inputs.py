@@ -10,7 +10,14 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from ase.io import read
 
-from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
+from pymatgen.io.ase import AseAtomsAdaptor
+from pymatgen.io.vasp.inputs import Kpoints
+
+from arcas.calculations.vasp.vasp_config import (
+    LengthDensityKpoints,
+    ReciprocalDensityKpoints,
+    VaspProtocolConfig,
+)
 from arcas.calculations.vasp.vasp_results import VaspInputRecord
 from arcas.config import file_sha256
 from arcas.structures.base import AtomicStructure
@@ -221,52 +228,74 @@ def _write_incar(path: Path, protocol: VaspProtocolConfig) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _kpoint_grid(
+def _length_density_grid(
     structure: AtomicStructure,
-    protocol: VaspProtocolConfig,
+    policy: LengthDensityKpoints,
 ) -> tuple[int, int, int]:
-    """protocol의 grid_mode에 따라 Monkhorst-Pack grid를 계산한다.
+    """길이 밀도 공식으로 Monkhorst-Pack grid를 계산한다 (OC20 계보).
 
-    밀도 공식 ``k_i = max(minimum_grid, round(density/‖a_i‖∞))``은 legacy OC20
-    표면식 그대로다. surface protocol은 진공 축인 z에 공식 대신 고정 z_grid를 쓰고,
-    isotropic protocol(bulk)은 세 축 모두 같은 공식을 적용한다 — 축 취급만 계약이
-    정하며 새 상수는 없다.
+    ``k_i = max(minimum_grid, round(density/‖a_i‖∞))``은 legacy OC20 표면식
+    그대로다. surface는 진공 축 z에 공식 대신 고정 z_grid를 쓰고, isotropic은 세 축
+    모두 같은 공식을 적용한다 — 축 취급만 정책이 정하며 새 상수는 없다.
     """
 
     cell = np.asarray(structure.to_atoms(copy=False).cell.array, dtype=float)
-    formula_axes = 2 if protocol.kpoint_grid_mode == "surface" else 3
+    formula_axes = 2 if policy.grid_mode == "surface" else 3
     norms = np.max(np.abs(cell[:formula_axes]), axis=1)
     if np.any(norms <= 0):
         raise ValueError("cell vectors require non-zero infinity norm for KPOINTS")
     grids = [
-        max(
-            protocol.kpoint_minimum_grid,
-            int(round(protocol.kpoint_density_multiplier / float(norm))),
-        )
+        max(policy.minimum_grid, int(round(policy.density_multiplier / float(norm))))
         for norm in norms
     ]
-    if protocol.kpoint_grid_mode == "surface":
-        grids.append(int(protocol.kpoint_z_grid))
+    if policy.grid_mode == "surface":
+        grids.append(int(policy.z_grid))
     return grids[0], grids[1], grids[2]
+
+
+def _reciprocal_density_kpoints(
+    structure: AtomicStructure,
+    policy: ReciprocalDensityKpoints,
+) -> tuple[tuple[int, int, int], str]:
+    """pymatgen MPRelaxSet 규칙으로 grid와 centering을 함께 얻는다 (MPtrj 계보).
+
+    MPRelaxSet은 ``Kpoints.automatic_density_by_vol(structure, reciprocal_density)``를
+    호출한다. floor 경계, 홀수 grid → Gamma 전환, hexagonal/face-centered 판정을
+    ARCAS가 다시 쓰면 미세하게 어긋날 수 있어 같은 함수를 그대로 호출한다.
+    """
+
+    pymatgen_structure = AseAtomsAdaptor.get_structure(structure.to_atoms(copy=False))
+    kpoints = Kpoints.automatic_density_by_vol(
+        pymatgen_structure, policy.reciprocal_density
+    )
+    grid = tuple(int(value) for value in kpoints.kpts[0])
+    if len(grid) != 3 or tuple(float(v) for v in kpoints.kpts_shift) != (0.0, 0.0, 0.0):
+        raise RuntimeError("pymatgen returned an unexpected automatic KPOINTS shape")
+    centering = "Gamma" if kpoints.style == Kpoints.supported_modes.Gamma else "Monkhorst-Pack"
+    return (grid[0], grid[1], grid[2]), centering
 
 
 def _write_kpoints(
     path: Path,
     structure: AtomicStructure,
     protocol: VaspProtocolConfig,
-) -> tuple[int, int, int]:
-    """OC20와 같은 Monkhorst-Pack KPOINTS를 쓰고 grid를 반환한다."""
+) -> tuple[tuple[int, int, int], str]:
+    """protocol의 KPOINTS 정책으로 automatic grid를 쓰고 (grid, centering)을 반환한다."""
 
-    grid = _kpoint_grid(structure, protocol)
+    policy = protocol.kpoints
+    if isinstance(policy, ReciprocalDensityKpoints):
+        grid, centering = _reciprocal_density_kpoints(structure, policy)
+    else:
+        grid, centering = _length_density_grid(structure, policy), policy.centering
     path.write_text(
         "KPOINTS created by ARCAS\n"
         "0\n"
-        f"{protocol.kpoint_centering}\n"
+        f"{centering}\n"
         f"{grid[0]} {grid[1]} {grid[2]}\n"
         "0 0 0\n",
         encoding="utf-8",
     )
-    return grid
+    return grid, centering
 
 
 def _validated_snapshot_components(

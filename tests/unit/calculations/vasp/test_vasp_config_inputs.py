@@ -7,7 +7,11 @@ import pytest
 from ase import Atoms
 from ase.io import read
 
-from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
+from arcas.calculations.vasp.vasp_config import (
+    LengthDensityKpoints,
+    ReciprocalDensityKpoints,
+    VaspProtocolConfig,
+)
 from arcas.calculations.vasp.vasp_inputs import (
     build_potcar_snapshot,
     make_right_handed_cell_copy,
@@ -149,9 +153,12 @@ def test_vasp_protocol_rejects_contract_violations() -> None:
     with pytest.raises(ValueError, match="minimal"):
         replace(protocol, potcar_setup_profile="mp_like")
     with pytest.raises(ValueError, match="Monkhorst-Pack"):
-        replace(protocol, kpoint_centering="Gamma")
+        replace(protocol.kpoints, centering="Gamma")
     with pytest.raises(ValueError, match="infinity"):
-        replace(protocol, kpoint_vector_norm="euclidean")
+        replace(protocol.kpoints, vector_norm="euclidean")
+    # oc20 계약은 길이 밀도 공식만 허용한다 — MPtrj 규칙이 섞이면 거부.
+    with pytest.raises(ValueError, match="generation_method"):
+        replace(protocol, kpoints=ReciprocalDensityKpoints(reciprocal_density=64))
 
 
 def test_surface_kpoint_grid_keeps_z_one_for_large_cubic_cell(tmp_path) -> None:
@@ -226,8 +233,8 @@ _MPTRJ_TEST_INCAR = {
 def _mptrj_protocol():
     """mptrj-pbe-static 계약을 만족하는 시험용 protocol 인스턴스를 만든다.
 
-    2-c에서 만들 실제 YAML보다 먼저 계약 분기(isotropic·KPAR·variant 명시)를
-    고정하기 위해, oc20 기본 protocol에서 계약 관련 필드만 바꿔 구성한다.
+    oc20 기본 protocol에서 계약 관련 필드(MP k-point 규칙·KPAR·variant 명시)만 바꿔
+    구성해, 실제 YAML과 독립적으로 계약 분기를 고정한다.
     """
 
     base = VaspProtocolConfig.from_yaml()
@@ -236,9 +243,8 @@ def _mptrj_protocol():
         protocol_id="mptrj-pbe-ispin1-static",
         protocol_type="mptrj-pbe-static",
         method_id="mpa",
-        incar=dict(_MPTRJ_TEST_INCAR),
-        kpoint_grid_mode="isotropic",
-        kpoint_z_grid=None,
+        incar={**_MPTRJ_TEST_INCAR, "KPAR": 1},
+        kpoints=ReciprocalDensityKpoints(reciprocal_density=64),
         potcar_setup_profile="mp_like",
         potcar_element_variants={"H": "", "Cu": "_pv"},
     )
@@ -256,19 +262,78 @@ def test_mptrj_contract_accepts_hec_incar_and_rejects_variations() -> None:
         replace(protocol, incar={**_MPTRJ_TEST_INCAR, "GGA": "RP"})
     with pytest.raises(ValueError, match="MPtrj-aligned PBE static"):
         replace(protocol, incar={**_MPTRJ_TEST_INCAR, "NSW": 5})
-    with pytest.raises(ValueError, match="grid_mode"):
-        replace(protocol, kpoint_grid_mode="surface", kpoint_z_grid=1)
-    with pytest.raises(ValueError, match="must not declare z_grid"):
-        replace(protocol, kpoint_z_grid=1)
+    # MPtrj 계약은 pymatgen reciprocal density 규칙만 허용한다 — 길이 밀도 공식은 거부.
+    with pytest.raises(ValueError, match="generation_method"):
+        replace(protocol, kpoints=VaspProtocolConfig.from_yaml().kpoints)
     with pytest.raises(ValueError, match="mp_like"):
         replace(protocol, potcar_setup_profile="minimal")
 
 
-def test_mptrj_isotropic_kpoints_write_2x2x2_for_hec_cell(tmp_path) -> None:
-    """isotropic 공식이 18.18 Å HEC cell에서 2×2×2를 생성함을 고정한다.
+def test_length_density_policy_validates_axis_policy() -> None:
+    """길이 밀도 정책의 축 정책·z_grid 정합성 검사를 정책 객체 자체가 수행한다."""
 
-    같은 밀도 상수 40으로 surface protocol은 (2,2,1), isotropic protocol은 (2,2,2)를
-    만들어야 한다 — HEC 계획서 결정 5의 산출 계약이다.
+    surface = VaspProtocolConfig.from_yaml().kpoints
+    assert isinstance(surface, LengthDensityKpoints)
+    with pytest.raises(ValueError, match="z_grid"):
+        replace(surface, z_grid=None)
+    with pytest.raises(ValueError, match="must not declare z_grid"):
+        replace(surface, grid_mode="isotropic")
+    with pytest.raises(ValueError, match="grid_mode"):
+        replace(surface, grid_mode="cubic")
+    isotropic = replace(surface, grid_mode="isotropic", z_grid=None)
+    assert isotropic.to_dict()["generation_method"] == "length_density"
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected_grid", "expected_centering"),
+    [
+        # pymatgen 2026.7.31 MPRelaxSet(reciprocal_density 64) 실측값을 고정한다.
+        # 15 Å는 round(25.13/15)=2 였을 경계라, MP의 floor 규칙(1)이 지켜지는지 잡는 값이다.
+        ([12.0, 12.0, 12.0], (2, 2, 2), "Monkhorst-Pack"),
+        ([15.0, 15.0, 15.0], (1, 1, 1), "Gamma"),
+        ([18.18, 18.18, 18.18], (1, 1, 1), "Gamma"),
+        ([5.0, 5.0, 5.0], (5, 5, 5), "Gamma"),
+        # hexagonal(a=5, c=8, γ=120°): 짝수 없이 홀수 grid + hexagonal → Gamma.
+        ([[5.0, 0.0, 0.0], [-2.5, 4.330127018922193, 0.0], [0.0, 0.0, 8.0]], (5, 5, 3), "Gamma"),
+    ],
+)
+def test_mptrj_reciprocal_density_kpoints_follow_mprelaxset(
+    tmp_path, cell, expected_grid, expected_centering
+) -> None:
+    """MPtrj 정책이 MPRelaxSet과 같은 grid·centering을 내는지 값으로 고정한다.
+
+    ARCAS가 채택한 MPtrj 규칙의 결과를 리터럴로 박아, pymatgen 버전이 바뀌어 규칙이
+    달라지면 조용히 따라가지 않고 이 테스트가 먼저 실패하게 한다.
+    """
+
+    protocol = _mptrj_protocol()
+    potcar_root = tmp_path / "potpaw_PBE"
+    _write_fake_potcar(potcar_root, "H")
+    snapshot = build_potcar_snapshot(["H"], protocol, potcar_root=potcar_root)
+    structure = AtomicStructure(
+        Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=cell, pbc=True),
+        structure_id="frame-kpoints",
+    )
+    directory = tmp_path / "calculation"
+    directory.mkdir()
+    write_vasp_single_point_inputs(
+        structure,
+        directory,
+        protocol,
+        potcar_root=potcar_root,
+        potcar_snapshot=snapshot,
+        source_to_comparison_cell_basis_permutation=(0, 1, 2),
+    )
+    lines = (directory / "KPOINTS").read_text().splitlines()
+    assert lines[2] == expected_centering
+    assert tuple(int(v) for v in lines[3].split()) == expected_grid
+    assert lines[4] == "0 0 0"
+
+
+def test_mptrj_kpoints_write_gamma_for_hec_cell(tmp_path) -> None:
+    """MPtrj 정책이 18.18 Å HEC cell에서 Γ 한 점을 생성함을 고정한다 (결정 17).
+
+    이전 길이 밀도 40은 같은 셀에 2×2×2를 만들었다 — 학습 PES(MPtrj)와 다른 k-point.
     """
 
     protocol = _mptrj_protocol()
@@ -290,10 +355,10 @@ def test_mptrj_isotropic_kpoints_write_2x2x2_for_hec_cell(tmp_path) -> None:
         source_to_comparison_cell_basis_permutation=(0, 1, 2),
     )
 
-    assert "2 2 2" in (directory / "KPOINTS").read_text()
+    assert "Gamma\n1 1 1\n0 0 0" in (directory / "KPOINTS").read_text()
     incar_text = (directory / "INCAR").read_text()
     assert "GGA = PE" in incar_text
-    assert "KPAR = 2" in incar_text
+    assert "KPAR = 1" in incar_text
     assert "LASPH = .TRUE." in incar_text
     assert "IVDW" not in incar_text
 

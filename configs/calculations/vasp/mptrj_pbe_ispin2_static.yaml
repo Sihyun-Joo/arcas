@@ -1,4 +1,4 @@
-schema_version: 2
+schema_version: 3
 protocol_id: mptrj-pbe-ispin2-static
 # 검증 계약의 범주입니다. vasp_config.py의 _PROTOCOL_TYPE_CONTRACTS 항목과 일치해야 합니다.
 protocol_type: mptrj-pbe-static
@@ -32,18 +32,18 @@ incar:
   IBRION: -1
   ISIF: 2
   LMAXMIX: 6
-  # 누리온 전 큐(40/64/128 rank)에서 (ranks/KPAR) % NCORE == 0을 만족하는 조합.
-  # load 시점 교차검증이 강제한다 (계획서 §5.2).
+  # KPAR 1: MP 규칙이 HEC216 셀에 Γ 한 점을 주므로 k-point 병렬은 랭크만 놀린다.
+  # (ranks/KPAR) % NCORE == 0은 load 시점 교차검증이 강제한다 (계획서 §5.2).
   NCORE: 4
-  KPAR: 2
+  KPAR: 1
 
 kpoints:
-  # bulk 계약: 세 축 모두 밀도 공식. 18.18 Å HEC cell에서 2×2×2가 된다.
-  grid_mode: isotropic
-  density_multiplier: 40.0
-  vector_norm: infinity
-  minimum_grid: 1
-  centering: Monkhorst-Pack
+  # MPRelaxSet 규칙 그대로 (pymatgen Kpoints.automatic_density_by_vol, MPRelaxSet.yaml의
+  # reciprocal_density: 64). grid·centering은 구조가 정한다 — HEC216 18.18 Å 셀은
+  # 1×1×1 Gamma, 12 Å 정육면체는 2×2×2 Monkhorst-Pack. 2026-08-26 결정 17: 이전의
+  # 2×2×2(길이 밀도 40)는 학습 PES와 다른 k-point였으므로 철회했다.
+  generation_method: pymatgen_reciprocal_density
+  reciprocal_density: 64
 
 potcar:
   family: PBE

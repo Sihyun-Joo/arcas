@@ -75,10 +75,15 @@ class VaspProtocolTypeContract:
     # True이면 계약 원소 variant 표에 없는 원소를 bare 이름으로 조용히 통과시키지 않고
     # 거부한다. MP-like profile에서 목록 밖 원소가 MP와 다른 POTCAR로 계산되는 것을 막는다.
     require_potcar_variant_listing: bool
-    # "surface"는 a,b에만 밀도 공식을 적용하고 z를 고정 grid로 두는 표면 계약,
-    # "isotropic"은 세 축 모두 같은 공식을 적용하는 bulk 계약이다. 비교 구조의 PBC가
-    # slab/bulk 모두 TTT라 구조에서 자동 판별할 수 없으므로 계약이 명시 선언한다.
-    kpoints_grid_mode: str
+    # KPOINTS 생성 방법은 계보의 일부다. OC20 계보는 길이 밀도 공식(length_density),
+    # MPtrj 계보는 pymatgen MPRelaxSet의 reciprocal density 규칙을 그대로 쓴다 —
+    # SevenNet-0의 학습 PES(MPtrj)와 같은 k-point를 얻으려면 같은 규칙이어야 하기
+    # 때문이다 (2026-08-26 결정, HEC 계획서 결정 17).
+    kpoints_generation_method: str
+    # length_density 전용: "surface"는 a,b에만 공식·z 고정, "isotropic"은 3축 공식.
+    # 비교 구조의 PBC가 slab/bulk 모두 TTT라 구조에서 자동 판별할 수 없으므로 계약이
+    # 명시 선언한다. reciprocal density 규칙은 축 정책이 없으므로 None이다.
+    kpoints_grid_mode: str | None
 
 
 _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyType(
@@ -116,10 +121,12 @@ _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyT
             potcar_family="PBE",
             potcar_setup_profile="minimal",
             require_potcar_variant_listing=False,
+            kpoints_generation_method="length_density",
             kpoints_grid_mode="surface",
         ),
         # HEC bulk 계열: SevenNet-0(MPtrj 학습)과 정렬된 PBE static bulk 계산.
         # MPRelaxSet과의 대조·의도적 편차는 HEC 계획서 §1.3에 실측 기록되어 있다.
+        # k-point는 MPRelaxSet 규칙 그대로 — 큰 셀(HEC216 18.18 Å)은 Γ가 된다.
         # ISPIN은 ispin1/ispin2 protocol이 서로 다르게 갖는 값이므로 고정하지 않는다.
         "mptrj-pbe-static": VaspProtocolTypeContract(
             required_incar_tags=frozenset(
@@ -160,7 +167,8 @@ _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyT
             potcar_family="PBE",
             potcar_setup_profile="mp_like",
             require_potcar_variant_listing=True,
-            kpoints_grid_mode="isotropic",
+            kpoints_generation_method="pymatgen_reciprocal_density",
+            kpoints_grid_mode=None,
         ),
     }
 )
@@ -175,6 +183,151 @@ for _contract_name, _contract in _PROTOCOL_TYPE_CONTRACTS.items():
             f"protocol_type {_contract_name!r} uses INCAR tags without a value kind: "
             f"{_unregistered}"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class LengthDensityKpoints:
+    """길이 밀도 공식의 KPOINTS 정책 (OC20 계보).
+
+    기능
+    ----
+    ``k_i = max(minimum_grid, round(density_multiplier / ‖a_i‖∞))``를 축 정책
+    (``grid_mode``)에 따라 적용합니다. surface는 진공 축 z를 ``z_grid``로 고정하고
+    isotropic은 세 축 모두 공식을 씁니다. 공식·상수는 legacy OC20 표면식 그대로이며
+    centering은 항상 Monkhorst-Pack입니다.
+
+    오류
+    ----
+    비양수 밀도·grid, 미지원 norm/centering, 축 정책과 모순되는 z_grid는 생성 즉시 거부합니다.
+    """
+
+    density_multiplier: float
+    vector_norm: str
+    minimum_grid: int
+    grid_mode: str
+    z_grid: int | None
+    centering: str
+
+    generation_method = "length_density"
+
+    def __post_init__(self) -> None:
+        """공식 상수와 축 정책의 정합성을 검사한다."""
+
+        if self.density_multiplier <= 0:
+            raise ValueError("KPOINTS density multiplier must be positive")
+        if self.vector_norm != "infinity":
+            raise ValueError("only KPOINTS vector_norm='infinity' is supported")
+        if self.minimum_grid < 1:
+            raise ValueError("KPOINTS grid values must be positive")
+        if self.grid_mode == "surface":
+            # 표면 계약: 진공 축은 밀도 공식 대상이 아니므로 고정 grid를 명시해야 한다.
+            if not isinstance(self.z_grid, int) or self.z_grid < 1:
+                raise ValueError("surface KPOINTS require a positive integer z_grid")
+        elif self.grid_mode == "isotropic":
+            # bulk 계약: z에도 같은 공식을 적용하므로 남은 z_grid는 조용한 모순이 된다.
+            if self.z_grid is not None:
+                raise ValueError("isotropic KPOINTS must not declare z_grid")
+        else:
+            raise ValueError(f"unsupported KPOINTS grid_mode: {self.grid_mode!r}")
+        if self.centering != "Monkhorst-Pack":
+            raise ValueError("only Monkhorst-Pack KPOINTS are supported")
+
+    def to_dict(self) -> dict[str, Any]:
+        """YAML kpoints 절과 같은 모양의 plain dictionary를 반환한다."""
+
+        return {
+            "generation_method": self.generation_method,
+            "density_multiplier": self.density_multiplier,
+            "vector_norm": self.vector_norm,
+            "minimum_grid": self.minimum_grid,
+            "grid_mode": self.grid_mode,
+            "z_grid": self.z_grid,
+            "centering": self.centering,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReciprocalDensityKpoints:
+    """pymatgen MPRelaxSet의 reciprocal density 규칙을 쓰는 KPOINTS 정책 (MPtrj 계보).
+
+    기능
+    ----
+    grid와 centering(Gamma/Monkhorst-Pack)을 ``Kpoints.automatic_density_by_vol``이
+    결정합니다. 규칙을 ARCAS가 다시 쓰지 않는 이유는 floor 경계·홀수 grid의 Gamma
+    전환·hexagonal/face-centered 판정까지 MP와 한 치도 다르지 않아야 학습 PES와
+    같은 k-point가 되기 때문입니다. pymatgen 버전 변화는 단위시험이 고정합니다.
+    """
+
+    reciprocal_density: float
+
+    generation_method = "pymatgen_reciprocal_density"
+
+    def __post_init__(self) -> None:
+        """밀도는 양수여야 한다."""
+
+        if self.reciprocal_density <= 0:
+            raise ValueError("KPOINTS reciprocal_density must be positive")
+
+    def to_dict(self) -> dict[str, Any]:
+        """YAML kpoints 절과 같은 모양의 plain dictionary를 반환한다."""
+
+        return {
+            "generation_method": self.generation_method,
+            "reciprocal_density": self.reciprocal_density,
+        }
+
+
+_KPOINTS_POLICIES: Mapping[str, type] = MappingProxyType(
+    {
+        LengthDensityKpoints.generation_method: LengthDensityKpoints,
+        ReciprocalDensityKpoints.generation_method: ReciprocalDensityKpoints,
+    }
+)
+
+
+def _kpoints_from_mapping(section: Mapping[str, Any]) -> Any:
+    """YAML kpoints 절을 generation_method가 가리키는 정책 객체로 만든다.
+
+    두 계보의 필드를 한 구조에 섞어 표현하지 않고, 방법별로 정확히 그 방법의 필드만
+    받는다 — 옛 스키마 필드가 남아 조용히 무시되는 일을 막기 위해 exact set으로 검사한다.
+    """
+
+    method = section.get("generation_method")
+    policy = _KPOINTS_POLICIES.get(str(method))
+    if policy is None:
+        raise ValueError(
+            f"unsupported KPOINTS generation_method: {method!r} "
+            f"(supported: {sorted(_KPOINTS_POLICIES)})"
+        )
+    if policy is LengthDensityKpoints:
+        expected = {
+            "generation_method", "density_multiplier", "vector_norm",
+            "minimum_grid", "grid_mode", "z_grid", "centering",
+        }
+        optional = {"z_grid"}
+    else:
+        expected = {"generation_method", "reciprocal_density"}
+        optional = set()
+    present = set(section)
+    unexpected = sorted(present.difference(expected))
+    missing = sorted(expected.difference(present).difference(optional))
+    if unexpected or missing:
+        raise ValueError(
+            f"KPOINTS section for {method!r} has unexpected keys {unexpected} "
+            f"or missing keys {missing}"
+        )
+    if policy is LengthDensityKpoints:
+        return LengthDensityKpoints(
+            density_multiplier=float(section["density_multiplier"]),
+            vector_norm=str(section["vector_norm"]),
+            minimum_grid=int(section["minimum_grid"]),
+            grid_mode=str(section["grid_mode"]),
+            z_grid=None if section.get("z_grid") is None else int(section["z_grid"]),
+            centering=str(section["centering"]),
+        )
+    return ReciprocalDensityKpoints(
+        reciprocal_density=float(section["reciprocal_density"])
+    )
 
 
 def _validate_incar_value(tag: str, value: Any, kind: str) -> None:
@@ -228,13 +381,9 @@ class VaspProtocolConfig:
     protocol_type: str
     method_id: str
     incar: Mapping[str, Any]
-    kpoint_density_multiplier: float
-    kpoint_vector_norm: str
-    kpoint_minimum_grid: int
-    kpoint_grid_mode: str
-    # surface protocol만 갖는 진공 축 고정 grid. isotropic protocol은 None이어야 한다.
-    kpoint_z_grid: int | None
-    kpoint_centering: str
+    # 계약이 허용한 생성 방법의 KPOINTS 정책 객체 (LengthDensityKpoints 또는
+    # ReciprocalDensityKpoints). 정책별 수치 검증은 각 객체가 스스로 한다.
+    kpoints: LengthDensityKpoints | ReciprocalDensityKpoints
     potcar_family: str
     potcar_setup_profile: str
     potcar_element_variants: Mapping[str, str]
@@ -273,31 +422,21 @@ class VaspProtocolConfig:
                 )
         for tag, value in incar.items():
             _validate_incar_value(tag, value, _INCAR_TAG_VALUE_KINDS[tag])
-        if self.kpoint_density_multiplier <= 0:
-            raise ValueError("KPOINTS density multiplier must be positive")
-        if self.kpoint_vector_norm != "infinity":
-            raise ValueError("only KPOINTS vector_norm='infinity' is supported")
-        if self.kpoint_minimum_grid < 1:
-            raise ValueError("KPOINTS grid values must be positive")
-        if self.kpoint_grid_mode != contract.kpoints_grid_mode:
+        if not isinstance(self.kpoints, tuple(_KPOINTS_POLICIES.values())):
+            raise TypeError("kpoints must be a KPOINTS policy object")
+        if self.kpoints.generation_method != contract.kpoints_generation_method:
+            raise ValueError(
+                f"protocol_type {self.protocol_type!r} requires KPOINTS "
+                f"generation_method={contract.kpoints_generation_method!r}"
+            )
+        if (
+            isinstance(self.kpoints, LengthDensityKpoints)
+            and self.kpoints.grid_mode != contract.kpoints_grid_mode
+        ):
             raise ValueError(
                 f"protocol_type {self.protocol_type!r} requires KPOINTS "
                 f"grid_mode={contract.kpoints_grid_mode!r}"
             )
-        if self.kpoint_grid_mode == "surface":
-            # 표면 계약: 진공 축은 밀도 공식 대상이 아니므로 고정 grid를 명시해야 한다.
-            if not isinstance(self.kpoint_z_grid, int) or self.kpoint_z_grid < 1:
-                raise ValueError("surface KPOINTS require a positive integer z_grid")
-        elif self.kpoint_grid_mode == "isotropic":
-            # bulk 계약: z에도 같은 공식을 적용하므로 남은 z_grid는 조용한 모순이 된다.
-            if self.kpoint_z_grid is not None:
-                raise ValueError("isotropic KPOINTS must not declare z_grid")
-        else:
-            raise ValueError(
-                f"unsupported KPOINTS grid_mode: {self.kpoint_grid_mode!r}"
-            )
-        if self.kpoint_centering != "Monkhorst-Pack":
-            raise ValueError("only Monkhorst-Pack KPOINTS are supported")
         if (
             self.potcar_family != contract.potcar_family
             or self.potcar_setup_profile != contract.potcar_setup_profile
@@ -337,7 +476,10 @@ class VaspProtocolConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        if document.get("schema_version") != 2:
+        # schema 3 (2026-08-26): kpoints 절이 generation_method로 계보별 정책을 선언한다.
+        # 옛 schema는 자동 변환 없이 거부한다 — 같은 protocol_id로 다른 k-point가 나오는
+        # 일을 막기 위해서다.
+        if document.get("schema_version") != 3:
             raise ValueError(
                 "unsupported VASP protocol schema_version: "
                 f"{document.get('schema_version')!r}"
@@ -356,14 +498,7 @@ class VaspProtocolConfig:
             protocol_type=str(document["protocol_type"]),
             method_id=str(document["method_id"]),
             incar={str(key).upper(): value for key, value in document["incar"].items()},
-            kpoint_density_multiplier=float(kpoints["density_multiplier"]),
-            kpoint_vector_norm=str(kpoints["vector_norm"]),
-            kpoint_minimum_grid=int(kpoints["minimum_grid"]),
-            kpoint_grid_mode=str(kpoints["grid_mode"]),
-            kpoint_z_grid=(
-                None if kpoints.get("z_grid") is None else int(kpoints["z_grid"])
-            ),
-            kpoint_centering=str(kpoints["centering"]),
+            kpoints=_kpoints_from_mapping(kpoints),
             potcar_family=str(potcar["family"]),
             potcar_setup_profile=str(potcar["setup_profile"]),
             potcar_element_variants={str(key): str(value) for key, value in variants.items()},
@@ -377,19 +512,12 @@ class VaspProtocolConfig:
         """manifest에 저장할 독립 plain dictionary를 반환한다."""
 
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "protocol_id": self.protocol_id,
             "protocol_type": self.protocol_type,
             "method_id": self.method_id,
             "incar": dict(self.incar),
-            "kpoints": {
-                "density_multiplier": self.kpoint_density_multiplier,
-                "vector_norm": self.kpoint_vector_norm,
-                "minimum_grid": self.kpoint_minimum_grid,
-                "grid_mode": self.kpoint_grid_mode,
-                "z_grid": self.kpoint_z_grid,
-                "centering": self.kpoint_centering,
-            },
+            "kpoints": self.kpoints.to_dict(),
             "potcar": {
                 "family": self.potcar_family,
                 "setup_profile": self.potcar_setup_profile,

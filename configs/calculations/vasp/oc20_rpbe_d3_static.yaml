@@ -1,4 +1,4 @@
-schema_version: 2
+schema_version: 3
 protocol_id: oc20-rpbe-d3-static-v1
 # 검증 계약의 범주입니다. vasp_config.py의 _PROTOCOL_TYPE_CONTRACTS 항목과 일치해야 합니다.
 protocol_type: oc20-rpbe-d3-static
@@ -28,7 +28,8 @@ incar:
   EDIFF: 1.0e-4
 
 kpoints:
-  # 표면 protocol: a,b는 밀도 공식, 진공 축 z는 고정 grid입니다.
+  # 표면 protocol: a,b는 길이 밀도 공식, 진공 축 z는 고정 grid입니다 (legacy OC20 표면식).
+  generation_method: length_density
   grid_mode: surface
   density_multiplier: 40.0
   vector_norm: infinity
