@@ -9,7 +9,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
 import yaml
 
@@ -25,6 +25,7 @@ from arcas.workflows.tower_vasp.bundle import (
     read_clean_arcas_git_identity,
 )
 from arcas.workflows.tower_vasp.configuration import (
+    RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     NurionConfig,
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
@@ -74,6 +75,57 @@ def _required_executable(value: str | Path, name: str) -> Path:
     if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
         raise FileNotFoundError(f"Nurion {name} executable is missing/not executable: {path}")
     return path
+
+
+def _resolved_vasp_binaries(nurion: NurionConfig) -> dict[str, dict[str, str]]:
+    """runtime YAML이 지정한 환경변수에서 variant별 VASP 실행파일을 해석해 신원을 만든다.
+
+    두 variant가 같은 파일을 가리키면 설정 실수(예: 둘 다 vasp_std)이므로 거부한다 —
+    Γ-only task가 조용히 느린 실행파일로 돌거나 그 반대가 되는 것을 막기 위해서다.
+    """
+
+    environment_names = nurion.runtime["vasp_binary_environment_variables"]
+    missing = [name for name in environment_names.values() if name not in os.environ]
+    if missing:
+        raise RuntimeError(
+            f"Nurion preflight requires VASP environment variables {sorted(missing)}"
+        )
+    resolved = {
+        variant: _required_executable(os.environ[name], f"VASP {variant}")
+        for variant, name in environment_names.items()
+    }
+    paths = list(resolved.values())
+    if len(set(paths)) != len(paths):
+        raise RuntimeError(
+            "VASP binary variants must be different executables: "
+            f"{ {variant: str(path) for variant, path in resolved.items()} }"
+        )
+    return {
+        variant: {"path": str(path), "sha256": file_sha256(path)}
+        for variant, path in resolved.items()
+    }
+
+
+def _require_unchanged_vasp_binaries(
+    resolved: Mapping[str, Mapping[str, str]],
+    original: Any,
+) -> None:
+    """복구 generation이 원 campaign과 같은 VASP 실행파일(경로·내용)인지 검사한다.
+
+    실행파일이 바뀌면 같은 campaign 안에서 결과의 재현 근거가 달라지므로, MPI launcher와
+    마찬가지로 recovery에서 교체를 허용하지 않는다.
+    """
+
+    if not isinstance(original, Mapping) or set(original) != set(resolved):
+        raise RuntimeError("campaign runtime snapshot lacks VASP binary variants")
+    for variant, identity in resolved.items():
+        recorded = original[variant]
+        if not _same_resolved_runtime_path(
+            identity["path"], str(recorded["path"])
+        ) or identity["sha256"] != str(recorded["sha256"]):
+            raise RuntimeError(
+                f"recovery cannot change the campaign VASP {variant} binary"
+            )
 
 
 def _same_resolved_runtime_path(first: str | Path, second: str | Path) -> bool:
@@ -165,11 +217,14 @@ def _create_recovery_runtime_generation(
     """새 코드·누리온 YAML·runtime 신원을 기존 generation과 분리해 고정한다."""
 
     source_document = yaml.safe_load(source_config.source_path.read_text(encoding="utf-8"))
-    if not isinstance(source_document, dict) or source_document.get("schema_version") != 4:
-        raise ValueError("resume-campaign requires a Nurion schema_version 4 YAML")
+    if not isinstance(source_document, dict) or source_document.get("schema_version") != 5:
+        raise ValueError("resume-campaign requires a Nurion schema_version 5 YAML")
     original_path = campaign / "provenance/runtime_snapshot.yaml"
     original = yaml.safe_load(original_path.read_text(encoding="utf-8"))
-    if not isinstance(original, dict) or original.get("schema_version") != 1:
+    if (
+        not isinstance(original, dict)
+        or original.get("schema_version") != RUNTIME_SNAPSHOT_SCHEMA_VERSION
+    ):
         raise ValueError("campaign original runtime snapshot is invalid")
     configured_python = Path(str(source_config.runtime["python_executable"])).resolve()
     if not _same_resolved_runtime_path(
@@ -186,6 +241,9 @@ def _create_recovery_runtime_generation(
         raise RuntimeError("recovery cannot change the campaign MPI launcher")
     if list(source_config.runtime["mpi_arguments"]) != list(original["mpi_arguments"]):
         raise RuntimeError("recovery cannot change the campaign MPI command template")
+    _require_unchanged_vasp_binaries(
+        _resolved_vasp_binaries(source_config), original.get("vasp_binaries")
+    )
 
     generation = _next_runtime_generation(campaign)
     name = f"generation-{generation:04d}"
@@ -258,18 +316,14 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
     mpi_launcher = _required_executable(
         str(config.nurion.runtime["mpi_launcher"]), "MPI launcher"
     )
-    vasp_environment = str(
-        config.nurion.runtime["vasp_binary_environment_variable"]
-    )
+    vasp_binaries = _resolved_vasp_binaries(config.nurion)
     potcar_environment = str(
         config.nurion.runtime["potcar_root_environment_variable"]
     )
-    if vasp_environment not in os.environ or potcar_environment not in os.environ:
+    if potcar_environment not in os.environ:
         raise RuntimeError(
-            "Nurion preflight requires environment variables "
-            f"{vasp_environment!r} and {potcar_environment!r}"
+            f"Nurion preflight requires environment variable {potcar_environment!r}"
         )
-    vasp_binary = _required_executable(os.environ[vasp_environment], "VASP")
     potcar_root = Path(os.environ[potcar_environment]).expanduser().resolve()
     if not potcar_root.is_dir():
         raise FileNotFoundError(f"Nurion POTCAR root is missing: {potcar_root}")
@@ -308,7 +362,7 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
     else:
         write_atomic_yaml(potcar_path, potcar_snapshot, replace_existing=False)
     runtime_snapshot = {
-        "schema_version": 1,
+        "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
         "python_executable": str(configured_python),
         "python_executable_sha256": file_sha256(configured_python),
         "python_version": sys.version.split()[0],
@@ -317,8 +371,8 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         "arcas_repository_directory": str(arcas_repository),
         "arcas_source_directory": str(source_snapshot),
         "arcas_git": arcas_git,
-        "vasp_binary": str(vasp_binary),
-        "vasp_binary_sha256": file_sha256(vasp_binary),
+        # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
+        "vasp_binaries": vasp_binaries,
         "vasp_version_source": "each_worker_OUTCAR",
         "potcar_root": str(potcar_root),
         "mpi_launcher": str(mpi_launcher),

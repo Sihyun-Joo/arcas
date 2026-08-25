@@ -46,7 +46,7 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
 
     config = TowerVaspConfig.from_yaml_paths()
     snapshot = config.nurion.to_dict()
-    assert snapshot["schema_version"] == 4
+    assert snapshot["schema_version"] == 5
     assert "stdout_tail_lines" not in snapshot["artifacts"]
     assert "keep_failed_work_directory" not in snapshot["artifacts"]
     snapshot["queues"]["normal"]["select"] = 99
@@ -373,3 +373,41 @@ def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> No
     write_atomic_yaml(path, unknown, replace_existing=False)
     with pytest.raises(ValueError, match="unsupported source.type"):
         EnergyForceValidationConfig.from_yaml(path)
+
+
+def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(tmp_path) -> None:
+    """Nurion schema 5는 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
+
+    import yaml
+
+    from arcas.workflows.tower_vasp.configuration import NurionConfig
+
+    config = TowerVaspConfig.from_yaml_paths()
+    assert dict(config.nurion.runtime["vasp_binary_environment_variables"]) == {
+        "standard": "VASP_BIN",
+        "gamma": "VASP_GAM_BIN",
+    }
+    assert config.nurion.to_dict()["schema_version"] == 5
+
+    def variant(mutate):
+        document = yaml.safe_load(config.nurion.source_path.read_text(encoding="utf-8"))
+        mutate(document)
+        path = tmp_path / "nurion.yaml"
+        write_atomic_yaml(path, document, replace_existing=True)
+        return path
+
+    def downgrade(document):
+        document["schema_version"] = 4
+
+    def drop_gamma(document):
+        del document["runtime"]["vasp_binary_environment_variables"]["gamma"]
+
+    def same_names(document):
+        document["runtime"]["vasp_binary_environment_variables"]["gamma"] = "VASP_BIN"
+
+    with pytest.raises(ValueError, match="schema_version"):
+        NurionConfig.from_yaml(variant(downgrade))
+    with pytest.raises(ValueError, match="vasp_binary_environment_variables"):
+        NurionConfig.from_yaml(variant(drop_gamma))
+    with pytest.raises(ValueError, match="distinct"):
+        NurionConfig.from_yaml(variant(same_names))

@@ -32,7 +32,7 @@ def test_terminal_controller_finishes_without_querying_or_submitting_pbs(
     )
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
-        {"schema_version": 1, "arcas_source_directory": str(tmp_path / "source")},
+        {"schema_version": 2, "arcas_source_directory": str(tmp_path / "source")},
         replace_existing=False,
     )
     queue = TowerVaspFileQueue(

@@ -275,7 +275,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     write_atomic_yaml(claim_state, state, replace_existing=True)
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
-        {"schema_version": 1, "qstat_executable": "/bin/true"},
+        {"schema_version": 2, "qstat_executable": "/bin/true"},
         replace_existing=False,
     )
     write_atomic_yaml(
@@ -345,3 +345,40 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     submission = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert submission["controller_job_id"] == "new.server"
     assert submission["latest_runtime_generation"] == 2
+
+
+def test_preflight_pins_distinct_vasp_binaries_per_variant(tmp_path, monkeypatch) -> None:
+    """standard/gamma 실행파일을 환경변수에서 각각 해석·hash하고 결손·중복·교체를 거부한다."""
+
+    import os
+
+    config = TowerVaspConfig.from_yaml_paths()
+    binaries = {}
+    for name in ("vasp_std", "vasp_gam"):
+        path = tmp_path / name
+        path.write_text(f"#!/bin/sh\necho {name}\n", encoding="utf-8")
+        path.chmod(path.stat().st_mode | 0o111)
+        binaries[name] = path
+    monkeypatch.setenv("VASP_BIN", str(binaries["vasp_std"]))
+    monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_gam"]))
+
+    resolved = energy_force_run._resolved_vasp_binaries(config.nurion)
+    assert set(resolved) == {"standard", "gamma"}
+    assert resolved["gamma"]["path"] == str(binaries["vasp_gam"].resolve())
+    assert resolved["gamma"]["sha256"] == file_sha256(binaries["vasp_gam"])
+    # recovery: 같은 신원이면 통과, 내용(hash)이 바뀌면 거부.
+    energy_force_run._require_unchanged_vasp_binaries(resolved, resolved)
+    with pytest.raises(RuntimeError, match="VASP gamma binary"):
+        energy_force_run._require_unchanged_vasp_binaries(
+            resolved, {**resolved, "gamma": {**resolved["gamma"], "sha256": "f" * 64}}
+        )
+    with pytest.raises(RuntimeError, match="lacks VASP binary variants"):
+        energy_force_run._require_unchanged_vasp_binaries(resolved, {"standard": resolved["standard"]})
+
+    monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_std"]))
+    with pytest.raises(RuntimeError, match="different executables"):
+        energy_force_run._resolved_vasp_binaries(config.nurion)
+    monkeypatch.delenv("VASP_GAM_BIN")
+    assert "VASP_GAM_BIN" not in os.environ
+    with pytest.raises(RuntimeError, match="VASP_GAM_BIN"):
+        energy_force_run._resolved_vasp_binaries(config.nurion)

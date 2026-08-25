@@ -1,11 +1,15 @@
-schema_version: 4
+schema_version: 5
 # 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot입니다.
 policy_snapshot_date: 2026-08-14
 
 runtime:
   python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
   module_loads: [intel/19.1.2, impi/19.1.2]
-  vasp_binary_environment_variable: VASP_BIN
+  # variant별 VASP 실행파일 환경변수. worker가 task 입력이 Γ-only이면 gamma(vasp_gam)를,
+  # 아니면 standard(vasp_std)를 고른다. 제출 시 둘 다 해석·sha256 고정된다.
+  vasp_binary_environment_variables:
+    standard: VASP_BIN
+    gamma: VASP_GAM_BIN
   potcar_root_environment_variable: PP_PBE
   mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
   mpi_arguments: [-np, "{mpi_ranks}", "{vasp_binary}"]

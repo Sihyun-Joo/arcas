@@ -15,6 +15,7 @@ import yaml
 from arcas.calculations.calculation_identifiers import make_run_id
 from arcas.calculations.vasp.vasp_inputs import write_vasp_single_point_inputs
 from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
+from arcas.calculations.vasp.vasp_results import VaspInputRecord
 from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
@@ -63,13 +64,32 @@ def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     return document
 
 
-def _vasp_command(runtime_snapshot: Mapping[str, Any], mpi_ranks: int) -> tuple[str, ...]:
-    """고정된 runtime snapshot의 token template에 rank와 binary를 채운다."""
+def _vasp_binary_variant(input_record: VaspInputRecord) -> str:
+    """task 입력의 Γ-only 여부로 VASP 실행파일 variant를 정한다.
+
+    입력 계층은 "Γ 한 점이다"라는 사실만 알고, 어느 실행파일이 실수 파동함수를 쓰는지는
+    실행 계층인 여기서만 안다. 그래서 protocol 이름에 gamma를 붙일 필요가 없다.
+    """
+
+    return "gamma" if input_record.is_gamma_only else "standard"
+
+
+def _vasp_command(
+    runtime_snapshot: Mapping[str, Any],
+    mpi_ranks: int,
+    binary_variant: str,
+) -> tuple[str, ...]:
+    """고정된 runtime snapshot의 token template에 rank와 variant별 binary를 채운다."""
 
     if mpi_ranks < 1:
         raise ValueError("Tower VASP worker MPI ranks must be positive")
     launcher = str(runtime_snapshot.get("mpi_launcher", ""))
-    binary = str(runtime_snapshot.get("vasp_binary", ""))
+    binaries = runtime_snapshot.get("vasp_binaries")
+    if not isinstance(binaries, Mapping) or binary_variant not in binaries:
+        raise ValueError(
+            f"runtime snapshot lacks VASP binary variant {binary_variant!r}"
+        )
+    binary = str(binaries[binary_variant].get("path", ""))
     arguments = runtime_snapshot.get("mpi_arguments")
     if not Path(launcher).is_absolute() or not Path(binary).is_absolute():
         raise ValueError("runtime snapshot launcher and VASP binary must be absolute")
@@ -361,7 +381,9 @@ def _run_claimed_task(
             ) from exc
         try:
             process = run_vasp_single_point(
-                _vasp_command(runtime_snapshot, mpi_ranks),
+                _vasp_command(
+                    runtime_snapshot, mpi_ranks, _vasp_binary_variant(input_record)
+                ),
                 work_directory,
                 timeout_s=effective_timeout,
                 poll_interval_s=float(

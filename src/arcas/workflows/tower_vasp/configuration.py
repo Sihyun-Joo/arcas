@@ -876,6 +876,13 @@ class EnergyForceVaspBundleConfig:
         }
 
 
+# worker가 task 입력의 Γ-only 여부로 고르는 VASP 실행파일 variant. 이름은 VASP 배포의
+# vasp_std/vasp_gam에 대응한다. 순서는 YAML·snapshot 직렬화 순서다.
+VASP_BINARY_VARIANTS: tuple[str, ...] = ("standard", "gamma")
+# provenance/runtime_snapshot.yaml의 schema. preflight(submission)가 쓰고 worker가 읽는다.
+RUNTIME_SNAPSHOT_SCHEMA_VERSION = 2
+
+
 @dataclass(frozen=True, slots=True)
 class NurionConfig:
     """누리온 runtime, PBS, lease와 artifact 정책의 immutable 설정.
@@ -909,9 +916,26 @@ class NurionConfig:
         launcher = Path(str(runtime.get("mpi_launcher", "")))
         if not python.is_absolute() or not launcher.is_absolute():
             raise ValueError("Nurion Python and MPI launcher must be absolute paths")
-        for name in ("vasp_binary_environment_variable", "potcar_root_environment_variable"):
-            if not str(runtime.get(name, "")).isidentifier():
-                raise ValueError(f"runtime {name} must be an environment variable name")
+        if not str(runtime.get("potcar_root_environment_variable", "")).isidentifier():
+            raise ValueError(
+                "runtime potcar_root_environment_variable must be an environment variable name"
+            )
+        # VASP 실행파일은 variant별로 하나씩이다: standard(vasp_std)와 gamma(vasp_gam).
+        # 어느 쪽을 쓸지는 task 입력이 Γ-only인지로 worker가 정하므로 둘 다 미리 고정한다.
+        binaries = runtime.get("vasp_binary_environment_variables")
+        if not isinstance(binaries, Mapping) or set(binaries) != set(VASP_BINARY_VARIANTS):
+            raise ValueError(
+                "runtime.vasp_binary_environment_variables must map exactly "
+                f"{list(VASP_BINARY_VARIANTS)} to environment variable names"
+            )
+        names = [str(binaries[variant]) for variant in VASP_BINARY_VARIANTS]
+        if any(not name.isidentifier() for name in names) or len(set(names)) != len(names):
+            raise ValueError(
+                "vasp_binary_environment_variables must be distinct environment variable names"
+            )
+        runtime["vasp_binary_environment_variables"] = {
+            variant: str(binaries[variant]) for variant in VASP_BINARY_VARIANTS
+        }
         mpi_arguments = runtime.get("mpi_arguments")
         if not isinstance(mpi_arguments, (list, tuple)) or not mpi_arguments:
             raise ValueError("runtime.mpi_arguments must be a non-empty token list")
@@ -1112,41 +1136,11 @@ class NurionConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        schema_version = document.get("schema_version")
-        if schema_version not in {3, 4}:
+        # schema 5 (2026-08-26): runtime이 standard/gamma VASP 실행파일 환경변수를 둘 다
+        # 선언한다. 옛 schema(3·4)는 자동 변환하지 않고 거부한다 — 옛 campaign은 그 시점
+        # commit으로만 복구하며, 같은 YAML이 코드 버전에 따라 다르게 읽히면 안 되기 때문이다.
+        if document.get("schema_version") != 5:
             raise ValueError("unsupported Nurion config schema_version")
-        # v4 campaign 복구 시 기존 schema 3 snapshot을 읽어야 합니다. 이 호환 분기는
-        # 계산 설정을 바꾸지 않고 새 운영 안전값만 보수적으로 채우며, 새 YAML은 schema 4만 씁니다.
-        if schema_version == 3:
-            document = dict(document)
-            document["pbs"] = {
-                **dict(document["pbs"]),
-                "core_dump_limit_blocks": 0,
-            }
-            document["controller"] = {
-                **dict(document["controller"]),
-                "maximum_automatic_restarts": 0,
-            }
-            legacy_artifacts = dict(document["artifacts"])
-            # schema 3에 있었지만 실제 코드가 한 번도 읽지 않았던 dead option입니다.
-            # 복구 호환성은 유지하되 새 immutable 설정에는 존재하는 척 남기지 않습니다.
-            for unused_name in (
-                "outcar_tail_lines",
-                "stdout_tail_lines",
-                "stderr_tail_lines",
-                "keep_failed_work_directory",
-            ):
-                legacy_artifacts.pop(unused_name, None)
-            legacy_artifacts.update(
-                {
-                    "maximum_retained_stdout_bytes": 268435456,
-                    "retained_stdout_head_bytes": 16777216,
-                    "retained_stdout_tail_bytes": 251654144,
-                    "delete_failed_stdout_after_audit": False,
-                    "delete_failed_work_directory_after_audit": False,
-                }
-            )
-            document["artifacts"] = legacy_artifacts
         sections = {}
         for name in (
             "runtime",
@@ -1172,7 +1166,7 @@ class NurionConfig:
         """bundle에 저장할 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 4,
+            "schema_version": 5,
             "policy_snapshot_date": self.policy_snapshot_date,
             "runtime": _plain_value(self.runtime),
             "pbs": _plain_value(self.pbs),
@@ -1352,7 +1346,8 @@ def load_campaign_runtime_snapshot(
     if not path.is_relative_to(campaign) or not path.is_file():
         raise FileNotFoundError(path)
     document = load_yaml_mapping(path)
-    if document.get("schema_version") != 1:
+    # snapshot schema 2 (2026-08-26): 단일 vasp_binary 대신 variant별 vasp_binaries.
+    if document.get("schema_version") != RUNTIME_SNAPSHOT_SCHEMA_VERSION:
         raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
     configured_nurion_value = (
         os.environ.get(

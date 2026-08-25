@@ -3,10 +3,11 @@ from __future__ import annotations
 import os
 
 import numpy as np
+import pytest
 from ase import Atoms
 
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
-from arcas.calculations.vasp.vasp_results import VaspProcessResult
+from arcas.calculations.vasp.vasp_results import VaspInputRecord, VaspProcessResult
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
 from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
@@ -172,9 +173,12 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "mpi_launcher": "/usr/bin/true",
-            "vasp_binary": "/usr/bin/true",
+            "vasp_binaries": {
+                "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
+                "gamma": {"path": "/usr/bin/false", "sha256": "1" * 64},
+            },
             "potcar_root": str(potcar_root),
             "arcas_source_directory": str(tmp_path / "source"),
             "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
@@ -182,7 +186,10 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         replace_existing=False,
     )
 
+    observed: dict[str, tuple[str, ...]] = {}
+
     def fake_runner(command, directory, **kwargs):
+        observed["command"] = tuple(command)
         # POSCAR 순서는 Cu, H, O이며 각 행 force 첫 성분을 10, 20, 30으로 둡니다.
         (directory / "OSZICAR").write_text("1 F= -2.1 E0= -2.0\n")
         (directory / "OUTCAR").write_text(
@@ -227,6 +234,54 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         [30.0, 10.0, 20.0],
     )
     assert queue.counts()["done"] == 1
+    # 표면 frame은 (k,k,1) grid라 Γ-only가 아니므로 standard 실행파일로 간다.
+    assert observed["command"][-1] == "/usr/bin/true"
     artifact = campaign / result["artifact_path"]
     assert (artifact / "OUTCAR.gz").is_file()
     assert not (artifact / "POTCAR").exists()
+
+
+def _input_record(is_gamma_only: bool) -> VaspInputRecord:
+    """binary 선택에 필요한 필드만 의미 있는 최소 VaspInputRecord를 만든다."""
+
+    return VaspInputRecord(
+        protocol_id="p",
+        poscar_to_arcas_atom_index=(0,),
+        arcas_to_poscar_atom_index=(0,),
+        source_to_comparison_cell_basis_permutation=(0, 1, 2),
+        atomic_numbers_vasp=(1,),
+        chemical_symbols_vasp=("H",),
+        potcar_component_symbols=("H",),
+        potcar_component_variants=("",),
+        potcar_component_titles=("PAW_PBE H",),
+        potcar_component_sha256=("0" * 64,),
+        kpoint_grid=(1, 1, 1) if is_gamma_only else (3, 3, 3),
+        kpoint_centering="Gamma",
+        is_gamma_only=is_gamma_only,
+        poscar_sha256="a",
+        incar_sha256="b",
+        kpoints_sha256="c",
+        potcar_sha256="d",
+    )
+
+
+def test_worker_routes_gamma_only_inputs_to_the_gamma_binary() -> None:
+    """Γ-only 입력만 gamma 실행파일로 가고, 그 외(3×3×3 Gamma-centered 포함)는 standard다."""
+
+    snapshot = {
+        "mpi_launcher": "/usr/bin/env",
+        "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
+        "vasp_binaries": {
+            "standard": {"path": "/opt/vasp/vasp_std", "sha256": "0" * 64},
+            "gamma": {"path": "/opt/vasp/vasp_gam", "sha256": "1" * 64},
+        },
+    }
+    gamma = tower_vasp_worker._vasp_binary_variant(_input_record(True))
+    standard = tower_vasp_worker._vasp_binary_variant(_input_record(False))
+    assert (gamma, standard) == ("gamma", "standard")
+    assert tower_vasp_worker._vasp_command(snapshot, 4, gamma) == (
+        "/usr/bin/env", "-np", "4", "/opt/vasp/vasp_gam"
+    )
+    assert tower_vasp_worker._vasp_command(snapshot, 4, standard)[-1] == "/opt/vasp/vasp_std"
+    with pytest.raises(ValueError, match="variant 'ncl'"):
+        tower_vasp_worker._vasp_command(snapshot, 4, "ncl")
