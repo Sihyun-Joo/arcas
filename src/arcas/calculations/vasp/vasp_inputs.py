@@ -440,7 +440,16 @@ def write_vasp_single_point_inputs(
     poscar = output / "POSCAR"
     os.replace(temporary_poscar, poscar)
     _write_incar(output / "INCAR", protocol)
-    _write_kpoints(output / "KPOINTS", structure, protocol)
+    kpoint_grid, kpoint_centering = _write_kpoints(output / "KPOINTS", structure, protocol)
+    # shift는 writer가 항상 0 0 0을 쓰므로 grid만 보면 되지만, 계약은 "단일 k-point"다.
+    is_gamma_only = kpoint_grid == (1, 1, 1)
+    if is_gamma_only and int(protocol.incar.get("KPAR", 1)) > 1:
+        # k-point가 하나뿐이면 KPAR>1은 랭크 일부를 놀리며 결과도 바꾸지 않는다.
+        # 조용히 낭비하지 않고 protocol 설정 오류로 즉시 알린다.
+        raise ValueError(
+            f"KPOINTS is Gamma-only but INCAR KPAR={protocol.incar['KPAR']} "
+            "would idle MPI ranks; use KPAR=1 for this protocol"
+        )
     (output / "POTCAR").write_bytes(_concatenated_potcar_bytes(component_paths))
 
     restored = read(poscar, format="vasp")
@@ -468,6 +477,9 @@ def write_vasp_single_point_inputs(
         potcar_component_variants=tuple(item["variant"] for item in components),
         potcar_component_titles=tuple(item["title"] for item in components),
         potcar_component_sha256=tuple(item["sha256"] for item in components),
+        kpoint_grid=kpoint_grid,
+        kpoint_centering=kpoint_centering,
+        is_gamma_only=is_gamma_only,
         poscar_sha256=file_sha256(poscar),
         incar_sha256=file_sha256(output / "INCAR"),
         kpoints_sha256=file_sha256(output / "KPOINTS"),

@@ -101,6 +101,9 @@ def test_vasp_input_round_trip_and_force_mappings_use_arcas_order(tmp_path) -> N
     restored = read(calculation_directory / "POSCAR", format="vasp")
     assert restored.get_chemical_symbols() == ["Cu", "Cu", "H", "O", "O"]
     assert "13 20 1" in (calculation_directory / "KPOINTS").read_text()
+    assert record.kpoint_grid == (13, 20, 1)
+    assert record.kpoint_centering == "Monkhorst-Pack"
+    assert record.is_gamma_only is False
     incar = (calculation_directory / "INCAR").read_text()
     assert "EDIFF = 0.0001" in incar
     assert "KPAR" not in incar
@@ -316,7 +319,7 @@ def test_mptrj_reciprocal_density_kpoints_follow_mprelaxset(
     )
     directory = tmp_path / "calculation"
     directory.mkdir()
-    write_vasp_single_point_inputs(
+    record = write_vasp_single_point_inputs(
         structure,
         directory,
         protocol,
@@ -328,6 +331,34 @@ def test_mptrj_reciprocal_density_kpoints_follow_mprelaxset(
     assert lines[2] == expected_centering
     assert tuple(int(v) for v in lines[3].split()) == expected_grid
     assert lines[4] == "0 0 0"
+    assert record.kpoint_grid == expected_grid
+    assert record.kpoint_centering == expected_centering
+    # Γ-only는 단일 k-point일 때만 — (5,5,5) Gamma-centered는 아니다.
+    assert record.is_gamma_only is (expected_grid == (1, 1, 1))
+
+
+def test_gamma_only_inputs_reject_kpar_above_one(tmp_path) -> None:
+    """Γ 한 점인데 KPAR>1이면 랭크를 놀리므로 입력 작성 단계에서 거부한다."""
+
+    protocol = replace(_mptrj_protocol(), incar={**_MPTRJ_TEST_INCAR, "KPAR": 2})
+    potcar_root = tmp_path / "potpaw_PBE"
+    _write_fake_potcar(potcar_root, "H")
+    snapshot = build_potcar_snapshot(["H"], protocol, potcar_root=potcar_root)
+    structure = AtomicStructure(
+        Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=[18.18, 18.18, 18.18], pbc=True),
+        structure_id="frame-hec-cube",
+    )
+    directory = tmp_path / "calculation"
+    directory.mkdir()
+    with pytest.raises(ValueError, match="Gamma-only but INCAR KPAR=2"):
+        write_vasp_single_point_inputs(
+            structure,
+            directory,
+            protocol,
+            potcar_root=potcar_root,
+            potcar_snapshot=snapshot,
+            source_to_comparison_cell_basis_permutation=(0, 1, 2),
+        )
 
 
 def test_mptrj_kpoints_write_gamma_for_hec_cell(tmp_path) -> None:

@@ -11,8 +11,9 @@ class VaspInputRecord:
 
     입력값/기능
     -----------
-    POSCAR 정렬 방향, comparison cell basis 교환, 네 입력 파일 hash와 POTCAR component
-    신원을 보존합니다. 계산은 수행하지 않는 전달 record입니다.
+    POSCAR 정렬 방향, comparison cell basis 교환, 네 입력 파일 hash, POTCAR component
+    신원과 실제로 쓴 KPOINTS 사실(grid·centering·Γ-only 여부)을 보존합니다. 계산은
+    수행하지 않는 전달 record이며, 실행 환경(어느 VASP 실행파일인지)은 알지 못합니다.
 
     반환값
     ------
@@ -29,6 +30,13 @@ class VaspInputRecord:
     potcar_component_variants: tuple[str, ...]
     potcar_component_titles: tuple[str, ...]
     potcar_component_sha256: tuple[str, ...]
+    # 구조가 정한 automatic KPOINTS의 실제 값. MPtrj 규칙은 셀 크기에 따라 grid가
+    # 달라지므로 protocol이 아니라 task 단위 사실로 기록한다.
+    kpoint_grid: tuple[int, int, int]
+    kpoint_centering: str
+    # Γ 한 점(1×1×1, shift 0)만 True. 실행 계층이 실수 파동함수 실행파일(vasp_gam)을
+    # 고를 수 있는 유일한 근거이며, 3×3×3 Gamma-centered는 Γ-only가 아니다.
+    is_gamma_only: bool
     poscar_sha256: str
     incar_sha256: str
     kpoints_sha256: str
