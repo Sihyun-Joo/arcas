@@ -437,7 +437,7 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     queue.register(references)
 
 
-def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
+def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
     """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다."""
 
     from arcas.workflows.tower_vasp.for_nurion.controller import (
@@ -458,7 +458,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
     maximum_name = int(config.nurion.pbs["job_name_maximum_length"])
     job_name = make_tower_vasp_job_name(
         str(config.nurion.pbs["controller_job_name_prefix"]),
-        config.energy_force.campaign_id,
+        config.campaign_id,
         maximum_name,
     )
     if submission_path.is_file():
@@ -541,7 +541,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
             {
                 "schema_version": 1,
                 "status": "submitting",
-                "campaign_id": config.energy_force.campaign_id,
+                "campaign_id": config.campaign_id,
                 "controller_job_name": job_name,
                 "controller_queue": selected_queue,
                 "controller_script": script.relative_to(campaign).as_posix(),
@@ -554,7 +554,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
             {
                 "schema_version": 1,
                 "status": "submitted",
-                "campaign_id": config.energy_force.campaign_id,
+                "campaign_id": config.campaign_id,
                 "controller_job_name": job_name,
                 "controller_queue": selected_queue,
                 "controller_script": script.relative_to(campaign).as_posix(),
@@ -567,7 +567,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
     return campaign
 
 
-def resume_energy_force_validation_campaign(
+def resume_tower_vasp_campaign(
     campaign_directory: str | Path,
     nurion_config_path: str | Path,
     *,
@@ -612,7 +612,7 @@ def resume_energy_force_validation_campaign(
     expected_names = {
         make_tower_vasp_job_name(
             str(original_config.nurion.pbs[key]),
-            original_config.energy_force.campaign_id,
+            original_config.campaign_id,
             int(original_config.nurion.pbs["job_name_maximum_length"]),
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
@@ -620,7 +620,7 @@ def resume_energy_force_validation_campaign(
     expected_names.update(
         make_tower_vasp_job_name(
             str(source_config.pbs[key]),
-            original_config.energy_force.campaign_id,
+            original_config.campaign_id,
             maximum_name,
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
@@ -664,7 +664,7 @@ def resume_energy_force_validation_campaign(
             expired_claim_action=expired_claim_action,
             recovery_callback=lambda record: _write_recovered_claim_failures(
                 result_repository,
-                config.energy_force.campaign_id,
+                config.campaign_id,
                 (record,),
             ),
         )
@@ -724,7 +724,7 @@ def resume_energy_force_validation_campaign(
     return campaign
 
 
-def run_energy_force_validation(
+def run_tower_vasp_campaign(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
     nurion_config_path: str | Path,
@@ -743,14 +743,55 @@ def run_energy_force_validation(
     )
     _verified_arcas_checkout(campaign)
     _snapshot_nurion_config(campaign, source_config)
-    return submit_energy_force_validation_campaign(campaign)
+    return submit_tower_vasp_campaign(campaign)
 
+
+def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
+    """기존 energy-force 호출자를 공통 Tower VASP 제출 함수로 전달한다.
+
+    2026-09-01 이전 공개 이름과 외부 script를 깨뜨리지 않기 위한 compatibility wrapper이며,
+    실제 preflight·queue 등록 구현은 :func:`submit_tower_vasp_campaign` 한 벌뿐입니다.
+    """
+
+    return submit_tower_vasp_campaign(campaign_directory)
+
+
+def resume_energy_force_validation_campaign(
+    campaign_directory: str | Path,
+    nurion_config_path: str | Path,
+    *,
+    expired_claim_action: Literal["retry", "fail"],
+) -> Path:
+    """기존 energy-force 호출자를 공통 Tower VASP 재개 함수로 전달한다."""
+
+    return resume_tower_vasp_campaign(
+        campaign_directory,
+        nurion_config_path,
+        expired_claim_action=expired_claim_action,
+    )
+
+
+def run_energy_force_validation(
+    bundle_path: str | Path,
+    campaign_parent_directory: str | Path,
+    nurion_config_path: str | Path,
+) -> Path:
+    """기존 energy-force 호출자를 공통 Tower VASP 실행 함수로 전달한다."""
+
+    return run_tower_vasp_campaign(
+        bundle_path,
+        campaign_parent_directory,
+        nurion_config_path,
+    )
 
 
 __all__ = [
     "load_campaign_runtime_snapshot",
     "load_campaign_tower_vasp_config",
     "run_energy_force_validation",
+    "run_tower_vasp_campaign",
     "resume_energy_force_validation_campaign",
+    "resume_tower_vasp_campaign",
     "submit_energy_force_validation_campaign",
+    "submit_tower_vasp_campaign",
 ]

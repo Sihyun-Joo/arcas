@@ -19,7 +19,9 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     """submission 단계에 필요한 exact config snapshot과 task 한 건을 만든다."""
 
     campaign = tmp_path / "campaign"
-    repository = VaspValidationRepository.create_new(campaign)
+    repository = VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         campaign / "manifest.yaml",
         {
@@ -244,7 +246,7 @@ def test_public_submission_uses_trusted_external_archive_limits(
     )
     monkeypatch.setattr(
         energy_force_run,
-        "submit_energy_force_validation_campaign",
+        "submit_tower_vasp_campaign",
         lambda _campaign: _campaign,
     )
 

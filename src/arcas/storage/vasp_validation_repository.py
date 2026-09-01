@@ -117,6 +117,26 @@ BULK_PREPARED_FRAME_SCHEMA = pa.schema(
     metadata={b"schema_name": b"arcas_tower_vasp_bulk_prepared_frames_v1"},
 )
 
+# 특정 DB나 trajectory를 모르는 공통 VASP 입구입니다. workspace가 이미 고른
+# ``AtomicStructure``만 받으므로 surface/adsorbate/anomaly 의미를 이 schema에 넣지 않습니다.
+GENERIC_PREPARED_STRUCTURE_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("structure_id", pa.string()),
+        ("atomic_numbers", _LIST_I16),
+        ("atom_indices", _LIST_I32),
+        ("tags", _LIST_I8),
+        ("positions_A", _LIST_F64),
+        ("cell_A", _LIST_F64),
+        ("source_pbc", _LIST_BOOL),
+        ("calculation_pbc", _LIST_BOOL),
+        ("source_to_calculation_cell_basis_permutation", _LIST_I8),
+        ("content_sha256", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_prepared_structures_v1"},
+)
+
 SEVENNET_RESULT_SCHEMA = pa.schema(
     [
         ("campaign_id", pa.string()),
@@ -241,6 +261,29 @@ FAILURE_SCHEMA = pa.schema(
     metadata={b"schema_name": b"arcas_tower_vasp_failures_v4"},
 )
 
+# 성공/실패를 한 행으로 정규화한 공통 회수 표입니다. 상세 실행 provenance와 재시도
+# audit은 기존 VASP_RESULT_SCHEMA/FAILURE_SCHEMA가 계속 권위 자료로 보존합니다.
+SINGLE_POINT_RESULT_SCHEMA = pa.schema(
+    [
+        ("campaign_id", pa.string()),
+        ("frame_id", pa.string()),
+        ("structure_id", pa.string()),
+        ("task_id", pa.string()),
+        ("status", pa.string()),
+        ("vasp_e0_eV", pa.float64()),
+        ("vasp_free_energy_eV", pa.float64()),
+        ("forces_eV_A", _LIST_F64),
+        ("electronic_converged", pa.bool_()),
+        ("electronic_step_count", pa.int32()),
+        ("vasp_binary_variant", pa.string()),
+        ("failure_category", pa.string()),
+        ("failure_type", pa.string()),
+        ("failure_message", pa.string()),
+        ("runtime_snapshot_sha256", pa.string()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_single_point_results_v1"},
+)
+
 ENERGY_FORCE_PAIR_SCHEMA = pa.schema(
     [
         ("campaign_id", pa.string()),
@@ -301,7 +344,11 @@ def structure_from_prepared_frame_row(row: Mapping[str, Any]):
     from arcas.structures.base import AtomicStructure
 
     numbers = np.asarray(row["atomic_numbers"], dtype=int)
-    positions = np.asarray(row["comparison_positions_A"], dtype=float).reshape(-1, 3)
+    is_generic = "positions_A" in row
+    positions = np.asarray(
+        row["positions_A"] if is_generic else row["comparison_positions_A"],
+        dtype=float,
+    ).reshape(-1, 3)
     tags = np.asarray(row["tags"], dtype=int)
     atom_indices = np.asarray(row["atom_indices"], dtype=np.int64)
     if not (len(numbers) == len(positions) == len(tags) == len(atom_indices)):
@@ -309,8 +356,15 @@ def structure_from_prepared_frame_row(row: Mapping[str, Any]):
     atoms = Atoms(
         numbers=numbers,
         positions=positions,
-        cell=np.asarray(row["comparison_cell_A"], dtype=float).reshape(3, 3),
-        pbc=tuple(bool(value) for value in row["comparison_pbc"]),
+        cell=np.asarray(
+            row["cell_A"] if is_generic else row["comparison_cell_A"], dtype=float
+        ).reshape(3, 3),
+        pbc=tuple(
+            bool(value)
+            for value in (
+                row["calculation_pbc"] if is_generic else row["comparison_pbc"]
+            )
+        ),
         tags=tags,
     )
     atoms.new_array("atom_index", atom_indices)
@@ -330,7 +384,14 @@ class VaspValidationRepository:
         "inputs/sevennet_results",
         "inputs/tasks",
     )
-    _COMMON_DIRECTORIES = (
+    _GENERIC_INPUT_DIRECTORIES = (
+        "inputs/prepared_structures",
+        "inputs/vasp_tasks",
+    )
+    # 모든 실제 VASP campaign이 공유하는 실행·raw-result 계층입니다. workflow별
+    # 후처리 directory를 여기에 넣으면 새 기능이 과거 campaign의 필수 조건이 되므로,
+    # energy-force와 범용 single-point 결과는 아래 전용 목록으로 분리합니다.
+    _COMMON_CAMPAIGN_DIRECTORIES = (
         "queue/pending",
         "queue/claimed",
         "queue/done",
@@ -338,9 +399,6 @@ class VaspValidationRepository:
         "queue/worker_logs",
         "results/vasp_parts",
         "results/failure_parts",
-        "results/energy_force_pairs",
-        "results/normal_metrics",
-        "results/anomaly_audit",
         "work",
         "artifacts",
         "artifact_archives",
@@ -350,8 +408,27 @@ class VaspValidationRepository:
         "configs",
         "runtime",
     )
+    _ENERGY_FORCE_DIRECTORIES = (
+        "results/energy_force_pairs",
+        "results/normal_metrics",
+        "results/anomaly_audit",
+    )
+    _SINGLE_POINT_DIRECTORIES = (
+        "results/single_point_results",
+        "context",
+    )
+    # ReferencePool은 VASP queue를 실행하지 않는 읽기/SevenNet 계산 저장소입니다.
+    # prepare가 config와 provenance를 쓰므로 새 pool에는 두 directory를 만들되,
+    # 과거 schema-1 pool을 열 때는 legacy input layout 외에는 강제하지 않습니다.
+    _REFERENCE_POOL_DIRECTORIES = ("configs", "provenance")
 
-    _STRUCTURE_SOURCES = ("adsorption_trajectory", "structure_db")
+    _CALCULATION_TYPES = (
+        "energy_force_validation",
+        "vasp_single_point",
+        "energy_force_reference_pool",
+    )
+
+    _STRUCTURE_SOURCES = ("adsorption_trajectory", "structure_db", "generic")
 
     def __init__(
         self,
@@ -377,11 +454,12 @@ class VaspValidationRepository:
         self._prepared_frames_directory = prepared_frames_directory
         self._vasp_tasks_directory = vasp_tasks_directory
         self.structure_source = structure_source
-        self._prepared_frame_schema = (
-            BULK_PREPARED_FRAME_SCHEMA
-            if structure_source == "structure_db"
-            else PREPARED_FRAME_SCHEMA
-        )
+        if structure_source == "generic":
+            self._prepared_frame_schema = GENERIC_PREPARED_STRUCTURE_SCHEMA
+        elif structure_source == "structure_db":
+            self._prepared_frame_schema = BULK_PREPARED_FRAME_SCHEMA
+        else:
+            self._prepared_frame_schema = PREPARED_FRAME_SCHEMA
 
     @classmethod
     def create_new(
@@ -389,18 +467,58 @@ class VaspValidationRepository:
         campaign_directory: str | Path,
         *,
         structure_source: str = "adsorption_trajectory",
+        calculation_type: str,
     ) -> "VaspValidationRepository":
-        """새 빈 campaign root와 고정 하위 directory를 한 번 만든다."""
+        """계산 종류에 맞는 새 빈 campaign root를 한 번 만든다.
+
+        ``structure_source``는 prepared-row schema를, ``calculation_type``은 저장할
+        directory 계약을 고릅니다. 두 개념을 따로 받으면 generic 구조 입력이 향후 다른
+        계산에 쓰이더라도 출처 이름으로 workflow를 추측하지 않습니다.
+        """
 
         root = Path(campaign_directory).expanduser().resolve()
         if root.exists() and (not root.is_dir() or any(root.iterdir())):
             raise FileExistsError(f"campaign directory is not empty: {root}")
+        if calculation_type not in cls._CALCULATION_TYPES:
+            raise ValueError(
+                f"unsupported calculation_type: {calculation_type!r} "
+                f"(supported: {list(cls._CALCULATION_TYPES)})"
+            )
+        if calculation_type == "vasp_single_point" and structure_source != "generic":
+            raise ValueError("vasp_single_point requires structure_source='generic'")
+        if calculation_type != "vasp_single_point" and structure_source == "generic":
+            raise ValueError(
+                "generic structure_source is reserved for vasp_single_point campaigns"
+            )
         root.mkdir(parents=True, exist_ok=True)
-        for relative in (*cls._CURRENT_INPUT_DIRECTORIES, *cls._COMMON_DIRECTORIES):
+        inputs = (
+            cls._GENERIC_INPUT_DIRECTORIES
+            if structure_source == "generic"
+            else cls._CURRENT_INPUT_DIRECTORIES
+        )
+        if calculation_type == "energy_force_reference_pool":
+            directories = (*inputs, *cls._REFERENCE_POOL_DIRECTORIES)
+        elif calculation_type == "energy_force_validation":
+            directories = (
+                *inputs,
+                *cls._COMMON_CAMPAIGN_DIRECTORIES,
+                *cls._ENERGY_FORCE_DIRECTORIES,
+            )
+        else:
+            directories = (
+                *inputs,
+                *cls._COMMON_CAMPAIGN_DIRECTORIES,
+                *cls._SINGLE_POINT_DIRECTORIES,
+            )
+        for relative in directories:
             (root / relative).mkdir(parents=True, exist_ok=False)
         return cls(
             root,
-            prepared_frames_directory="inputs/prepared_frames",
+            prepared_frames_directory=(
+                "inputs/prepared_structures"
+                if structure_source == "generic"
+                else "inputs/prepared_frames"
+            ),
             vasp_tasks_directory="inputs/vasp_tasks",
             structure_source=structure_source,
         )
@@ -422,34 +540,57 @@ class VaspValidationRepository:
         if not manifest_path.is_file():
             raise FileNotFoundError(manifest_path)
         document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or document.get("schema_version") != 1:
+        if not isinstance(document, dict) or document.get("schema_version") not in {1, 2}:
             raise ValueError("unsupported or invalid Tower VASP manifest")
+        if document.get("schema_version") == 2 and (
+            document.get("calculation_type") != "vasp_single_point"
+            or document.get("structure_source") != "generic"
+        ):
+            raise ValueError(
+                "Tower VASP manifest schema 2 requires generic vasp_single_point"
+            )
 
-        is_reference_pool = (
-            document.get("validation_type") == "energy_force_reference_pool"
+        is_reference_pool = document.get("validation_type") == "energy_force_reference_pool"
+        is_generic = (
+            document.get("schema_version") == 2
+            and document.get("calculation_type") == "vasp_single_point"
+            and document.get("structure_source") == "generic"
         )
+        required = () if is_reference_pool else cls._COMMON_CAMPAIGN_DIRECTORIES
+        if not is_reference_pool:
+            required = (
+                *required,
+                *(cls._SINGLE_POINT_DIRECTORIES if is_generic else cls._ENERGY_FORCE_DIRECTORIES),
+            )
         missing = [
             relative
-            for relative in cls._COMMON_DIRECTORIES
-            if not is_reference_pool and not (root / relative).is_dir()
+            for relative in required
+            if not (root / relative).is_dir()
         ]
         if missing:
             raise ValueError(f"campaign is missing required directories: {missing}")
+        generic_layout = all(
+            (root / relative).is_dir() for relative in cls._GENERIC_INPUT_DIRECTORIES
+        ) and is_generic
         current_layout = all(
             (root / relative).is_dir() for relative in cls._CURRENT_INPUT_DIRECTORIES
         )
         legacy_layout = all(
             (root / relative).is_dir() for relative in cls._LEGACY_INPUT_DIRECTORIES
         )
-        if not current_layout and not legacy_layout:
+        if not generic_layout and not current_layout and not legacy_layout:
             raise ValueError("campaign has neither the current nor legacy input layout")
         return cls(
             root,
             prepared_frames_directory=(
-                "inputs/prepared_frames" if current_layout else "inputs/frames"
+                "inputs/prepared_structures"
+                if generic_layout
+                else ("inputs/prepared_frames" if current_layout else "inputs/frames")
             ),
             vasp_tasks_directory=(
-                "inputs/vasp_tasks" if current_layout else "inputs/tasks"
+                "inputs/vasp_tasks"
+                if generic_layout or current_layout
+                else "inputs/tasks"
             ),
             # 2026-08-18 이전 pool/campaign manifest에는 이 필드가 없고 전부 흡착
             # trajectory 출처였으므로 부재를 흡착으로 해석한다.
@@ -501,6 +642,20 @@ class VaspValidationRepository:
             part_name,
             rows,
         )
+
+    def write_prepared_structures(self, part_name: str, rows) -> Path:
+        """출처 독립 구조 row를 새 input part로 쓴다."""
+
+        if self.structure_source != "generic":
+            raise ValueError("prepared structures require structure_source='generic'")
+        return self.write_prepared_frames(part_name, rows)
+
+    def read_prepared_structures(self) -> pa.Table:
+        """출처 독립 구조 part 전체를 읽는다."""
+
+        if self.structure_source != "generic":
+            raise ValueError("prepared structures require structure_source='generic'")
+        return self.read_prepared_frames()
 
     def read_prepared_frames(self) -> pa.Table:
         """준비된 frame part 전체를 고정 schema Arrow table로 읽는다."""
@@ -683,4 +838,22 @@ class VaspValidationRepository:
         return read_dataset(
             self.campaign_directory / "results/anomaly_audit",
             ENERGY_FORCE_PAIR_SCHEMA,
+        )
+
+    def write_single_point_results(self, part_name: str, rows) -> Path:
+        """task별 성공/실패가 합쳐진 공통 single-point 결과를 쓴다."""
+
+        return self._write(
+            "results/single_point_results",
+            SINGLE_POINT_RESULT_SCHEMA,
+            part_name,
+            rows,
+        )
+
+    def read_single_point_results(self) -> pa.Table:
+        """정규화된 공통 single-point 결과 전체를 읽는다."""
+
+        return read_dataset(
+            self.campaign_directory / "results/single_point_results",
+            SINGLE_POINT_RESULT_SCHEMA,
         )

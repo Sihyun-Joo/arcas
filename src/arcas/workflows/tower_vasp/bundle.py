@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import yaml
 
@@ -282,6 +282,39 @@ def write_directory_checksums(directory: str | Path) -> Path:
     return target
 
 
+def copy_tower_vasp_snapshot_files(
+    sources: Mapping[str, str | Path],
+    destination_directory: str | Path,
+) -> dict[str, str]:
+    """이름이 정해진 설정·lookup 파일을 byte-exact 복사하고 SHA256을 반환한다.
+
+    energy-force와 generic bundle이 같은 복사·검증 루프를 각자 구현하면 한쪽만 기존 파일
+    검사나 hash 대조가 빠질 수 있습니다. 어떤 파일이 필요한지는 호출 workflow가 정하고,
+    이 공통 함수는 원자적 bundle staging 안에서 파일 복사 계약만 담당합니다.
+    """
+
+    destination = Path(destination_directory).expanduser().resolve()
+    if not destination.is_dir():
+        raise FileNotFoundError(destination)
+    hashes: dict[str, str] = {}
+    for name, value in sources.items():
+        relative = PurePosixPath(name)
+        if not name or relative.is_absolute() or len(relative.parts) != 1:
+            raise ValueError(f"snapshot name must be one filename: {name!r}")
+        source = Path(value).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        target = destination / name
+        if target.exists():
+            raise FileExistsError(target)
+        source_hash = file_sha256(source)
+        shutil.copyfile(source, target)
+        if file_sha256(target) != source_hash:
+            raise RuntimeError(f"Tower VASP snapshot changed while copying: {name}")
+        hashes[name] = source_hash
+    return hashes
+
+
 def _read_checksum_lines(bundle_directory: Path) -> dict[str, str]:
     """checksums.sha256를 엄격한 digest→relative path mapping으로 읽는다."""
 
@@ -324,21 +357,35 @@ def verify_nurion_bundle(
     """
 
     root = Path(bundle_directory).expanduser().resolve()
-    required = (
+    manifest = yaml.safe_load((root / "manifest.yaml").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {1, 2}:
+        raise ValueError("invalid Tower VASP manifest")
+    is_generic = manifest.get("schema_version") == 2
+    common_required = (
         "manifest.yaml",
-        "configs/bundle_config.yaml",
-        "configs/energy_force.yaml",
         "configs/nurion_template.yaml",
-        "configs/execution.yaml",
-        "configs/anomalies.yaml",
         "configs/calculation_methods.yaml",
-        "configs/execution_batch_profiles.yaml",
-        "inputs/prepared_frames",
-        "inputs/sevennet_results",
         "inputs/vasp_tasks",
         "provenance/arcas_git.yaml",
-        "provenance/reference_pool.yaml",
-        "provenance/input_hashes.yaml",
+    )
+    required = common_required + (
+        (
+            "configs/campaign.yaml",
+            "inputs/prepared_structures",
+            "provenance/input_hashes.yaml",
+        )
+        if is_generic
+        else (
+            "configs/bundle_config.yaml",
+            "configs/energy_force.yaml",
+            "configs/execution.yaml",
+            "configs/anomalies.yaml",
+            "configs/execution_batch_profiles.yaml",
+            "inputs/prepared_frames",
+            "inputs/sevennet_results",
+            "provenance/reference_pool.yaml",
+            "provenance/input_hashes.yaml",
+        )
     )
     missing = [name for name in required if not (root / name).exists()]
     if missing:
@@ -376,9 +423,6 @@ def verify_nurion_bundle(
         actual = file_sha256(root / relative)
         if actual != expected:
             raise ValueError(f"bundle checksum mismatch: {relative}")
-    manifest = yaml.safe_load((root / "manifest.yaml").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
-        raise ValueError("invalid Tower VASP manifest")
     arcas_source = manifest.get("arcas_source")
     if not isinstance(arcas_source, dict):
         raise ValueError("Tower VASP manifest requires arcas_source provenance")
@@ -405,6 +449,46 @@ def verify_nurion_bundle(
         task_ids.extend(pq.read_table(path, columns=["task_id"])["task_id"].to_pylist())
     if len(task_ids) != len(set(task_ids)):
         raise ValueError("Tower VASP bundle contains duplicate task_id values")
+    if is_generic and len(task_ids) != int(manifest.get("task_count", -1)):
+        raise ValueError("generic Tower VASP manifest task_count differs from task table")
+    if is_generic:
+        prepared_paths = sorted(
+            (root / "inputs/prepared_structures").glob("part-*.parquet")
+        )
+        prepared_ids: list[str] = []
+        for path in prepared_paths:
+            table = pq.read_table(path, columns=["frame_id", "structure_id"])
+            if table["frame_id"].to_pylist() != table["structure_id"].to_pylist():
+                raise ValueError("generic prepared frame_id must equal structure_id")
+            prepared_ids.extend(table["structure_id"].to_pylist())
+        if (
+            len(prepared_ids) != int(manifest.get("prepared_structure_count", -1))
+            or len(prepared_ids) != len(set(prepared_ids))
+            or set(prepared_ids)
+            != set(
+                row
+                for path in task_paths
+                for row in pq.read_table(path, columns=["frame_id"])[
+                    "frame_id"
+                ].to_pylist()
+            )
+        ):
+            raise ValueError("generic prepared structures and task IDs differ")
+        input_hashes = yaml.safe_load(
+            (root / "provenance/input_hashes.yaml").read_text(encoding="utf-8")
+        )
+        context_hashes = (
+            input_hashes.get("context") if isinstance(input_hashes, dict) else None
+        )
+        if not isinstance(context_hashes, dict):
+            raise ValueError("generic Tower VASP input hashes require context mapping")
+        actual_context = {
+            path.relative_to(root / "context").as_posix(): file_sha256(path)
+            for path in (root / "context").rglob("*")
+            if path.is_file()
+        }
+        if actual_context != context_hashes:
+            raise ValueError("generic Tower VASP context hashes differ")
 
 
 def create_nurion_bundle(
@@ -477,6 +561,141 @@ def create_nurion_bundle(
         temporary.unlink(missing_ok=True)
         raise
     return output
+
+
+def _write_artifact_archive(
+    artifact_directories: Sequence[Path],
+    output_path: Path,
+) -> None:
+    """성공 artifact directory를 재현 가능한 tar.gz 한 개로 보존한다."""
+
+    with output_path.open("xb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+            with tarfile.open(
+                fileobj=compressed,
+                mode="w",
+                format=tarfile.PAX_FORMAT,
+            ) as archive:
+                for root in artifact_directories:
+                    for path in (root, *sorted(root.rglob("*"))):
+                        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                            raise ValueError(f"unsupported success artifact type: {path}")
+                        relative = Path("artifacts") / path.relative_to(root.parent)
+                        info = archive.gettarinfo(str(path), arcname=relative.as_posix())
+                        info.uid = 0
+                        info.gid = 0
+                        info.uname = ""
+                        info.gname = ""
+                        info.mtime = 0
+                        if path.is_file():
+                            with path.open("rb") as source:
+                                archive.addfile(info, source)
+                        else:
+                            archive.addfile(info)
+
+
+def _pack_success_artifacts(
+    campaign: Path,
+    staged: Path,
+    tasks_per_archive: int,
+    expected_artifact_paths: Sequence[str],
+) -> None:
+    """task별 artifact를 설정 크기로 묶어 result bundle의 file 수를 줄인다."""
+
+    from arcas.storage import write_atomic_yaml
+
+    source = campaign / "artifacts"
+    destination = staged / "artifact_archives"
+    destination.mkdir(exist_ok=True)
+    if any(destination.iterdir()):
+        raise FileExistsError(f"artifact archive directory is not empty: {destination}")
+    artifact_directories = tuple(sorted(path for path in source.iterdir() if path.is_dir()))
+    unexpected = [path.name for path in source.iterdir() if not path.is_dir()]
+    if unexpected:
+        raise ValueError(f"unexpected files in success artifact directory: {unexpected[:5]}")
+    expected = {(campaign / relative).resolve() for relative in expected_artifact_paths}
+    actual = {path.resolve() for path in artifact_directories}
+    if actual != expected or any(
+        not path.is_relative_to(source.resolve()) for path in expected
+    ):
+        raise ValueError("successful VASP results and artifact directories do not match")
+    archive_records = []
+    for start in range(0, len(artifact_directories), tasks_per_archive):
+        members = artifact_directories[start : start + tasks_per_archive]
+        name = f"artifacts-{start // tasks_per_archive:05d}.tar.gz"
+        output = destination / name
+        _write_artifact_archive(members, output)
+        archive_records.append(
+            {
+                "archive": name,
+                "task_count": len(members),
+                "task_directory_names": [path.name for path in members],
+                "sha256": file_sha256(output),
+            }
+        )
+    write_atomic_yaml(
+        destination / "manifest.yaml",
+        {
+            "schema_version": 1,
+            "tasks_per_archive": tasks_per_archive,
+            "artifact_task_count": len(artifact_directories),
+            "archives": archive_records,
+        },
+        replace_existing=False,
+    )
+
+
+def create_tower_vasp_result_bundle(
+    campaign_directory: str | Path,
+    output_tgz: str | Path,
+    tower_config: TowerVaspConfig,
+) -> Path:
+    """계산 종류와 무관하게 raw part를 compact하고 artifact를 묶어 result tgz를 만든다."""
+
+    from arcas.storage.vasp_validation_repository import VaspValidationRepository
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    output = Path(output_tgz).expanduser().resolve()
+    temporary_parent = Path(
+        tempfile.mkdtemp(prefix=".tower-vasp-result-", dir=campaign.parent)
+    )
+    staged = temporary_parent / campaign.name
+    try:
+        shutil.copytree(
+            campaign,
+            staged,
+            ignore=shutil.ignore_patterns(
+                "work",
+                "checksums.sha256",
+                "finalization.yaml",
+                "artifacts",
+                "artifact_archives",
+                "vasp_parts",
+                "failure_parts",
+            ),
+        )
+        (staged / "artifacts").mkdir()
+        (staged / "artifact_archives").mkdir()
+        (staged / "work").mkdir()
+        (staged / "results/vasp_parts").mkdir()
+        (staged / "results/failure_parts").mkdir()
+        staged_repository = VaspValidationRepository.open_existing(staged)
+        source_repository = VaspValidationRepository.open_existing(campaign)
+        vasp_rows = source_repository.read_vasp_results().to_pylist()
+        if vasp_rows:
+            staged_repository.write_vasp_results("finalized", vasp_rows)
+        failure_rows = source_repository.read_failures().to_pylist()
+        if failure_rows:
+            staged_repository.write_failures("finalized", failure_rows)
+        _pack_success_artifacts(
+            campaign,
+            staged,
+            int(tower_config.nurion.artifacts["tasks_per_archive"]),
+            [str(row["artifact_path"]) for row in vasp_rows],
+        )
+        return create_nurion_bundle(staged, output, tower_config)
+    finally:
+        shutil.rmtree(temporary_parent, ignore_errors=True)
 
 
 def _safe_member_path(member_name: str) -> PurePosixPath:

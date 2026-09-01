@@ -12,9 +12,10 @@
 
 - 실행 중 `counts()`는 `terminal > claimed > pending` 우선순위로 순간적인 상태 중복을
   정규화합니다. 서로 전이할 수 없는 `done`/`failed` 중복만 손상으로 거부합니다.
-- finalize 직전에는 별도 `validate_terminal()`이 pending/claimed 부재, terminal 중복 부재,
-  등록 task ID 집합과 SHA256 일치를 엄격히 검사합니다. 실행 중 근사 집계를 최종 검증에
-  재사용하지 않습니다.
+- finalize 직전에는 `validate_terminal_task_ids()`가 pending/claimed 부재, terminal 중복 부재,
+  등록 task ID 집합과 SHA256 일치를 엄격히 검사합니다. Generic single-point finalize는 이
+  done/failed ID 집합을 normalized 결과와 각각 대조하며, 기존 `validate_terminal()`은 호환용
+  개수 view만 반환합니다. 실행 중 근사 집계를 최종 검증에 재사용하지 않습니다.
 - `claim()`의 pending file이 다른 worker에게 먼저 이동된 TOCTOU는 정상 경쟁으로 보고 다음
   task를 찾습니다.
 - 공개 `resume-campaign`은 기존 `runtime/arcas_source`, `runtime/nurion.yaml`, 최초 runtime
@@ -91,7 +92,7 @@ Python bytecode가 생기는 문제로 VASP 실행 전에 중단됐고, v3 bundl
 현행 공개 호출은 다음과 같습니다.
 
 ```python
-run_energy_force_validation(
+run_tower_vasp_campaign(
     bundle_path,
     campaign_parent_directory,
     nurion_config_path,
@@ -347,21 +348,24 @@ ARCAS source fingerprint**다. 따라서 누리온에서 다른 commit을 checko
 
 ## 4. 공개 사용 경로
 
-일반 사용자가 직접 호출할 함수는 두 개다.
+energy-force bundle을 만드는 기존 진입점과 계산 종류 공통 실행 진입점은 다음과 같다.
 
 ```python
 from arcas.workflows import (
     create_energy_force_vasp_bundle,
-    run_energy_force_validation,
+    run_tower_vasp_campaign,
 )
 ```
 
 - `create_energy_force_vasp_bundle(config_path=...)`
   - 현재 서버에서 ReferencePool을 검사하고 누리온 bundle을 만든다.
   - 반환값은 생성된 `.tgz`의 절대 경로다.
-- `run_energy_force_validation(bundle_path, campaign_parent, nurion_config_path)`
+- `run_tower_vasp_campaign(bundle_path, campaign_parent, nurion_config_path)`
   - 누리온에서 bundle을 검증·해제하고 최초 controller를 제출한다.
   - 반환값은 누리온 campaign 디렉터리다.
+
+기존 `run_energy_force_validation` 이름은 외부 script 호환 wrapper로 유지하고 실제 제출 구현은
+`run_tower_vasp_campaign` 한 벌만 둔다.
 
 같은 기능의 CLI도 제공한다.
 
@@ -460,9 +464,10 @@ public workflows
 - `build_sevennet_result_rows`
 - `build_vasp_task_rows`
 
-### `runtime/submission.py`
+### `for_nurion/submission.py`
 
-- `run_energy_force_validation(...)`이 누리온 사용자 진입점이다.
+- `run_tower_vasp_campaign(...)`이 계산 종류 공통 누리온 사용자 진입점이다.
+- 기존 `run_energy_force_validation(...)`은 위 함수로 전달하는 compatibility wrapper다.
 - archive를 안전하게 해제하고 manifest/hash를 검증한다.
 - 현재 import된 ARCAS가 Git checkout의 `src/arcas`인지 확인한다.
 - checkout commit/remote/clean state가 bundle provenance와 다르면 제출하지 않는다.

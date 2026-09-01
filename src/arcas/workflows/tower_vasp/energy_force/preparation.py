@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 import os
 import shutil
 import tempfile
@@ -28,6 +27,7 @@ from arcas.storage.vasp_validation_repository import (
 )
 from arcas.structures.base import AtomicStructure
 from arcas.workflows.tower_vasp.bundle import (
+    copy_tower_vasp_snapshot_files,
     create_nurion_bundle,
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
@@ -108,17 +108,7 @@ def copy_tower_vasp_config_snapshots(
         "calculation_methods.yaml": config.method_registry.source_path,
         "execution_batch_profiles.yaml": config.batch_profiles.path,
     }
-    hashes: dict[str, str] = {}
-    for name, source in sources.items():
-        target = destination / name
-        if target.exists():
-            raise FileExistsError(target)
-        shutil.copyfile(source, target)
-        source_hash = file_sha256(source)
-        if file_sha256(target) != source_hash:
-            raise RuntimeError(f"config snapshot changed while copying: {name}")
-        hashes[name] = source_hash
-    return hashes
+    return copy_tower_vasp_snapshot_files(sources, destination)
 
 
 def _flatten_f64(values) -> list[float]:
@@ -725,13 +715,23 @@ def create_energy_force_vasp_bundle(
         override_protocol = VaspProtocolConfig.from_yaml(
             bundle_config.vasp_protocol_config
         )
+        workflow = source_tower_config.energy_force_workflow
+        if workflow is None:
+            raise ValueError("protocol override requires an energy-force campaign")
         source_tower_config = dataclass_replace(
             source_tower_config,
             vasp_protocol=override_protocol,
-            energy_force=dataclass_replace(
-                source_tower_config.energy_force,
+            campaign=dataclass_replace(
+                source_tower_config.campaign,
                 vasp_protocol_id=override_protocol.protocol_id,
-                vasp_protocol_config=str(bundle_config.vasp_protocol_config),
+            ),
+            energy_force_workflow=dataclass_replace(
+                workflow,
+                validation=dataclass_replace(
+                    workflow.validation,
+                    vasp_protocol_id=override_protocol.protocol_id,
+                    vasp_protocol_config=str(bundle_config.vasp_protocol_config),
+                ),
             ),
         )
     starting_source_hash, source_entries = calculate_arcas_source_tree_fingerprint(
@@ -782,7 +782,9 @@ def create_energy_force_vasp_bundle(
     campaign_was_committed = False
     try:
         repository = VaspValidationRepository.create_new(
-            staged_campaign, structure_source=campaign_structure_source
+            staged_campaign,
+            structure_source=campaign_structure_source,
+            calculation_type="energy_force_validation",
         )
         config_hashes = _write_vasp_bundle_config_snapshots(
             source_tower_config,

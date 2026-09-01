@@ -621,11 +621,13 @@ class TowerVaspFileQueue:
             "total": len(all_ids),
         }
 
-    def validate_terminal(self) -> dict[str, int]:
-        """정지한 campaign의 모든 등록 task가 정확히 한 terminal 상태인지 검증한다.
+    def validate_terminal_task_ids(self) -> dict[str, frozenset[str]]:
+        """검증된 terminal task ID를 성공·실패별 immutable 집합으로 반환한다.
 
         Controller의 실행 중 근사 집계와 달리 finalize 직전에만 호출합니다. Pending/claimed,
         상태 중복, 등록 receipt와 다른 task 집합을 하나라도 발견하면 파생 결과 생성을 막습니다.
+        개수뿐 아니라 정확한 ID 집합을 반환하므로 결과가 다른 task에 잘못 연결된 경우도
+        finalize 계층에서 대조할 수 있습니다.
         """
 
         state_ids = self._state_identifiers()
@@ -656,11 +658,26 @@ class TowerVaspFileQueue:
         ):
             raise ValueError("terminal queue task set differs from registration receipt")
         return {
+            "done": frozenset(terminal_task_ids["done"]),
+            "failed": frozenset(terminal_task_ids["failed"]),
+        }
+
+    def validate_terminal(self) -> dict[str, int]:
+        """기존 finalize가 사용하는 terminal 개수 형식을 그대로 반환한다.
+
+        정확한 상태 검증은 :meth:`validate_terminal_task_ids` 한 곳에서만 수행합니다. 이 wrapper는
+        기존 energy-force 호출부의 반환 계약을 바꾸지 않으면서 검증된 ID 집합을 개수로 바꿉니다.
+        """
+
+        terminal_task_ids = self.validate_terminal_task_ids()
+        done = len(terminal_task_ids["done"])
+        failed = len(terminal_task_ids["failed"])
+        return {
             "pending": 0,
             "claimed": 0,
-            "done": len(terminal_task_ids["done"]),
-            "failed": len(terminal_task_ids["failed"]),
-            "total": len(all_ids),
+            "done": done,
+            "failed": failed,
+            "total": done + failed,
         }
 
 

@@ -36,6 +36,7 @@ top-level만 보면 순환이 아니므로 실행에 문제가 없다. 이 세 �
 **로직을 고칠 때는 항상 오른쪽(변환 모듈)을 고친다.** 왼쪽 메서드는 인자를 넘기기만 한다.
 """
 
+from arcas.structures.base import AtomicStructure
 from arcas.structures.builders import build_slab
 from arcas.structures.bulk import Bulk, CellType, Standardization
 from arcas.structures.canonicalize import (
@@ -94,6 +95,7 @@ from arcas.structures.transforms import (
 
 __all__ = [
     "REASONS",
+    "AtomicStructure",
     "Bulk",
     "BulkConfig",
     "CellType",

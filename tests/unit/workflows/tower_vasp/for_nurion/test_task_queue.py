@@ -37,7 +37,9 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
     """claim은 한 worker만 얻고 retry attempt와 terminal success가 보존된다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("b"), _task("a")])
 
@@ -92,7 +94,9 @@ def test_expired_claim_increments_only_infrastructure_retry_count(tmp_path) -> N
     """lease 만료는 실행 번호를 올리되 계산 실패 예산을 소비하지 않는다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("one")])
     claimed = queue.claim("worker-old")
@@ -123,7 +127,9 @@ def test_expired_claim_stays_claimed_when_audit_callback_fails(tmp_path) -> None
     """audit 저장 실패 시 claim을 먼저 옮겨 복구 기록을 잃어버리지 않는다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("audit-first")])
     claimed = queue.claim("worker-old")
@@ -158,7 +164,9 @@ def test_orphan_claim_directory_is_identified_by_stable_hash(tmp_path) -> None:
     """mkdir 직후 죽어 metadata가 없는 orphan도 task hash로 회수한다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     task = _task("orphan")
     queue.register([task])
@@ -178,7 +186,9 @@ def test_two_workers_cannot_claim_the_same_task(tmp_path) -> None:
     """동시에 읽은 두 queue instance에서도 atomic mkdir 승자는 정확히 하나다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     _queue(campaign).register([_task("race")])
 
     def claim(worker_id: str):
@@ -196,7 +206,9 @@ def test_claim_skips_pending_file_taken_after_directory_scan(
     """glob 뒤 사라진 pending file은 정상 경쟁으로 보고 다음 task를 찾는다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("lost-race"), _task("available")])
     original = queue._read_document
@@ -220,7 +232,9 @@ def test_live_counts_normalize_forward_transition_overlap(tmp_path, monkeypatch)
     """순차 scan 중 pending과 claimed에 보인 task를 손상으로 오인하지 않는다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("moving")])
     task_hash = queue._state_file("pending", "task-moving").stem
@@ -268,12 +282,18 @@ def test_validate_terminal_checks_registration_receipt(tmp_path) -> None:
     """finalize용 검증은 정확한 terminal task 집합만 허용한다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("terminal")])
     claimed = queue.claim("worker")
     assert claimed is not None
     queue.mark_done(claimed, "worker")
+    assert queue.validate_terminal_task_ids() == {
+        "done": frozenset({"task-terminal"}),
+        "failed": frozenset(),
+    }
     assert queue.validate_terminal()["done"] == 1
 
 
@@ -283,7 +303,9 @@ def test_expired_claim_can_be_abandoned_as_terminal_infrastructure_failure(
     """사용자가 포기한 고아 claim은 계산 실패 예산 없이 terminal failed가 된다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("abandon")])
     claimed = queue.claim("worker-old")
@@ -309,7 +331,9 @@ def test_calculation_failures_use_their_own_terminal_budget(tmp_path) -> None:
     """인프라 count와 무관하게 세 번째 실제 계산 실패에서만 terminal 처리한다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("calculation-budget")])
 
@@ -337,7 +361,9 @@ def test_result_done_state_crash_window_does_not_requeue_task(tmp_path) -> None:
     """done commit 뒤 claim 제거 실패 시 lease recovery가 VASP를 재실행하지 않는다."""
 
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     queue = _queue(campaign)
     queue.register([_task("done-crash")])
     reference = queue.claim("worker")

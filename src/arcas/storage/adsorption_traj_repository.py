@@ -44,12 +44,38 @@ _CANDIDATE_COLUMNS = (
     "is_fallback",
     "is_screened_out",
 )
-_OPTIONAL_CANDIDATE_COLUMNS = ("campaign",)
+_OPTIONAL_CANDIDATE_COLUMNS = ("campaign", "E_ads_frames")
 _CANDIDATE_METADATA_COLUMNS = (
     "surface_id",
+    "in_db_position",
     "n_frames",
     "is_screened_out",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class AdsorptionTrajectoryRequest:
+    """흡착종·표면·DB 내 configuration 위치로 최종 구조 하나를 요청한다.
+
+    ``source``나 ``config_idx``는 legacy campaign마다 비거나 뜻이 달랐으므로 조회 키로
+    사용하지 않습니다. property table이 실제로 보존하는 이 세 필드만 canonical key입니다.
+    """
+
+    adsorbate: str
+    surface_id: str
+    in_db_position: int
+
+    def __post_init__(self) -> None:
+        """빈 ID와 음수 DB 위치를 I/O 시작 전에 거부한다."""
+
+        if not self.adsorbate or not self.surface_id:
+            raise ValueError("adsorbate and surface_id cannot be empty")
+        if (
+            not isinstance(self.in_db_position, int)
+            or isinstance(self.in_db_position, bool)
+            or self.in_db_position < 0
+        ):
+            raise ValueError("in_db_position must be a non-negative integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +127,10 @@ class ReconstructedAdsorptionFrame:
     static_structure_schema_text_sha256: str
     initial_content_sha256: str
     selected_content_sha256: str
+    # 2026-08-31 이전 fixture/외부 생성자는 global row만 기록했습니다. 기본 -1은 해당
+    # legacy record가 row-group 위치를 모른다는 뜻이며 repository 복원값은 항상 0 이상입니다.
+    source_row_group_index: int = -1
+    source_row_group_row_index: int = -1
 
     @property
     def configuration_key(self) -> tuple[str, str, str, str, int]:
@@ -370,6 +400,172 @@ class AdsorptionTrajectoryRepository:
             records.append(row)
         return tuple(records)
 
+    def read_requested_configurations(
+        self,
+        requests: Sequence[AdsorptionTrajectoryRequest],
+    ) -> tuple[ReconstructedAdsorptionFrame, ...]:
+        """요청한 configuration만 row-group 단위로 읽어 최종 relaxation frame을 복원한다.
+
+        metadata column만 먼저 훑어 필요한 row-group을 찾은 뒤, 좌표 배열은 실제 요청이
+        있는 group에서만 읽습니다. 반환 순서는 Parquet 배치가 아니라 입력 요청 순서입니다.
+        동일 key가 없거나 둘 이상이면 다른 구조를 조용히 고르지 않고 오류를 냅니다.
+        """
+
+        frames, missing = self.read_available_configurations(requests)
+        if missing:
+            missing_keys = [
+                (item.adsorbate, item.surface_id, item.in_db_position)
+                for item in missing
+            ]
+            raise ValueError(
+                "adsorption trajectory lookup requires exactly one row per key; "
+                f"missing={missing_keys}"
+            )
+        return frames
+
+    def read_available_configurations(
+        self,
+        requests: Sequence[AdsorptionTrajectoryRequest],
+    ) -> tuple[
+        tuple[ReconstructedAdsorptionFrame, ...],
+        tuple[AdsorptionTrajectoryRequest, ...],
+    ]:
+        """존재하는 요청만 복원하고 찾지 못한 요청은 별도 반환한다.
+
+        입력값
+        ------
+        requests
+            property table 등이 지정한 ``(adsorbate, surface_id,
+            in_db_position)`` 요청 목록입니다.
+
+        반환값
+        ------
+        첫 tuple은 archive에서 정확히 한 행을 찾은 복원 구조이고, 둘째 tuple은 한 행도
+        찾지 못한 원래 요청입니다. 두 tuple 모두 입력 순서를 보존합니다.
+
+        주의
+        ----
+        누락은 reserve candidate를 사용할 수 있는 상위 sampling 정책의 영역이므로
+        반환합니다. 반면 같은 key가 둘 이상이면 어느 구조가 맞는지 결정할 수 없으므로
+        즉시 오류를 냅니다. 좌표 column은 선택된 row-group에서만 읽습니다.
+        """
+
+        normalized = tuple(requests)
+        if any(not isinstance(item, AdsorptionTrajectoryRequest) for item in normalized):
+            raise TypeError("requests must contain AdsorptionTrajectoryRequest objects")
+        keys = [
+            (item.adsorbate, item.surface_id, item.in_db_position)
+            for item in normalized
+        ]
+        if len(keys) != len(set(keys)):
+            raise ValueError("adsorption trajectory requests contain duplicate keys")
+
+        requested = set(keys)
+        locations: dict[tuple[str, str, int], list[tuple[int, int]]] = {
+            key: [] for key in requested
+        }
+        for adsorbate in sorted({item.adsorbate for item in normalized}):
+            for row_group_index in range(self.candidate_row_group_count(adsorbate)):
+                for row in self.read_candidate_row_group_metadata(
+                    adsorbate, row_group_index
+                ):
+                    key = (
+                        adsorbate,
+                        str(row["surface_id"]),
+                        int(row["in_db_position"]),
+                    )
+                    if key in requested:
+                        locations[key].append(
+                            (row_group_index, int(row["row_group_row_index"]))
+                        )
+        duplicated = {key: value for key, value in locations.items() if len(value) > 1}
+        if duplicated:
+            raise ValueError(
+                "adsorption trajectory lookup found duplicate rows per key: "
+                f"{duplicated}"
+            )
+
+        by_group: dict[tuple[str, int], list[tuple[int, tuple[str, str, int]]]] = {}
+        for key, values in locations.items():
+            if not values:
+                continue
+            ((group_index, local_index),) = values
+            by_group.setdefault((key[0], group_index), []).append((local_index, key))
+        candidates: dict[tuple[str, str, int], dict] = {}
+        for (adsorbate, group_index), values in sorted(by_group.items()):
+            ordered = sorted(values)
+            rows = self.read_candidate_rows_from_group(
+                adsorbate,
+                group_index,
+                [local_index for local_index, _key in ordered],
+            )
+            for (_local_index, key), row in zip(ordered, rows, strict=True):
+                candidates[key] = row
+
+        reconstructed = []
+        missing = []
+        for item in normalized:
+            key = (item.adsorbate, item.surface_id, item.in_db_position)
+            if key not in candidates:
+                missing.append(item)
+                continue
+            candidate = candidates[key]
+            n_frames = int(candidate["n_frames"])
+            if n_frames < 1:
+                raise ValueError(f"requested configuration has no frames: {key}")
+            reconstructed.append(
+                self.reconstruct_frame(
+                    item.adsorbate,
+                    candidate,
+                    frame_index=n_frames - 1,
+                )
+            )
+        return tuple(reconstructed), tuple(missing)
+
+    def read_static_structures(
+        self,
+        surface_ids: Sequence[str],
+    ) -> tuple[AtomicStructure, ...]:
+        """surface ID별 clean slab을 입력 순서대로 한 번씩 복원한다.
+
+        trajectory의 mobile adsorbate는 포함하지 않으며 static table의 tag와 atom_index를
+        그대로 보존합니다. 중복 ID는 15,000-SCF 준비 단계에서 같은 slab을 두 번 계산하게
+        하므로 명확히 거부합니다.
+        """
+
+        identifiers = tuple(str(value) for value in surface_ids)
+        if any(not value for value in identifiers):
+            raise ValueError("surface_ids cannot contain an empty value")
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("surface_ids cannot contain duplicates")
+        structures = []
+        for surface_id in identifiers:
+            row = self._read_static_row(surface_id)
+            numbers = np.asarray(row["numbers"], dtype=int)
+            positions = np.asarray(row["positions"], dtype=float).reshape(-1, 3)
+            tags = np.asarray(row["tags"], dtype=int)
+            atom_indices = np.asarray(row["atom_index"], dtype=np.int64)
+            if not (
+                len(numbers) == len(positions) == len(tags) == len(atom_indices)
+            ):
+                raise ValueError("static structure arrays have inconsistent lengths")
+            atoms = Atoms(
+                numbers=numbers,
+                positions=positions,
+                cell=np.asarray(row["cell"], dtype=float).reshape(3, 3),
+                pbc=self.source_pbc,
+                tags=tags,
+            )
+            atoms.new_array("atom_index", atom_indices)
+            structures.append(
+                AtomicStructure(
+                    atoms,
+                    structure_id=surface_id,
+                    metadata={"surface_id": surface_id},
+                )
+            )
+        return tuple(structures)
+
     def _read_static_row(self, surface_id: str) -> dict:
         """metadata min/max로 후보 row-group만 읽어 static surface 한 행을 찾는다."""
 
@@ -460,6 +656,13 @@ class AdsorptionTrajectoryRepository:
         mobile_positions = np.asarray(
             candidate["mobile_positions_frames"], dtype=np.float32
         ).astype(np.float64).reshape(n_frames, len(mobile_indices), 3)
+        adsorption_energies = (
+            None
+            if candidate.get("E_ads_frames") is None
+            else np.asarray(candidate["E_ads_frames"], dtype=float)
+        )
+        if adsorption_energies is not None and len(adsorption_energies) != n_frames:
+            raise ValueError("E_ads frame count does not match n_frames")
         if len(mobile_numbers) != len(mobile_indices):
             raise ValueError("mobile number/index counts do not match")
         cell = np.asarray(static["cell"], dtype=float).reshape(3, 3)
@@ -485,19 +688,24 @@ class AdsorptionTrajectoryRepository:
                 tags=tags,
             )
             atoms.new_array("atom_index", np.arange(natoms, dtype=np.int64))
+            metadata = {
+                "surface_id": surface_id,
+                "adsorbate": adsorbate,
+                "source": str(candidate["source"]),
+                "trajectory_campaign": str(
+                    candidate.get("trajectory_campaign", "") or ""
+                ),
+                "config_idx": int(candidate["config_idx"]),
+                "frame_index": selected_index,
+                "tag_source": tag_source,
+            }
+            if adsorption_energies is not None:
+                metadata["adsorption_energy_eV"] = float(
+                    adsorption_energies[selected_index]
+                )
             return AtomicStructure(
                 atoms,
-                metadata={
-                    "surface_id": surface_id,
-                    "adsorbate": adsorbate,
-                    "source": str(candidate["source"]),
-                    "trajectory_campaign": str(
-                        candidate.get("trajectory_campaign", "") or ""
-                    ),
-                    "config_idx": int(candidate["config_idx"]),
-                    "frame_index": selected_index,
-                    "tag_source": tag_source,
-                },
+                metadata=metadata,
             )
 
         initial = make_structure(0)
@@ -515,6 +723,10 @@ class AdsorptionTrajectoryRepository:
             config_idx=int(candidate["config_idx"]),
             frame_index=frame_index,
             source_row_index=int(candidate["source_row_index"]),
+            source_row_group_index=int(candidate["source_row_group_index"]),
+            source_row_group_row_index=int(
+                candidate["source_row_group_row_index"]
+            ),
             row_name=str(candidate["row_name"]),
             shard=int(candidate["shard"]),
             n_frames=n_frames,

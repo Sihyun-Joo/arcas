@@ -199,7 +199,7 @@ def _write_next_worker_script(
         script,
         job_name=make_tower_vasp_job_name(
             str(config.nurion.pbs["worker_job_name_prefix"]),
-            config.energy_force.campaign_id,
+            config.campaign_id,
             int(config.nurion.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
@@ -239,7 +239,7 @@ def _submit_next_controller(
         script,
         job_name=make_tower_vasp_job_name(
             str(config.nurion.pbs["controller_job_name_prefix"]),
-            config.energy_force.campaign_id,
+            config.campaign_id,
             int(config.nurion.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
@@ -417,7 +417,7 @@ def run_tower_vasp_controller(
                 ),
                 recovery_callback=lambda record: _write_recovered_claim_failures(
                     repository,
-                    tower_config.energy_force.campaign_id,
+                    tower_config.campaign_id,
                     (record,),
                 ),
             )
@@ -439,7 +439,7 @@ def run_tower_vasp_controller(
 
             worker_job_name = make_tower_vasp_job_name(
                 str(tower_config.nurion.pbs["worker_job_name_prefix"]),
-                tower_config.energy_force.campaign_id,
+                tower_config.campaign_id,
                 int(tower_config.nurion.pbs["job_name_maximum_length"]),
             )
             active_worker_jobs = [

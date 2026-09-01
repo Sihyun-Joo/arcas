@@ -482,7 +482,7 @@ def _run_claimed_task(
         repository.write_vasp_result_part(
             task_key,
             {
-                "campaign_id": config.energy_force.campaign_id,
+                "campaign_id": config.campaign_id,
                 "task_id": reference.task_id,
                 "run_id": run_id,
                 "frame_id": reference.frame_id,
@@ -647,7 +647,7 @@ def run_tower_vasp_worker(
             repository.write_failure_part(
                 failure_key,
                 {
-                    "campaign_id": tower_config.energy_force.campaign_id,
+                    "campaign_id": tower_config.campaign_id,
                     "stage": stage,
                     "failure_category": failure_category,
                     "task_id": reference.task_id,

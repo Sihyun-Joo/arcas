@@ -144,7 +144,9 @@ def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, mon
     )
 
     pool = tmp_path / "reference_pool"
-    pool_repository = VaspValidationRepository.create_new(pool)
+    pool_repository = VaspValidationRepository.create_new(
+        pool, calculation_type="energy_force_reference_pool"
+    )
     shutil.copyfile(
         config.energy_force.source_path,
         pool / "configs/energy_force.yaml",

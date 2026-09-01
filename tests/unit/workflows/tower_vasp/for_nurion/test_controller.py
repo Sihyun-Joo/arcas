@@ -24,7 +24,9 @@ def test_terminal_controller_finishes_without_querying_or_submitting_pbs(
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         campaign / "manifest.yaml",
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
@@ -89,7 +91,9 @@ def test_expired_worker_claim_is_written_as_infrastructure_failure(
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = tmp_path / "campaign"
-    repository = VaspValidationRepository.create_new(campaign)
+    repository = VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         campaign / "manifest.yaml",
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},
@@ -153,7 +157,9 @@ def test_controller_failure_restart_is_bounded_and_audited(
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = tmp_path / "campaign"
-    VaspValidationRepository.create_new(campaign)
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     monkeypatch.setenv("PBS_JOBID", "123.server")
     monkeypatch.setenv("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
     monkeypatch.setattr(

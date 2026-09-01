@@ -22,7 +22,9 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = tmp_path / "campaign"
-    repository = VaspValidationRepository.create_new(campaign)
+    repository = VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         campaign / "manifest.yaml",
         {

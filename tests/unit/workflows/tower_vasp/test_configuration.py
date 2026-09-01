@@ -11,6 +11,7 @@ from arcas.workflows.tower_vasp.configuration import (
     EnergyForceSubsetConfig,
     EnergyForceValidationConfig,
     EnergyForceVaspBundleConfig,
+    TowerVaspCampaignConfig,
     TowerVaspConfig,
 )
 
@@ -52,6 +53,101 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
     snapshot["queues"]["normal"]["select"] = 99
 
     assert config.nurion.queues["normal"]["select"] == 2
+
+
+def test_generic_campaign_config_loads_without_energy_force(tmp_path) -> None:
+    """범용 single-point campaign은 energy-force 표본 설정 없이 root config가 된다."""
+
+    path = tmp_path / "campaign.yaml"
+    write_atomic_yaml(
+        path,
+        {
+            "schema_version": 1,
+            "campaign_id": "generic-static-v1",
+            "calculation_type": "vasp_single_point",
+            "method_id": "oc20-d3",
+            "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
+            "storage": {"prepared_structures_per_part": 100},
+        },
+        replace_existing=False,
+    )
+
+    campaign = TowerVaspCampaignConfig.from_yaml(path)
+    config = TowerVaspConfig.from_yaml_paths(campaign_config_path=path)
+
+    assert campaign.prepared_structures_per_part == 100
+    assert config.campaign_id == "generic-static-v1"
+    assert config.calculation_type == "vasp_single_point"
+    assert config.method.method_id == "oc20-d3"
+    assert config.energy_force_workflow is None
+    with pytest.raises(ValueError, match="no energy-force config"):
+        _ = config.energy_force
+    assert config.vasp_protocol.protocol_id == "oc20-rpbe-d3-static-v1"
+    with pytest.raises(FrozenInstanceError):
+        campaign.campaign_id = "changed"  # type: ignore[misc]
+
+
+def test_generic_campaign_rejects_energy_force_only_config_paths(tmp_path) -> None:
+    """generic loader가 anomaly·SevenNet batch 설정에 다시 결합되지 않도록 고정한다."""
+
+    path = tmp_path / "campaign.yaml"
+    write_atomic_yaml(
+        path,
+        {
+            "schema_version": 1,
+            "campaign_id": "generic-static-v1",
+            "calculation_type": "vasp_single_point",
+            "method_id": "oc20-d3",
+            "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
+            "storage": {"prepared_structures_per_part": 100},
+        },
+        replace_existing=False,
+    )
+
+    with pytest.raises(ValueError, match="cannot include energy-force"):
+        TowerVaspConfig.from_yaml_paths(
+            campaign_config_path=path,
+            anomaly_config_path=tmp_path / "must-not-be-read.yaml",
+        )
+
+
+def test_root_config_rejects_mixed_generic_and_energy_force_children() -> None:
+    """계산 종류와 전용 child config가 서로 다른 상태를 직접 생성해도 즉시 거부한다."""
+
+    energy_force_config = TowerVaspConfig.from_yaml_paths()
+    generic_campaign = replace(
+        energy_force_config.campaign,
+        calculation_type="vasp_single_point",
+        prepared_structures_per_part=100,
+    )
+    with pytest.raises(ValueError, match="cannot include EnergyForceWorkflowConfig"):
+        replace(energy_force_config, campaign=generic_campaign)
+    with pytest.raises(ValueError, match="requires EnergyForceWorkflowConfig"):
+        replace(energy_force_config, energy_force_workflow=None)
+
+
+def test_generic_campaign_config_rejects_unknown_or_extra_contract(tmp_path) -> None:
+    """새 campaign YAML은 오타난 계산 종류와 미검토 key를 조용히 받지 않는다."""
+
+    path = tmp_path / "campaign.yaml"
+    document = {
+        "schema_version": 1,
+        "campaign_id": "generic-static-v1",
+        "calculation_type": "unknown",
+        "method_id": "oc20-d3",
+        "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
+        "storage": {"prepared_structures_per_part": 100},
+    }
+    write_atomic_yaml(path, document, replace_existing=False)
+    with pytest.raises(ValueError, match="supports only calculation_type"):
+        TowerVaspCampaignConfig.from_yaml(path)
+
+    path.unlink()
+    document["calculation_type"] = "vasp_single_point"
+    document["unexpected"] = True
+    write_atomic_yaml(path, document, replace_existing=False)
+    with pytest.raises(ValueError, match="schema 1 keys"):
+        TowerVaspCampaignConfig.from_yaml(path)
 
 
 def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path) -> None:
@@ -230,7 +326,20 @@ def test_root_config_validates_kpar_pool_divisibility() -> None:
             sevennet_method_id="mpa",
             vasp_protocol_id="mptrj-pbe-ispin1-static",
         )
-        return replace(config, vasp_protocol=protocol, energy_force=energy_force)
+        campaign = replace(
+            config.campaign,
+            method_id="mpa",
+            vasp_protocol_id="mptrj-pbe-ispin1-static",
+        )
+        return replace(
+            config,
+            campaign=campaign,
+            vasp_protocol=protocol,
+            energy_force_workflow=replace(
+                config.energy_force_workflow,
+                validation=energy_force,
+            ),
+        )
 
     # KPAR=2·NCORE=4는 모든 enabled 큐(40/64/128 rank)에서 나누어떨어져 통과한다.
     accepted = mptrj_config()

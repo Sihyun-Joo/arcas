@@ -22,7 +22,9 @@ from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 def _campaign(tmp_path, config: TowerVaspConfig):
     root = tmp_path / "tower_vasp_campaign"
-    repository = VaspValidationRepository.create_new(root)
+    repository = VaspValidationRepository.create_new(
+        root, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         root / "manifest.yaml",
         {

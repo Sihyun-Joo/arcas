@@ -13,9 +13,9 @@ from typing import Any, Mapping
 from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
 from arcas.calculations.batch_profiles import ExecutionBatchProfileRegistry
 from arcas.calculations.calculation_config import CalculationConfig
-from arcas.calculations.registry import CalculationMethodRegistry
+from arcas.calculations.registry import CalculationMethod, CalculationMethodRegistry
 from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
-from arcas.config import default_config_path, file_sha256, load_yaml_mapping
+from arcas.config import config_root, default_config_path, file_sha256, load_yaml_mapping
 
 
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -1181,33 +1181,201 @@ class NurionConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class TowerVaspConfig:
-    """Tower VASP 두 서버 단계가 공유하는 immutable root 설정.
+class TowerVaspCampaignConfig:
+    """Tower VASP의 계산 목적과 구조 part 정책만 담는 범용 설정.
 
-    일곱 YAML/lookup source를 실행 시작 시 한 번만 읽고, method/protocol/PBC/PBS 조합을
-    교차 검증합니다. 하위 함수에는 이 큰 객체 대신 필요한 child config만 전달합니다.
+    입력값
+    ------
+    campaign_id, calculation_type, method_id, vasp_protocol_id
+        누리온 task 전체가 공유하는 campaign·계산 방법·VASP protocol 신원입니다.
+    prepared_structures_per_part
+        one-pass 구조 iterable을 나눠 저장할 Parquet part 행 수입니다. 기존 energy-force
+        production의 100행 정책을 이름만 일반화하며, 사용자가 YAML에서 바꿀 수 있습니다.
+
+    기능
+    ----
+    energy-force 표본 정책과 무관하게 controller·worker가 필요한 공통 신원을 한 번 검증합니다.
+    기존 manifest schema 1은 :meth:`from_energy_force`로 메모리 안 compatibility 설정을 만들며
+    원본 campaign 파일을 변경하지 않습니다.
     """
 
-    energy_force: EnergyForceValidationConfig
-    nurion: NurionConfig
-    vasp_protocol: VaspProtocolConfig
+    campaign_id: str
+    calculation_type: str
+    method_id: str
+    vasp_protocol_id: str
+    prepared_structures_per_part: int | None
+    source_path: Path
+    source_sha256: str
+
+    def __post_init__(self) -> None:
+        """실행 ID와 새 generic campaign의 part 크기를 생성 시점에 검사한다."""
+
+        for name, value in (
+            ("campaign_id", self.campaign_id),
+            ("calculation_type", self.calculation_type),
+            ("method_id", self.method_id),
+            ("vasp_protocol_id", self.vasp_protocol_id),
+        ):
+            if not isinstance(value, str) or not _ID_PATTERN.fullmatch(value):
+                raise ValueError(f"{name} contains unsupported characters")
+        if self.calculation_type not in {
+            "vasp_single_point",
+            "energy_force_validation",
+        }:
+            raise ValueError(
+                f"unsupported Tower VASP calculation_type: {self.calculation_type!r}"
+            )
+        if self.calculation_type == "vasp_single_point":
+            if (
+                not isinstance(self.prepared_structures_per_part, int)
+                or isinstance(self.prepared_structures_per_part, bool)
+                or self.prepared_structures_per_part < 1
+            ):
+                raise ValueError(
+                    "vasp_single_point campaign requires positive "
+                    "prepared_structures_per_part"
+                )
+        elif self.prepared_structures_per_part is not None:
+            raise ValueError(
+                "legacy energy-force compatibility campaign does not own generic part size"
+            )
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "TowerVaspCampaignConfig":
+        """schema 1 campaign YAML을 불필요한 선택 항목 없이 정확히 읽는다."""
+
+        source = Path(path).expanduser().resolve()
+        document = load_yaml_mapping(source)
+        expected = {
+            "schema_version",
+            "campaign_id",
+            "calculation_type",
+            "method_id",
+            "vasp_protocol_id",
+            "storage",
+        }
+        if document.get("schema_version") != 1 or set(document) != expected:
+            raise ValueError(
+                "Tower VASP campaign schema 1 keys differ from the supported contract"
+            )
+        if document["calculation_type"] != "vasp_single_point":
+            raise ValueError(
+                "Tower VASP campaign YAML supports only calculation_type="
+                "'vasp_single_point'; energy-force uses its compatibility loader"
+            )
+        storage = document["storage"]
+        if not isinstance(storage, dict) or set(storage) != {
+            "prepared_structures_per_part"
+        }:
+            raise ValueError(
+                "Tower VASP campaign storage requires only "
+                "prepared_structures_per_part"
+            )
+        return cls(
+            campaign_id=str(document["campaign_id"]),
+            calculation_type=str(document["calculation_type"]),
+            method_id=str(document["method_id"]),
+            vasp_protocol_id=str(document["vasp_protocol_id"]),
+            prepared_structures_per_part=int(
+                storage["prepared_structures_per_part"]
+            ),
+            source_path=source,
+            source_sha256=file_sha256(source),
+        )
+
+    @classmethod
+    def from_energy_force(
+        cls,
+        energy_force: EnergyForceValidationConfig,
+    ) -> "TowerVaspCampaignConfig":
+        """옛 energy-force YAML의 공통 신원을 파일 변경 없이 범용 view로 만든다."""
+
+        return cls(
+            campaign_id=energy_force.campaign_id,
+            calculation_type="energy_force_validation",
+            method_id=energy_force.sevennet_method_id,
+            vasp_protocol_id=energy_force.vasp_protocol_id,
+            prepared_structures_per_part=None,
+            source_path=energy_force.source_path,
+            source_sha256=energy_force.source_sha256,
+        )
+
+    def resolved_vasp_protocol_path(self) -> Path:
+        """campaign 옆 snapshot 또는 package protocol ID의 유일한 YAML을 찾는다."""
+
+        sibling = self.source_path.parent / "vasp_protocol.yaml"
+        if sibling.is_file():
+            return sibling
+        matches = []
+        for candidate in sorted((config_root() / "calculations/vasp").glob("*.yaml")):
+            document = load_yaml_mapping(candidate)
+            if str(document.get("protocol_id", "")) == self.vasp_protocol_id:
+                matches.append(candidate.resolve())
+        if len(matches) != 1:
+            raise ValueError(
+                f"VASP protocol ID {self.vasp_protocol_id!r} requires exactly one "
+                f"package YAML; found={len(matches)}"
+            )
+        return matches[0]
+
+@dataclass(frozen=True, slots=True)
+class EnergyForceWorkflowConfig:
+    """energy-force validation만 사용하는 설정을 한 덩어리로 보관한다.
+
+    generic VASP single-point가 adsorption anomaly나 SevenNet GPU batch 설정까지 읽는
+    의존성 누수를 막으면서, energy-force 경로에서는 네 설정이 항상 함께 존재하도록 합니다.
+    """
+
+    validation: EnergyForceValidationConfig
     calculation: CalculationConfig
     anomaly: AdsorptionAnomalyConfig
-    method_registry: CalculationMethodRegistry
     batch_profiles: ExecutionBatchProfileRegistry
     calculation_source_path: Path
     calculation_source_sha256: str
     anomaly_source_path: Path
     anomaly_source_sha256: str
 
+
+@dataclass(frozen=True, slots=True)
+class TowerVaspConfig:
+    """Tower VASP 두 서버 단계가 공유하는 immutable root 설정.
+
+    공통 campaign/Nurion/VASP/method source를 실행 시작 시 한 번만 읽고,
+    method/protocol/PBC/PBS 조합을 교차 검증합니다. energy-force campaign일 때만 별도 child가
+    SevenNet/anomaly/batch source를 추가로 소유합니다. 하위 함수에는 이 큰 객체 대신 필요한
+    child config만 전달합니다.
+    """
+
+    campaign: TowerVaspCampaignConfig
+    nurion: NurionConfig
+    vasp_protocol: VaspProtocolConfig
+    method_registry: CalculationMethodRegistry
+    energy_force_workflow: EnergyForceWorkflowConfig | None
+
     def __post_init__(self) -> None:
         """SevenNet method와 VASP protocol 및 queue NCORE 조합을 교차 검증한다."""
 
-        method = self.method_registry.get(self.energy_force.sevennet_method_id)
+        method = self.method
         if method.method_id != self.vasp_protocol.method_id:
-            raise ValueError("SevenNet method and VASP protocol method_id do not match")
-        if self.energy_force.vasp_protocol_id != self.vasp_protocol.protocol_id:
-            raise ValueError("energy-force VASP protocol ID does not match loaded protocol")
+            raise ValueError("campaign and VASP protocol method_id do not match")
+        if self.campaign.vasp_protocol_id != self.vasp_protocol.protocol_id:
+            raise ValueError("campaign VASP protocol ID does not match loaded protocol")
+        if self.calculation_type == "vasp_single_point":
+            if self.energy_force_workflow is not None:
+                raise ValueError(
+                    "generic single-point campaign cannot include "
+                    "EnergyForceWorkflowConfig"
+                )
+        elif self.energy_force_workflow is None:
+            raise ValueError("energy-force campaign requires EnergyForceWorkflowConfig")
+        if self.energy_force_workflow is not None:
+            energy_force = self.energy_force_workflow.validation
+            if energy_force.campaign_id != self.campaign.campaign_id:
+                raise ValueError("energy-force campaign ID does not match campaign config")
+            if energy_force.sevennet_method_id != self.campaign.method_id:
+                raise ValueError("energy-force method ID does not match campaign config")
+            if energy_force.vasp_protocol_id != self.campaign.vasp_protocol_id:
+                raise ValueError("energy-force protocol ID does not match campaign config")
         contract = self.vasp_protocol.contract
         # 물리 요구조건은 protocol별 하드코딩이 아니라 protocol_type 계약이 소유한다.
         if (
@@ -1237,10 +1405,77 @@ class TowerVaspConfig:
                     f"is not divisible by NCORE={ncore}"
                 )
 
+    @property
+    def campaign_id(self) -> str:
+        """runtime이 workflow별 child config 없이 읽을 campaign ID를 반환한다."""
+
+        return self.campaign.campaign_id
+
+    @property
+    def calculation_type(self) -> str:
+        """entrypoint가 허용된 finalize 경로를 고를 계산 종류를 반환한다."""
+
+        return self.campaign.calculation_type
+
+    @property
+    def method(self) -> CalculationMethod:
+        """campaign method ID를 registry의 검증된 객체로 한 번 해석한다."""
+
+        return self.method_registry.get(self.campaign.method_id)
+
+    @property
+    def energy_force(self) -> EnergyForceValidationConfig:
+        """energy-force 경로에서 검증된 validation child config를 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no energy-force config")
+        return self.energy_force_workflow.validation
+
+    @property
+    def calculation(self) -> CalculationConfig:
+        """energy-force 경로에서만 사용하는 SevenNet 실행 설정을 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no calculation config")
+        return self.energy_force_workflow.calculation
+
+    @property
+    def anomaly(self) -> AdsorptionAnomalyConfig:
+        """energy-force trajectory 분류에만 필요한 anomaly 설정을 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no anomaly config")
+        return self.energy_force_workflow.anomaly
+
+    @property
+    def batch_profiles(self) -> ExecutionBatchProfileRegistry:
+        """energy-force SevenNet reference 계산의 batch profile registry를 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no batch profiles")
+        return self.energy_force_workflow.batch_profiles
+
+    @property
+    def calculation_source_path(self) -> Path:
+        """energy-force execution YAML의 검증된 원본 경로를 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no calculation source")
+        return self.energy_force_workflow.calculation_source_path
+
+    @property
+    def anomaly_source_path(self) -> Path:
+        """energy-force anomaly YAML의 검증된 원본 경로를 반환한다."""
+
+        if self.energy_force_workflow is None:
+            raise ValueError("generic Tower VASP campaign has no anomaly source")
+        return self.energy_force_workflow.anomaly_source_path
+
     @classmethod
     def from_yaml_paths(
         cls,
         *,
+        campaign_config_path: str | Path | None = None,
         energy_force_config_path: str | Path | None = None,
         nurion_config_path: str | Path | None = None,
         vasp_protocol_config_path: str | Path | None = None,
@@ -1249,38 +1484,76 @@ class TowerVaspConfig:
         method_registry_path: str | Path | None = None,
         batch_profile_path: str | Path | None = None,
     ) -> "TowerVaspConfig":
-        """모든 설정 source를 정확히 한 번씩 읽어 root config를 만든다."""
+        """campaign 종류가 실제 사용하는 설정 source만 한 번씩 읽는다.
 
-        calculation_source = (
-            default_config_path("calculations/execution.yaml")
-            if calculation_config_path is None
-            else Path(calculation_config_path).expanduser().resolve()
-        )
-        anomaly_source = (
-            default_config_path("adsorption/anomalies.yaml")
-            if anomaly_config_path is None
-            else Path(anomaly_config_path).expanduser().resolve()
-        )
-        energy_force = EnergyForceValidationConfig.from_yaml(energy_force_config_path)
-        # protocol 경로를 명시하지 않으면 campaign의 energy_force 선언(스냅샷 관례 우선)이
-        # 어느 protocol YAML을 읽을지 결정한다 — HEC 계획서 §4.1의 protocol 선택 입구.
+        generic single-point는 VASP protocol과 method만 필요합니다. energy-force가 아닌데
+        anomaly/SevenNet 실행 설정까지 읽으면 설치와 bundle이 불필요한 기능에 결합되므로,
+        해당 설정은 energy-force child config를 만들 때만 해석합니다.
+        """
+
+        if campaign_config_path is None:
+            energy_force = EnergyForceValidationConfig.from_yaml(
+                energy_force_config_path
+            )
+            campaign = TowerVaspCampaignConfig.from_energy_force(energy_force)
+        else:
+            campaign = TowerVaspCampaignConfig.from_yaml(campaign_config_path)
+            if energy_force_config_path is not None:
+                raise ValueError(
+                    "generic campaign cannot include an energy-force config"
+                )
+            energy_force = None
+        # protocol 경로를 명시하지 않으면 새 campaign ID 또는 옛 energy-force 선언이
+        # 어느 protocol YAML을 읽을지 결정한다. snapshot 관례 파일은 두 경로 모두 우선한다.
         vasp_protocol_source = (
-            energy_force.resolved_vasp_protocol_path()
+            (
+                campaign.resolved_vasp_protocol_path()
+                if campaign_config_path is not None
+                else energy_force.resolved_vasp_protocol_path()
+            )
             if vasp_protocol_config_path is None
             else Path(vasp_protocol_config_path).expanduser().resolve()
         )
+        workflow = None
+        if energy_force is not None:
+            calculation_source = (
+                default_config_path("calculations/execution.yaml")
+                if calculation_config_path is None
+                else Path(calculation_config_path).expanduser().resolve()
+            )
+            anomaly_source = (
+                default_config_path("adsorption/anomalies.yaml")
+                if anomaly_config_path is None
+                else Path(anomaly_config_path).expanduser().resolve()
+            )
+            workflow = EnergyForceWorkflowConfig(
+                validation=energy_force,
+                calculation=CalculationConfig.from_yaml(calculation_source),
+                anomaly=AdsorptionAnomalyConfig.from_yaml(anomaly_source),
+                batch_profiles=ExecutionBatchProfileRegistry(batch_profile_path),
+                calculation_source_path=calculation_source,
+                calculation_source_sha256=file_sha256(calculation_source),
+                anomaly_source_path=anomaly_source,
+                anomaly_source_sha256=file_sha256(anomaly_source),
+            )
+        elif any(
+            value is not None
+            for value in (
+                calculation_config_path,
+                anomaly_config_path,
+                batch_profile_path,
+            )
+        ):
+            raise ValueError(
+                "generic campaign cannot include energy-force execution, anomaly, "
+                "or batch-profile configs"
+            )
         return cls(
-            energy_force=energy_force,
+            campaign=campaign,
             nurion=NurionConfig.from_yaml(nurion_config_path),
             vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_source),
-            calculation=CalculationConfig.from_yaml(calculation_source),
-            anomaly=AdsorptionAnomalyConfig.from_yaml(anomaly_source),
             method_registry=CalculationMethodRegistry.from_yaml(method_registry_path),
-            batch_profiles=ExecutionBatchProfileRegistry(batch_profile_path),
-            calculation_source_path=calculation_source,
-            calculation_source_sha256=file_sha256(calculation_source),
-            anomaly_source_path=anomaly_source,
-            anomaly_source_sha256=file_sha256(anomaly_source),
+            energy_force_workflow=workflow,
         )
 
 
@@ -1309,18 +1582,43 @@ def load_campaign_tower_vasp_config(
     if not nurion_path.is_relative_to(campaign):
         raise ValueError("campaign Nurion config must stay inside the campaign directory")
     config_directory = campaign / "configs"
+    manifest = load_yaml_mapping(campaign / "manifest.yaml")
+    manifest_schema = manifest.get("schema_version")
+    if manifest_schema not in (1, 2):
+        raise ValueError("unsupported Tower VASP manifest schema_version")
+    energy_force_snapshot = config_directory / "energy_force.yaml"
+    if manifest_schema == 1 and not energy_force_snapshot.is_file():
+        raise FileNotFoundError(energy_force_snapshot)
+    campaign_snapshot = config_directory / "campaign.yaml"
+    if manifest_schema == 2 and not campaign_snapshot.is_file():
+        raise FileNotFoundError(campaign_snapshot)
     protocol_snapshot = config_directory / "vasp_protocol.yaml"
     if not protocol_snapshot.is_file():
         # 2026-08-18 이전 campaign은 protocol snapshot을 원본 파일명으로 저장했다.
         protocol_snapshot = config_directory / "oc20_rpbe_d3_static.yaml"
     return TowerVaspConfig.from_yaml_paths(
-        energy_force_config_path=config_directory / "energy_force.yaml",
+        campaign_config_path=(
+            None if manifest_schema == 1 else campaign_snapshot
+        ),
+        energy_force_config_path=(
+            energy_force_snapshot
+            if energy_force_snapshot.is_file()
+            else None
+        ),
         nurion_config_path=nurion_path,
         vasp_protocol_config_path=protocol_snapshot,
-        calculation_config_path=config_directory / "execution.yaml",
-        anomaly_config_path=config_directory / "anomalies.yaml",
+        calculation_config_path=(
+            config_directory / "execution.yaml" if manifest_schema == 1 else None
+        ),
+        anomaly_config_path=(
+            config_directory / "anomalies.yaml" if manifest_schema == 1 else None
+        ),
         method_registry_path=config_directory / "calculation_methods.yaml",
-        batch_profile_path=config_directory / "execution_batch_profiles.yaml",
+        batch_profile_path=(
+            config_directory / "execution_batch_profiles.yaml"
+            if manifest_schema == 1
+            else None
+        ),
     )
 
 

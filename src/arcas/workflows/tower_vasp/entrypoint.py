@@ -15,10 +15,13 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
+from arcas.workflows.tower_vasp.single_point import (
+    finalize_tower_vasp_single_point_campaign,
+)
 from arcas.workflows.tower_vasp.for_nurion.submission import (
-    resume_energy_force_validation_campaign,
-    run_energy_force_validation,
-    submit_energy_force_validation_campaign,
+    resume_tower_vasp_campaign,
+    run_tower_vasp_campaign,
+    submit_tower_vasp_campaign,
 )
 from arcas.workflows.tower_vasp.for_nurion.controller import (
     resubmit_tower_vasp_controller_after_failure,
@@ -28,7 +31,7 @@ from arcas.workflows.tower_vasp.for_nurion.worker import run_tower_vasp_worker
 
 
 def main(argv: list[str] | None = None) -> int:
-    """두 사용자 명령과 PBS 내부 명령을 해당 workflow 함수로만 전달한다."""
+    """사용자 명령과 PBS 내부 명령을 해당 workflow 함수로만 전달한다."""
 
     arguments_list = list(sys.argv[1:] if argv is None else argv)
     is_internal = bool(arguments_list and arguments_list[0].startswith("_"))
@@ -78,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if arguments.command == "submit-bundle":
         print(
-            run_energy_force_validation(
+            run_tower_vasp_campaign(
                 arguments.bundle,
                 arguments.campaign_parent,
                 arguments.nurion_config,
@@ -87,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if arguments.command == "resume-campaign":
         print(
-            resume_energy_force_validation_campaign(
+            resume_tower_vasp_campaign(
                 arguments.campaign,
                 arguments.nurion_config,
                 expired_claim_action=arguments.expired_claim_action,
@@ -96,14 +99,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     campaign = Path(arguments.campaign_directory).expanduser().resolve()
     if arguments.command == "_submit":
-        submit_energy_force_validation_campaign(campaign)
+        submit_tower_vasp_campaign(campaign)
         return 0
     config = load_campaign_tower_vasp_config(campaign)
     if arguments.command == "_worker":
         run_tower_vasp_worker(campaign, arguments.worker_id, config)
         return 0
     if arguments.command == "_finalize":
-        finalize_energy_force_validation(campaign, config)
+        if config.calculation_type == "vasp_single_point":
+            finalize_tower_vasp_single_point_campaign(campaign, config)
+        else:
+            finalize_energy_force_validation(campaign, config)
         return 0
     controller_job_id = str(os.environ.get("PBS_JOBID", "unknown"))
     receipt_path = campaign / "provenance/controller_receipt.yaml"
@@ -119,7 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         status = run_tower_vasp_controller(campaign, config)
         if status == "complete":
-            finalize_energy_force_validation(campaign, config)
+            if config.calculation_type == "vasp_single_point":
+                finalize_tower_vasp_single_point_campaign(campaign, config)
+            else:
+                finalize_energy_force_validation(campaign, config)
         write_atomic_yaml(
             receipt_path,
             {

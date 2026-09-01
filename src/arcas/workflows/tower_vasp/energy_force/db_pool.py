@@ -237,7 +237,9 @@ def prepare_reference_pool(config: ReferencePoolConfig) -> Path:
             "ARCAS source changed while preparing the reference pool; no output was written"
         )
     repository = VaspValidationRepository.create_new(
-        config.reference_pool_campaign, structure_source="structure_db"
+        config.reference_pool_campaign,
+        structure_source="structure_db",
+        calculation_type="energy_force_reference_pool",
     )
     repository.write_prepared_frames("reference-pool", prepared_rows)
     copy_tower_vasp_config_snapshots(

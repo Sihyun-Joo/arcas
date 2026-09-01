@@ -427,7 +427,48 @@ repository.export_adsorption(path)     # legacy property_adsorption.parquet (wid
 legacy에 있으나 ARCAS 계산으로 만들 수 없는 `eah_eV_atom`(Materials Project energy above
 hull)은 외부 입력이므로 여기서 만들지 않는다.
 
-## 8. 검증 범위
+## 8. Tower VASP의 범용 single-point 경계
+
+Tower VASP는 두 종류의 입구를 지원한다.
+
+- 기존 energy-force validation: SevenNet reference pool과 VASP를 바로 비교한다.
+- 범용 single-point: 호출자가 고른 `AtomicStructure` iterable을 VASP static task로 실행하고
+  task당 raw 결과만 반환한다.
+
+범용 공개 API는 다음 세 단계다.
+
+```python
+from arcas.workflows import (
+    create_tower_vasp_single_point_bundle,
+    run_tower_vasp_campaign,
+    collect_tower_vasp_single_point_results,
+)
+```
+
+`create_tower_vasp_single_point_bundle()`은 구조를 한 번만 순회하며, source PBC와 계산용 TTT
+PBC를 별도 저장한다. 선택적 context는 `논리 상대경로 → 원본 파일` mapping으로 받아 계산
+schema와 분리하고 SHA256으로 고정한다. `frame_id`는 기존 queue wire 호환을 위해 남지만 새 campaign에서는
+`frame_id == structure_id`다. `run_tower_vasp_campaign()`은 누리온 queue·heartbeat·lease
+로직을 계산 목적과 무관하게 재사용한다. `collect_tower_vasp_single_point_results()`는 성공과
+최종 실패를 한 행씩 반환하며 입력 구조 ID·force 길이·nullable 결과 계약도 재검사한다. Finalize는
+terminal 성공·실패의 개수뿐 아니라 정확한 task ID 집합을 결과와 대조하고, raw
+campaign/frame/success status가 task 신원과 다르면 포장을 중단한다. 다만 adsorption energy,
+surface energy, metric은 계산하지 않는다.
+
+범용 campaign은 `TowerVaspCampaignConfig`와 VASP/method/Nurion 설정만 읽는다. 기존
+energy-force 전용 validation·SevenNet execution·anomaly·batch-profile 설정은
+`EnergyForceWorkflowConfig`에 묶이며 generic campaign에는 존재하지 않는다. 저장 directory도
+계산 종류별로 나뉘므로 generic 결과에 `energy_force_pairs`가 생기거나 기존 energy-force 결과에
+`single_point_results`가 새 필수 directory로 추가되지 않는다. manifest schema 1의 기존
+energy-force campaign은 원본 파일을 바꾸지 않고 compatibility loader로 계속 연다.
+`vasp_single_point` campaign에는 `EnergyForceWorkflowConfig`를 붙일 수 없고, 반대로
+`energy_force_validation`은 해당 child config 없이는 생성되지 않는다.
+
+surface/adsorbate/best configuration 같은 관계는 범용 schema에 넣지 않는다. 그런 의미는 호출한
+workspace가 `context/` 파일에 기록하고 raw `structure_id`와 join한다. 따라서 새 validation
+질문이 생길 때마다 `tower_vasp/<property>/` 모듈을 추가하지 않는다.
+
+## 9. 검증 범위
 
 `tests/unit/workflows/test_workflow_layering.py`가 GPU 없이 다음을 고정한다.
 

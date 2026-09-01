@@ -96,7 +96,9 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
     """구조를 seed 선택한 뒤 모든 force와 수동축 clipping 감사를 함께 보존한다."""
 
     source = tmp_path / "source-result"
-    repository = VaspValidationRepository.create_new(source)
+    repository = VaspValidationRepository.create_new(
+        source, calculation_type="energy_force_validation"
+    )
     root_config = TowerVaspConfig.from_yaml_paths()
     shutil.copyfile(
         root_config.energy_force.source_path,

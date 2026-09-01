@@ -13,6 +13,11 @@ from arcas.storage.adsorption_manifest import (
     AdsorptionManifestRepository,
     ManifestEntry,
 )
+from arcas.storage.adsorption_traj_repository import (
+    AdsorptionTrajectoryRepository,
+    AdsorptionTrajectoryRequest,
+    ReconstructedAdsorptionFrame,
+)
 from arcas.storage.atomic_documents import copy_atomic_file, write_atomic_yaml
 from arcas.storage.bulk_repository import AseBulkRepository
 from arcas.storage.calculation_repository import CalculationRunRepository, StoredRun
@@ -36,6 +41,8 @@ __all__ = [
     "AdsorbateReferenceEnergyRepository",
     "AdsorbateRepository",
     "AdsorptionManifestRepository",
+    "AdsorptionTrajectoryRepository",
+    "AdsorptionTrajectoryRequest",
     "AseBulkRepository",
     "AseStructureRepository",
     "default_adsorbate_database_path",
@@ -47,6 +54,7 @@ __all__ = [
     "LEGACY_MIXED_PBC",
     "ManifestEntry",
     "PropertyRepository",
+    "ReconstructedAdsorptionFrame",
     "StageCoverage",
     "StoredRun",
     "atoms_fingerprint",

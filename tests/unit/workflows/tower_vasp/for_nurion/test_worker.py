@@ -127,7 +127,9 @@ def test_worker_restores_force_order_and_commits_terminal_result(
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = tmp_path / "campaign"
-    repository = VaspValidationRepository.create_new(campaign)
+    repository = VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
     write_atomic_yaml(
         campaign / "manifest.yaml",
         {"schema_version": 1, "campaign_id": config.energy_force.campaign_id},

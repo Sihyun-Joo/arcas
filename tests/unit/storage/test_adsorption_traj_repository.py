@@ -3,9 +3,11 @@ from __future__ import annotations
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from arcas.storage.adsorption_traj_repository import (
     AdsorptionTrajectoryRepository,
+    AdsorptionTrajectoryRequest,
 )
 
 
@@ -122,6 +124,7 @@ def test_selected_global_rows_keep_request_order_and_reconstruct_by_atom_index(t
     assert metadata == (
         {
             "surface_id": "surface-a",
+            "in_db_position": 0,
             "n_frames": 2,
             "is_screened_out": False,
             "row_group_row_index": 0,
@@ -159,6 +162,90 @@ def test_selected_global_rows_keep_request_order_and_reconstruct_by_atom_index(t
     assert len(reconstructed.trajectory_schema_text_sha256) == 64
 
 
+def test_requested_configurations_and_static_structures_use_canonical_keys(
+    tmp_path,
+) -> None:
+    """property key로 최종 frame을 읽고 clean slab은 adsorbate 없이 별도 복원한다."""
+
+    static_path, trajectory_path, tags_path = _write_fixture(tmp_path)
+    repository = AdsorptionTrajectoryRepository(
+        static_path,
+        {"H": trajectory_path},
+        campaign_tags_path=tags_path,
+        source_pbc=(True, True, False),
+        maximum_cached_row_groups=1,
+        maximum_row_group_uncompressed_bytes=1_000_000,
+    )
+
+    frames = repository.read_requested_configurations(
+        [AdsorptionTrajectoryRequest("H", "surface-a", 0)]
+    )
+    clean = repository.read_static_structures(["surface-a"])[0]
+
+    assert len(frames) == 1
+    assert frames[0].frame_index == 1
+    np.testing.assert_allclose(
+        frames[0].selected_structure.to_atoms().positions[1],
+        [1.1, 1.2, 3.3],
+    )
+    assert clean.structure_id == "surface-a"
+    assert len(clean) == 2
+    assert 2 not in clean.to_atoms().get_tags()
+
+
+def test_available_configurations_return_missing_requests_without_hiding_them(
+    tmp_path,
+) -> None:
+    """reserve sampling이 쓸 수 있도록 누락 key를 입력 순서대로 별도 반환한다."""
+
+    static_path, trajectory_path, tags_path = _write_fixture(tmp_path)
+    repository = AdsorptionTrajectoryRepository(
+        static_path,
+        {"H": trajectory_path},
+        campaign_tags_path=tags_path,
+        source_pbc=(True, True, False),
+        maximum_cached_row_groups=1,
+        maximum_row_group_uncompressed_bytes=1_000_000,
+    )
+    existing = AdsorptionTrajectoryRequest("H", "surface-a", 0)
+    missing_request = AdsorptionTrajectoryRequest("H", "surface-b", 999)
+
+    frames, missing = repository.read_available_configurations(
+        [missing_request, existing]
+    )
+
+    assert [frame.surface_id for frame in frames] == ["surface-a"]
+    assert missing == (missing_request,)
+    with pytest.raises(ValueError, match="missing=.*surface-b"):
+        repository.read_requested_configurations([missing_request, existing])
+
+
+def test_available_configurations_reject_duplicate_archive_locator(tmp_path) -> None:
+    """동일 canonical key가 두 행이면 임의 선택하지 않고 archive 오류로 중단한다."""
+
+    static_path, trajectory_path, tags_path = _write_fixture(tmp_path)
+    duplicated_path = tmp_path / "traj_H_duplicated.parquet"
+    original = pq.read_table(trajectory_path)
+    pq.write_table(
+        pa.concat_tables([original, original.slice(0, 1)]),
+        duplicated_path,
+        row_group_size=1,
+    )
+    repository = AdsorptionTrajectoryRepository(
+        static_path,
+        {"H": duplicated_path},
+        campaign_tags_path=tags_path,
+        source_pbc=(True, True, False),
+        maximum_cached_row_groups=1,
+        maximum_row_group_uncompressed_bytes=1_000_000,
+    )
+
+    with pytest.raises(ValueError, match="duplicate rows"):
+        repository.read_available_configurations(
+            [AdsorptionTrajectoryRequest("H", "surface-a", 0)]
+        )
+
+
 def test_zero_frame_configuration_is_preserved_but_not_reconstructed(tmp_path) -> None:
     """실패 row는 조회되지만 조용히 빈 구조로 바뀌지 않는다."""
 
@@ -172,8 +259,6 @@ def test_zero_frame_configuration_is_preserved_but_not_reconstructed(tmp_path) -
         maximum_row_group_uncompressed_bytes=1_000_000,
     )
     candidate = repository.read_candidate_rows_from_group("H", 1, [0])[0]
-
-    import pytest
 
     with pytest.raises(ValueError, match="n_frames=0"):
         repository.reconstruct_frame("H", candidate, frame_index=0)
