@@ -29,14 +29,27 @@ def _adslab(adsorbate: str = "OH") -> Atoms:
     )
 
 
-def test_default_config_matches_legacy_campaign_values() -> None:
+def test_default_config_matches_property_adsorption_values() -> None:
     config = AdsorptionAnomalyConfig.from_yaml()
 
     assert config.initial_bond_cutoff_multiplier == 1.25
-    assert config.dissociation_break_multiplier == 1.6
+    assert config.dissociation_break_multiplier == 1.5
     assert config.desorption_height_A == 1.5
     assert config.intercalation_depth_A == 0.8
     assert config.surface_reconstruction_cutoff_multiplier == 1.5
+
+
+def test_default_break_threshold_detects_dissociation_below_legacy_1_6() -> None:
+    initial = _adslab("OH")
+    final = initial.copy()
+    initial_bond_length = float(
+        np.linalg.norm(initial.positions[-1] - initial.positions[-2])
+    )
+    final.positions[-1, 2] = final.positions[-2, 2] + 1.55 * initial_bond_length
+
+    result = assess_adsorption_anomaly(initial, final)
+
+    assert result.primary_code is AdsorptionAnomalyCode.DISSOCIATED
 
 
 def test_dissociation_is_code_1_and_has_priority() -> None:

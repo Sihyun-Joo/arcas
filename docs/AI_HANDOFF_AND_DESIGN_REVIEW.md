@@ -485,10 +485,10 @@ legacy에서 보존한 정책:
 code 1–3은 adslab/LeMAT production 계보, code 4는 fairchem
 `DetectTrajAnomaly.has_surface_changed()` 계보다.
 
-| code | 의미 | 현재 ARCAS / production 규칙 |
+| code | 의미 | 현재 ARCAS / `property_adsorption` 규칙 |
 |---:|---|---|
 | 0 | normal | 아래 이상 없음 |
-| 1 | dissociated | 초기 bond `< 1.25 × covalent radii 합`, 최종 `> 1.6 × 합` |
+| 1 | dissociated | 초기 bond `< 1.25 × covalent radii 합`, 최종 `> 1.5 × 합` |
 | 2 | desorbed | 모든 tag 2 z가 최종 최고 tag 1 z보다 1.5 Å 초과 위 |
 | 3 | intercalated | 최저 tag 2 z가 최저 tag 1 z보다 0.8 Å 초과 아래 |
 | 4 | surface reconstructed | clean slab reference와 최종 tag 0/1 연결성 변화; normal/1.5배 cutoff 비교 |

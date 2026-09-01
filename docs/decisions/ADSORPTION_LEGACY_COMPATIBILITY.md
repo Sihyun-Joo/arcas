@@ -39,12 +39,18 @@ ARCAS 문서에 사실처럼 기록하지 않습니다.
 `adslab_v1` 자체에는 code 1–3만 있습니다. code 4는 fairchem
 `DetectTrajAnomaly.has_surface_changed()`에서 가져온 확장입니다.
 
-| code | 이름 | LeMAT production / ARCAS 기본 규칙 | 계보 차이 |
+| code | 이름 | `property_adsorption` / ARCAS 기본 규칙 | 계보 차이 |
 |---:|---|---|---|
-| 1 | dissociated | 초기 adsorbate 원자쌍의 직접 거리가 `1.25 × covalent-radius 합`보다 작아 bond였고, 최종 거리가 `1.6 × 합`보다 크면 해리 | `adslab_v1` 함수 default는 2.0, 일반 `tower_relax_v4` default는 1.5인 버전도 있음. LeMAT D3 campaign manifest와 문서는 1.6 |
+| 1 | dissociated | 초기 adsorbate 원자쌍의 직접 거리가 `1.25 × covalent-radius 합`보다 작아 bond였고, 최종 거리가 `1.5 × 합`보다 크면 해리 | `adslab_v1` 함수 default는 2.0이며 일부 LeMAT D3 campaign manifest와 문서에는 1.6이 남아 있음. 최종 property label과 replacement 경로는 1.5 |
 | 2 | desorbed | 모든 tag=2 원자가 최종 최상단 tag=1보다 1.5 Å 초과 위 | legacy height 규칙 그대로. fairchem의 bond-connectivity desorption은 사용하지 않음 |
 | 3 | intercalated | 최하단 tag=2가 최하단 tag=1보다 0.8 Å 초과 아래 | legacy height 규칙 그대로. fairchem의 “tag=0과 이웃” 규칙은 사용하지 않음 |
 | 4 | surface reconstructed | 최종 adslab의 tag 0/1 연결성과 clean slab reference 연결성을 ASE natural cutoff로 비교. normal cutoff와 1.5배 cushion을 양방향 비교 | legacy DB에는 없음. fairchem 규칙을 ARCAS가 추가 |
+
+최종 `property_adsorption`의 원본 HDF5에서 `1.5 × 합 < 최종 거리 <= 1.6 × 합`인
+경계 사례 43건(OH 2건, OOH 41건)은 모두 dissociated로 저장되어 있었습니다. 재이완
+Step C와 OOH 재구축 코드도 1.5를 명시하므로 ARCAS 기본값은 최종 DB label을 따라
+1.5로 고정합니다. 1.6은 과거 campaign 설정의 계보로만 남기며 현재 기본값으로
+해석하지 않습니다.
 
 ARCAS는 동시에 여러 anomaly가 생기면 전부 `detected_codes`에 기록하고, legacy 우선순서
 1 → 2 → 3 → 4에서 처음인 값을 `primary_code`로 사용합니다. best configuration에서는

@@ -1,11 +1,10 @@
 anomalies:
-  # legacy production campaign이 실제 DB label을 만들 때 사용한 판정값입니다.
-  # 함수 내부의 오래된 default가 아니라 campaign wrapper의 전달값을 따릅니다.
+  # 최종 property_adsorption DB label을 재현하는 판정값입니다.
+  # 함수 내부의 오래된 default가 아니라 실제 저장 label의 경계를 따릅니다.
   initial_bond_cutoff_multiplier: 1.25
-  # LeMAT D3 production campaign은 OOH 해리를 놓치지 않도록 1.6을 사용했습니다.
-  # adslab_v1 함수 자체의 오래된 default(2.0)와 tower_relax_v4의 일반 default(1.5)는
-  # 이 DB를 만든 실제 campaign 설정이 아닙니다.
-  dissociation_break_multiplier: 1.6
+  # 원본 HDF5 label과 재이완/OOH 재구축 경로가 공통으로 사용한 값입니다.
+  # 일부 과거 campaign manifest의 1.6은 최종 DB label 기준이 아닙니다.
+  dissociation_break_multiplier: 1.5
   desorption_height_A: 1.5
   intercalation_depth_A: 0.8
 

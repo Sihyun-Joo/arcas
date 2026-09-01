@@ -16,7 +16,7 @@ def test_adsorption_config_loads_once_as_frozen_nested_dataclasses() -> None:
     assert config.sampling.soap_cutoff_A == 4.0
     assert config.sampling.soap_allow_count_fallback is True
     assert config.validation.verify_exact_rebuild_before_persist is True
-    assert config.anomalies.dissociation_break_multiplier == 1.6
+    assert config.anomalies.dissociation_break_multiplier == 1.5
     assert AdsorptionConfig.from_dict(config.to_dict()) == config
     with pytest.raises((AttributeError, TypeError)):
         config.placement.interstitial_gap_A = 0.2
