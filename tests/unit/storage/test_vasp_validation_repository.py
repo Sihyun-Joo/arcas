@@ -3,7 +3,10 @@ from __future__ import annotations
 import pytest
 
 from arcas.storage import write_atomic_yaml
-from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.storage.vasp_validation_repository import (
+    VaspValidationRepository,
+    source_to_vasp_cell_basis_permutation_from_prepared_row,
+)
 
 
 def _task_row() -> dict:
@@ -277,7 +280,7 @@ def test_generic_structure_source_round_trips_without_domain_columns(tmp_path) -
         "cell_A": [4.0, 0, 0, 0, 4.0, 0, 0, 0, 20.0],
         "source_pbc": [True, True, False],
         "calculation_pbc": [True, True, True],
-        "source_to_calculation_cell_basis_permutation": [0, 1, 2],
+        "source_to_calculation_cell_basis_permutation": [1, 0, 2],
         "content_sha256": "a" * 64,
     }
     repository.write_prepared_structures("prepare-00000", [row])
@@ -300,3 +303,36 @@ def test_generic_structure_source_round_trips_without_domain_columns(tmp_path) -
     assert structure.structure_id == row["structure_id"]
     assert structure.to_atoms().pbc.all()
     assert list(structure.to_atoms().get_tags()) == [1, 2]
+    assert source_to_vasp_cell_basis_permutation_from_prepared_row(loaded) == (
+        1,
+        0,
+        2,
+    )
+
+
+def test_prepared_row_cell_basis_permutation_supports_both_input_lineages() -> None:
+    """기존 comparison과 generic calculation 이름을 같은 VASP 의미로 읽는다."""
+
+    assert source_to_vasp_cell_basis_permutation_from_prepared_row(
+        {"source_to_comparison_cell_basis_permutation": [0, 1, 2]}
+    ) == (0, 1, 2)
+    assert source_to_vasp_cell_basis_permutation_from_prepared_row(
+        {"source_to_calculation_cell_basis_permutation": [1, 0, 2]}
+    ) == (1, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {},
+        {
+            "source_to_comparison_cell_basis_permutation": [0, 1, 2],
+            "source_to_calculation_cell_basis_permutation": [0, 1, 2],
+        },
+    ],
+)
+def test_prepared_row_cell_basis_permutation_rejects_ambiguous_contract(row) -> None:
+    """지원 필드가 없거나 두 개인 row를 worker가 임의로 추측하지 못하게 한다."""
+
+    with pytest.raises(ValueError, match="exactly one source-to-cell"):
+        source_to_vasp_cell_basis_permutation_from_prepared_row(row)

@@ -18,12 +18,17 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
     build_energy_force_comparison_structures,
     build_vasp_task_rows,
 )
+from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
+from arcas.workflows.tower_vasp.single_point import (
+    create_tower_vasp_single_point_bundle,
+)
 import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.single_point as single_point_module
 
 
 def _frame() -> ReconstructedAdsorptionFrame:
@@ -100,6 +105,33 @@ def _fake_potcar(root, variant: str) -> None:
     directory.mkdir(parents=True)
     (directory / "POTCAR").write_text(
         f"TITEL = PAW_PBE {variant} test\ncomponent-{variant}\n"
+    )
+
+
+def _fake_successful_vasp_process(directory) -> VaspProcessResult:
+    """실제 VASP 없이 입력 이후 parser·force 복원·저장 경로를 시험한다."""
+
+    # POSCAR 순서는 Cu, H, O이며 각 행 force 첫 성분을 10, 20, 30으로 둡니다.
+    (directory / "OSZICAR").write_text("1 F= -2.1 E0= -2.0\n")
+    (directory / "OUTCAR").write_text(
+        "vasp.6.4.3\n"
+        "aborting loop because EDIFF is reached\n"
+        " TOTAL-FORCE (eV/Angst)\n"
+        " --------------------------------\n"
+        " 0 0 0 10 1 1\n"
+        " 0 0 0 20 2 2\n"
+        " 0 0 0 30 3 3\n"
+        " General timing and accounting informations for this job:\n"
+    )
+    (directory / "vasp.stdout").write_text("ok\n")
+    (directory / "vasp.stderr").write_text("")
+    return VaspProcessResult(
+        return_code=0,
+        started_at_utc="2026-01-01T00:00:00+00:00",
+        finished_at_utc="2026-01-01T00:00:01+00:00",
+        walltime_s=1.0,
+        stdout_path=str(directory / "vasp.stdout"),
+        stderr_path=str(directory / "vasp.stderr"),
     )
 
 
@@ -192,28 +224,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
 
     def fake_runner(command, directory, **kwargs):
         observed["command"] = tuple(command)
-        # POSCAR 순서는 Cu, H, O이며 각 행 force 첫 성분을 10, 20, 30으로 둡니다.
-        (directory / "OSZICAR").write_text("1 F= -2.1 E0= -2.0\n")
-        (directory / "OUTCAR").write_text(
-            "vasp.6.4.3\n"
-            "aborting loop because EDIFF is reached\n"
-            " TOTAL-FORCE (eV/Angst)\n"
-            " --------------------------------\n"
-            " 0 0 0 10 1 1\n"
-            " 0 0 0 20 2 2\n"
-            " 0 0 0 30 3 3\n"
-            " General timing and accounting informations for this job:\n"
-        )
-        (directory / "vasp.stdout").write_text("ok\n")
-        (directory / "vasp.stderr").write_text("")
-        return VaspProcessResult(
-            return_code=0,
-            started_at_utc="2026-01-01T00:00:00+00:00",
-            finished_at_utc="2026-01-01T00:00:01+00:00",
-            walltime_s=1.0,
-            stdout_path=str(directory / "vasp.stdout"),
-            stderr_path=str(directory / "vasp.stderr"),
-        )
+        return _fake_successful_vasp_process(directory)
 
     monkeypatch.setattr(tower_vasp_worker, "run_vasp_single_point", fake_runner)
     monkeypatch.setattr(
@@ -244,6 +255,132 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     artifact = campaign / result["artifact_path"]
     assert (artifact / "OUTCAR.gz").is_file()
     assert not (artifact / "POTCAR").exists()
+
+
+def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -> None:
+    """공개 generic bundle이 실제 worker 입력·결과 저장까지 이어짐을 고정한다."""
+
+    campaign_config = tmp_path / "campaign.yaml"
+    write_atomic_yaml(
+        campaign_config,
+        {
+            "schema_version": 1,
+            "campaign_id": "generic-worker-test",
+            "calculation_type": "vasp_single_point",
+            "method_id": "oc20-d3",
+            "vasp_protocol_id": "oc20-rpbe-d3-static-v1",
+            "storage": {"prepared_structures_per_part": 1},
+        },
+        replace_existing=False,
+    )
+    atoms = Atoms(
+        ["O", "Cu", "H"],
+        positions=[[0.2, 0.3, 2.0], [1.2, 1.3, 2.0], [0.8, 0.9, 3.4]],
+        # a/b를 바꾼 left-handed source라 prepare가 실제 (1,0,2) 순열을 만듭니다.
+        cell=[[0.0, 4.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
+        pbc=[True, True, False],
+        tags=[1, 1, 2],
+    )
+    atoms.new_array("atom_index", np.arange(len(atoms), dtype=np.int32))
+    frame_id = "generic-structure-1"
+    monkeypatch.setattr(
+        single_point_module,
+        "read_clean_arcas_git_identity",
+        lambda _root: {
+            "commit": "1" * 40,
+            "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+            "branch": "main",
+            "worktree_clean": True,
+        },
+    )
+    bundle = create_tower_vasp_single_point_bundle(
+        [AtomicStructure(atoms, structure_id=frame_id)],
+        campaign_config_path=campaign_config,
+        output_tgz=tmp_path / "generic-worker.tgz",
+    )
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    campaign = extract_nurion_bundle(bundle, extracted)
+    repository = VaspValidationRepository.open_existing(campaign)
+    config = TowerVaspConfig.from_yaml_paths(
+        campaign_config_path=campaign / "configs/campaign.yaml",
+        nurion_config_path=campaign / "configs/nurion_template.yaml",
+        vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
+        method_registry_path=campaign / "configs/calculation_methods.yaml",
+    )
+    task = repository.read_tasks().to_pylist()[0]
+    prepared = repository.read_prepared_structures().to_pylist()[0]
+    assert prepared["source_to_calculation_cell_basis_permutation"] == [1, 0, 2]
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+    )
+    queue.register(
+        [
+            TowerVaspTaskReference(
+                task_id=task["task_id"],
+                frame_id=task["frame_id"],
+                vasp_protocol_id=task["vasp_protocol_id"],
+                attempt=task["attempt"],
+                input_part_reference=task["input_part_reference"],
+            )
+        ]
+    )
+
+    potcar_root = tmp_path / "generic-potcars"
+    for variant in ("Cu", "H", "O"):
+        _fake_potcar(potcar_root, variant)
+    write_atomic_yaml(
+        campaign / "provenance/potcar_snapshot.yaml",
+        build_potcar_snapshot(
+            ["O", "Cu", "H"],
+            config.vasp_protocol,
+            potcar_root=potcar_root,
+        ),
+        replace_existing=False,
+    )
+    write_atomic_yaml(
+        campaign / "provenance/runtime_snapshot.yaml",
+        {
+            "schema_version": 2,
+            "mpi_launcher": "/usr/bin/true",
+            "vasp_binaries": {
+                "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
+                "gamma": {"path": "/usr/bin/false", "sha256": "1" * 64},
+            },
+            "potcar_root": str(potcar_root),
+            "arcas_source_directory": str(tmp_path / "source"),
+            "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "run_vasp_single_point",
+        lambda _command, directory, **_kwargs: _fake_successful_vasp_process(
+            directory
+        ),
+    )
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "verify_arcas_source_snapshot",
+        lambda _path: {},
+    )
+    monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "4")
+    monkeypatch.delenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", raising=False)
+
+    tower_vasp_worker.run_tower_vasp_worker(campaign, "generic-worker", config)
+
+    assert queue.counts() == {
+        "pending": 0,
+        "claimed": 0,
+        "done": 1,
+        "failed": 0,
+        "total": 1,
+    }
+    result = repository.read_vasp_results().to_pylist()[0]
+    assert result["source_to_comparison_cell_basis_permutation"] == [1, 0, 2]
+    assert repository.read_failures().num_rows == 0
 
 
 def _input_record(is_gamma_only: bool) -> VaspInputRecord:

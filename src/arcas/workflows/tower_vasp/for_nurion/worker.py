@@ -21,6 +21,7 @@ from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import (
     VaspValidationRepository,
+    source_to_vasp_cell_basis_permutation_from_prepared_row,
     structure_from_prepared_frame_row,
 )
 from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
@@ -362,8 +363,10 @@ def _run_claimed_task(
             config.vasp_protocol,
             potcar_root=str(runtime_snapshot["potcar_root"]),
             potcar_snapshot=potcar_snapshot,
-            source_to_comparison_cell_basis_permutation=tuple(
-                int(value) for value in row["source_to_comparison_cell_basis_permutation"]
+            # 기존 공개 VASP API는 comparison이라는 이름을 유지하지만, 실제 값은
+            # storage가 입력 계보별 필드명을 해석해 돌려준 source→VASP cell 순열입니다.
+            source_to_comparison_cell_basis_permutation=(
+                source_to_vasp_cell_basis_permutation_from_prepared_row(row)
             ),
         )
     except Exception as exc:

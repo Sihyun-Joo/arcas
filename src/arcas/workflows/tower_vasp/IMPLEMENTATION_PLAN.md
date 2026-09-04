@@ -1,5 +1,26 @@
 # ARCAS Tower VASP 구현 현황과 실행 계약
 
+## 2026-09-04 generic single-point worker 입력 계약 보강
+
+흡착에너지 파일럿 50건은 controller·queue·finalize까지 정상 작동했지만, VASP 입력 작성
+전에 모두 `source_to_comparison_cell_basis_permutation` 열을 찾지 못해 실패했다. 기존
+energy-force prepared row는 비교 목적을 드러내는 `source_to_comparison...`을 쓰고, 새
+generic prepared row는 출처 독립 계산 의미의 `source_to_calculation...`을 쓰는데 worker가
+전자의 이름을 직접 알고 있었던 것이 원인이다. VASP 실행이나 물리 protocol의 문제는 아니며
+실제 VASP process는 시작되지 않았다.
+
+두 prepared schema의 저장 용어는 각각의 문맥을 보존한다. 대신 storage의
+`source_to_vasp_cell_basis_permutation_from_prepared_row`가 두 입력 이름을 실제 VASP cell로
+가는 하나의 순열로 변환하고, worker는 이 공통 값만 사용한다. 기존 공개 VASP 입력 API와
+`VASP_RESULT_SCHEMA` v3의 comparison 이름은 과거 energy-force 결과 호환을 위해 바꾸지
+않는다. 입력 필드가 없거나 두 개가 동시에 있으면 추측하지 않고 즉시 거부한다.
+
+재발 방지는 공개 generic bundle 생성부터 압축 해제, queue claim, worker 입력 작성, fake VASP
+parse, 결과 저장, queue done까지 이어지는 회귀 시험으로 고정한다. identity 순열만으로 생길 수
+있는 허위 통과를 막기 위해 실제 left-handed source에서 나온 `(1, 0, 2)` 순열이 raw result까지
+보존되는지도 확인한다. 기존 energy-force worker 시험도 함께 유지한다. 이 수정은
+controller·queue·heartbeat·lease 및 INCAR/KPOINTS/POTCAR를 변경하지 않는다.
+
 ## 2026-08-16 v5 복구·운영 안전 계약
 
 이 절이 아래 v4 및 v2 기록보다 우선합니다. v4 Production은 VASP 계산 자체는

@@ -371,6 +371,44 @@ def structure_from_prepared_frame_row(row: Mapping[str, Any]):
     return AtomicStructure(atoms, structure_id=str(row["frame_id"]))
 
 
+def source_to_vasp_cell_basis_permutation_from_prepared_row(
+    row: Mapping[str, Any],
+) -> tuple[int, ...]:
+    """서로 다른 prepared-row 용어를 공통 VASP cell 순열로 해석한다.
+
+    입력값
+    ------
+    row
+        기존 energy-force의 comparison-cell row 또는 출처 독립 single-point의
+        calculation-cell row입니다.
+
+    기능
+    ----
+    두 입력 계보가 의도적으로 사용하는 서로 다른 저장 필드명을 storage 경계에서만
+    해석합니다. worker가 각 Parquet schema의 이름을 직접 알지 않게 해야 새 구조 출처를
+    추가해도 누리온 실행 코드를 다시 분기하지 않기 때문입니다.
+
+    반환값
+    ------
+    source cell에서 실제 VASP 입력 cell로 가는 basis 순열입니다.
+
+    오류
+    ----
+    지원 필드가 없거나 둘 다 존재하면 입력 계보를 모호하게 추측하지 않고 중단합니다.
+    순열 값 자체의 허용 범위는 VASP 입력 작성 함수가 한 곳에서 검증합니다.
+    """
+
+    comparison_key = "source_to_comparison_cell_basis_permutation"
+    calculation_key = "source_to_calculation_cell_basis_permutation"
+    present = [key for key in (comparison_key, calculation_key) if key in row]
+    if len(present) != 1:
+        raise ValueError(
+            "prepared row must contain exactly one source-to-cell basis "
+            f"permutation field; found={present}"
+        )
+    return tuple(int(value) for value in row[present[0]])
+
+
 class VaspValidationRepository:
     """Tower VASP campaign의 상대경로, schema와 append-only part 쓰기를 소유한다."""
 
