@@ -1,14 +1,15 @@
 anomalies:
-  # 최종 property_adsorption DB label을 재현하는 판정값입니다.
-  # 함수 내부의 오래된 default가 아니라 실제 저장 label의 경계를 따릅니다.
+  # code 1의 기존 초기 결합/해리 기준은 유지합니다.
   initial_bond_cutoff_multiplier: 1.25
   # 원본 HDF5 label과 재이완/OOH 재구축 경로가 공통으로 사용한 값입니다.
   # 일부 과거 campaign manifest의 1.6은 최종 DB label 기준이 아닙니다.
   dissociation_break_multiplier: 1.5
-  desorption_height_A: 1.5
+  # code 2: tag 2 ↔ tag 0/1의 모든 거리/공유결합 반지름 합이 이 값 이상이면 탈착.
+  # 무차원 배율이며 a/b 최소 이미지 거리만 사용합니다. 추가 접촉 여유 거리는 없습니다.
+  desorption_contact_multiplier: 1.5
   intercalation_depth_A: 0.8
 
-  # code 4(surface reconstruction)는 fairchem DetectTrajAnomaly 규칙을 따릅니다.
+  # 아래 두 값은 code 4(surface reconstruction) 전용이며 탈착에는 사용하지 않습니다.
   # normal cutoff와 1.5배 cutoff의 양쪽 연결성 차이를 검사합니다.
   surface_reconstruction_cutoff_multiplier: 1.5
   neighborlist_skin_A: 0.3

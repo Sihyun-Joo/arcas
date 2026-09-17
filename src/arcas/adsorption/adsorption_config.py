@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
+from math import isfinite
+from numbers import Real
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -248,17 +250,18 @@ class AdsorptionValidationConfig:
 class AdsorptionAnomalyConfig:
     """흡착 relaxation 뒤의 anomaly 판정에 쓰는 읽기 전용 설정.
 
-    앞의 네 값은 legacy production DB의 code 1–3을 재현합니다. 뒤의 두 값은
-    fairchem의 surface reconstruction(code 4) 연결성 판정을 명시적으로 고정합니다.
-    길이 단위는 Å이고 ``*_multiplier``는 무차원입니다.
+    code 2는 거리/공유결합 반지름 합을 사용하며 ``*_multiplier``는 무차원입니다.
+    구 ``desorption_height_A``는 과거 구조 복원용으로만 보존합니다. 이 값이 있는
+    설정으로 새 판정을 실행하지 않아 과거의 Å 값을 배율로 오해하는 일을 막습니다.
     """
 
     initial_bond_cutoff_multiplier: float
     dissociation_break_multiplier: float
-    desorption_height_A: float
+    desorption_contact_multiplier: float | None
     intercalation_depth_A: float
     surface_reconstruction_cutoff_multiplier: float
     neighborlist_skin_A: float
+    desorption_height_A: float | None = None
 
     @classmethod
     def from_yaml(
@@ -278,36 +281,65 @@ class AdsorptionAnomalyConfig:
             if path is None
             else Path(path)
         )
-        values = _yaml_section(source, "anomalies")
-        return cls(
-            initial_bond_cutoff_multiplier=float(
-                values["initial_bond_cutoff_multiplier"]
-            ),
-            dissociation_break_multiplier=float(
-                values["dissociation_break_multiplier"]
-            ),
-            desorption_height_A=float(values["desorption_height_A"]),
-            intercalation_depth_A=float(values["intercalation_depth_A"]),
-            surface_reconstruction_cutoff_multiplier=float(
-                values["surface_reconstruction_cutoff_multiplier"]
-            ),
-            neighborlist_skin_A=float(values["neighborlist_skin_A"]),
-        )
+        return cls.from_dict(_yaml_section(source, "anomalies"))
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> "AdsorptionAnomalyConfig":
+        """YAML/snapshot의 신·구 필드를 구분한다. 수치 검증은 생성자에만 맡긴다."""
+
+        data = dict(values)
+        current = "desorption_contact_multiplier" in data
+        legacy = "desorption_height_A" in data
+        if current == legacy:
+            raise ValueError(
+                "provide desorption_contact_multiplier or archival desorption_height_A, "
+                "not both or neither"
+            )
+        if legacy:
+            data["desorption_contact_multiplier"] = None
+        required = {field.name for field in fields(cls)} - {"desorption_height_A"}
+        missing = sorted(required.difference(data))
+        if missing:
+            raise ValueError(f"missing adsorption anomaly fields: {missing}")
+        return cls(**data)
 
     def __post_init__(self) -> None:
         """거리와 multiplier가 물리적으로 사용할 수 있는 범위인지 검사한다."""
 
-        positive = (
-            self.initial_bond_cutoff_multiplier,
-            self.dissociation_break_multiplier,
-            self.desorption_height_A,
-            self.intercalation_depth_A,
-            self.surface_reconstruction_cutoff_multiplier,
-        )
-        if min(positive) <= 0.0:
-            raise ValueError("adsorption anomaly thresholds must be positive")
-        if self.neighborlist_skin_A < 0.0:
-            raise ValueError("neighborlist_skin_A cannot be negative")
+        if (self.desorption_contact_multiplier is None) == (
+            self.desorption_height_A is None
+        ):
+            raise ValueError(
+                "exactly one of desorption_contact_multiplier and archival "
+                "desorption_height_A must have a value"
+            )
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if value is None and field.name in {
+                "desorption_contact_multiplier", "desorption_height_A"
+            }:
+                continue  # 위에서 검사한 사용하지 않는 신·구 탈착 필드만 비어 있을 수 있다.
+            if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value):
+                raise ValueError(f"{field.name} must be a finite number")
+            if value < 0.0 or (value == 0.0 and field.name != "neighborlist_skin_A"):
+                raise ValueError(f"{field.name} is outside its allowed range")
+
+    def require_contact_multiplier(self) -> float:
+        """읽기는 허용한 구설정이 새 평가에 조용히 적용되는 것을 차단한다."""
+
+        if self.desorption_contact_multiplier is None:
+            raise ValueError(
+                "desorption_height_A is archival only; supply an explicit "
+                "desorption_contact_multiplier for a new evaluation"
+            )
+        return float(self.desorption_contact_multiplier)
+
+    def to_dict(self) -> dict[str, Any]:
+        """사용한 탈착 필드만 기록해 높이 값과 무차원 배율이 섞이지 않게 한다."""
+
+        return {
+            name: float(value) for name, value in asdict(self).items() if value is not None
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,7 +350,7 @@ class AdsorptionConfig:
     placement: PlacementConfig
     sampling: SamplingConfig
     validation: AdsorptionValidationConfig
-    anomalies: AdsorptionAnomalyConfig
+    anomalies: AdsorptionAnomalyConfig | None
 
     @classmethod
     def from_yaml(cls, root: str | Path | None = None) -> "AdsorptionConfig":
@@ -348,36 +380,36 @@ class AdsorptionConfig:
     def from_dict(cls, values: Mapping[str, Any]) -> "AdsorptionConfig":
         """manifest의 config snapshot에서 같은 immutable 설정을 복원한다.
 
-        schema v2 manifest에는 anomaly와 SOAP 선택값이 없었습니다. 두 값은 당시 구조
-        좌표 생성에는 관여하지 않았으므로, 오래된 구조를 재생성할 때만 현재 기본값을
-        채워 읽습니다. 새 manifest는 모든 section을 그대로 저장합니다.
+        완전한 snapshot은 현재 YAML 없이 읽습니다. v2에 없던 SOAP 값만 필요한 경우
+        보충하고, 기록되지 않은 anomaly는 None으로 남겨 과거 판정 기준을 추정하지 않습니다.
         """
 
         required = {"sites", "placement", "sampling", "validation"}
         missing = sorted(required.difference(values))
         if missing:
             raise ValueError(f"adsorption config snapshot is missing sections: {missing}")
-        from dataclasses import asdict
-
-        defaults = cls.from_yaml()
-        sampling_values = {
-            **asdict(defaults.sampling),
-            **dict(values["sampling"]),
-        }
-        anomaly_values = dict(
-            values.get("anomalies", asdict(defaults.anomalies))
-        )
+        sampling_values = dict(values["sampling"])
+        if {field.name for field in fields(SamplingConfig)}.difference(sampling_values):
+            sampling_values = {**asdict(SamplingConfig.from_yaml()), **sampling_values}
+        anomaly_values = values.get("anomalies")
         return cls(
             sites=SiteConfig(**dict(values["sites"])),
             placement=PlacementConfig(**dict(values["placement"])),
             sampling=SamplingConfig(**sampling_values),
             validation=AdsorptionValidationConfig(**dict(values["validation"])),
-            anomalies=AdsorptionAnomalyConfig(**anomaly_values),
+            anomalies=(
+                None
+                if anomaly_values is None
+                else AdsorptionAnomalyConfig.from_dict(anomaly_values)
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
         """Parquet metadata에 저장 가능한 plain dictionary snapshot을 반환한다."""
 
-        from dataclasses import asdict
-
-        return asdict(self)
+        result = asdict(self)
+        if self.anomalies is None:
+            result.pop("anomalies")
+        else:
+            result["anomalies"] = self.anomalies.to_dict()
+        return result

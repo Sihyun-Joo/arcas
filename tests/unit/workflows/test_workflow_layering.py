@@ -11,6 +11,8 @@ from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 
 from arcas.adsorption import Adsorbate
+from arcas.adsorption.adsorption_config import AdsorptionConfig
+from arcas.workflows.adsorption_run import store_adsorption_results
 from arcas.calculations import CalculationExecutor, CalculationConfig
 from arcas.storage import PropertyRepository
 from arcas.structures import Bulk, CellType, Slab
@@ -400,7 +402,7 @@ def tagged_slab() -> Slab:
 
 
 def test_adsorption_workflow_reuses_one_clean_slab_energy(
-    tagged_slab, executor
+    tagged_slab, executor, tmp_path
 ) -> None:
     """clean Slab 에너지는 legacy처럼 single-point 1회로 구해 전 configuration이 재사용한다."""
 
@@ -408,11 +410,14 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
         Atoms("O", positions=[[0.0, 0.0, 0.0]]),
         binding_indices=(0,),
         smiles="*O",
+        adsorbate_id=0,  # property 저장에 필요한 영속 configuration ID를 생성한다.
     )
     clean = prepare_clean_slab_reference(tagged_slab, executor=executor)
     assert clean.energy_eV == pytest.approx(-10.0 * len(tagged_slab.to_atoms()) + 5.0)
     assert clean.relaxed_atoms is None  # 기본값은 legacy와 같이 relaxation 없음
 
+    config = AdsorptionConfig.from_yaml()
+    config = replace(config, anomalies=replace(config.anomalies, desorption_contact_multiplier=1.6))
     result = run_adsorption(
         tagged_slab,
         adsorbate,
@@ -422,6 +427,7 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
         base_seed=2026,
         adsorbate_label="O",
         clean_slab=clean,
+        adsorption_config=config,
     )
 
     assert result.surface_id == "test-cu_h1k1l1_t1"
@@ -439,6 +445,35 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
             - result.adsorbate_reference_energy_eV
         )
         assert record.evaluation.adsorption_energy_eV == pytest.approx(expected)
+
+    import pyarrow.parquet as pq
+    import yaml
+    repository = PropertyRepository(tmp_path / "adsorption-properties", create=True)
+    options = dict(property_repository=repository, bulk_id="test-cu", miller="(1,1,1)",
+                   adsorbates={"O": adsorbate}, method_id="oc20", adsorbate_reference_set_id="test-refs")
+    store_adsorption_results([result], part_name="settings", **options)
+    table = pq.read_table(repository.stage_parts("adsorption")[0])
+    metadata = table.schema.metadata
+    assert yaml.safe_load(metadata[b"arcas_adsorption_anomaly_config_yaml"])["desorption_contact_multiplier"] == 1.6
+    assert metadata[b"arcas_desorption_rule"] == b"covalent_contact_v1"
+    assert metadata[b"arcas_ase_version"]
+    assert "desorption_contact_multiplier" not in table.column_names
+    other = replace(result, anomaly_config=replace(result.anomaly_config, desorption_contact_multiplier=1.5))
+    with pytest.raises(ValueError, match="separate property parts"):
+        store_adsorption_results([result, other], part_name="mixed", **options)
+    assert len(repository.stage_parts("adsorption")) == 1
+
+
+def test_archival_config_is_rejected_before_relaxation(tagged_slab, executor, monkeypatch) -> None:
+    config = AdsorptionConfig.from_yaml()
+    adsorbate = Adsorbate(Atoms("O"), binding_indices=(0,), smiles="*O")
+    def forbidden(*args, **kwargs):
+        pytest.fail("archival config must be rejected before calculation")
+    monkeypatch.setattr(executor, "relaxation", forbidden)
+    for anomalies in (None, replace(config.anomalies, desorption_contact_multiplier=None, desorption_height_A=1.5)):
+        with pytest.raises(ValueError, match="archival"):
+            run_adsorption(tagged_slab, adsorbate, executor=executor, n_heuristic=1, n_random=1,
+                           base_seed=2026, adsorbate_label="O", adsorption_config=replace(config, anomalies=anomalies))
 
 
 def test_adsorption_best_excludes_anomalies(tagged_slab, executor) -> None:

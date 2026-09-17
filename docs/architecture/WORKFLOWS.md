@@ -130,6 +130,16 @@ mobility가 다른 `CleanSlabReference`를 넘기면 오류를 낸다. `E_slab`�
 
 ### ARCAS가 더한 것
 
+- 탈착(code 2)은 `adsorption/anomalies.py`의 공통 접촉 기준을 사용한다.
+  YAML `desorption_contact_multiplier`(기본 1.5), tag 2 ↔ tag 0/1 전체 쌍,
+  a/b MIC·c 비주기이며 skin은 사용하지 않는다. Tower energy-force frame 선별도 같은
+  함수를 사용한다. 해리·삽입·재구성과 best의 수렴 정책은 변경하지 않았다.
+- `AdsorptionRunResult.anomaly_config`는 실제 사용한 frozen 설정이다.
+  `store_adsorption_results()`는 이를 규칙 ID·ASE 버전과 함께 property part metadata에
+  기록한다. 설정이 없는 결과나 다른 설정끼리의 혼합 저장은 오류이며, 직접 row API를
+  사용하는 호출자는 설정 provenance를 별도로 보관해야 한다.
+  `read_stage()`로 합친 표에는 특정 part의 설정을 표시하지 않는다. 실제 설정은 개별
+  Parquet part metadata에서 조회한다.
 - clean slab을 relaxation한 경우 그 최종 구조를 anomaly code 4(surface reconstruction)의
   reference로도 사용한다. legacy에는 code 4 자체가 없었다.
 

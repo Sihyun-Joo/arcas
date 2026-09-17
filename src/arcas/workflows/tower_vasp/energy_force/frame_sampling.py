@@ -265,6 +265,7 @@ def select_energy_force_frames(
     PCG64가 아니거나 모든 row-group을 소진해도 정상·고유 surface가 부족하면 오류를 냅니다.
     """
 
+    anomaly_config.require_contact_multiplier()
     if not isinstance(repository, AdsorptionTrajectoryRepository):
         # 인공 repository를 쓰는 단위시험도 같은 public contract를 제공하면 됩니다.
         required = (

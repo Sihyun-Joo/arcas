@@ -57,8 +57,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
-from ase import Atoms
+import yaml
+from ase import Atoms, __version__ as ase_version
 
+from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
+from arcas.adsorption.anomalies import DESORPTION_RULE
 from arcas.adsorption.adsorbate import Adsorbate
 from arcas.storage.adsorbate_reference_repository import (
     AdsorbateReferenceEnergyRepository,
@@ -146,6 +149,8 @@ class AdsorptionRunResult:
     n_heuristic_candidates: int
     n_random_candidates: int
     failures: tuple[tuple[str, str], ...]
+    # 같은 relaxation 설정이라도 anomaly 배율이 다르면 best가 달라지므로 별도로 보존한다.
+    anomaly_config: AdsorptionAnomalyConfig | None = None
 
     @property
     def n_anomalous(self) -> int:
@@ -348,6 +353,11 @@ def run_adsorption(
         )
 
     config = adsorption_config or AdsorptionConfig.from_yaml()
+    if config.anomalies is None:
+        raise ValueError(
+            "archival snapshot has no anomaly settings; supply explicit settings for evaluation"
+        )
+    config.anomalies.require_contact_multiplier()
     references = reference_repository or AdsorbateReferenceEnergyRepository()
     reference = references.get_for_method(executor.method, adsorbate)
     prefix = case_id_prefix or adsorbate_label
@@ -453,6 +463,7 @@ def run_adsorption(
         n_heuristic_candidates=int(selection.n_heuristic_candidates),
         n_random_candidates=int(selection.n_random_candidates),
         failures=tuple(failures),
+        anomaly_config=config.anomalies,
     )
 
 
@@ -520,10 +531,23 @@ def store_adsorption_results(
     adsorbate_reference_set_id: str,
     pbc_convention: str = LEGACY_MIXED_PBC,
 ) -> int:
-    """여러 흡착종 결과를 한 property part로 모아 저장하고 row 수를 반환한다."""
+    """같은 anomaly 설정의 결과를 한 property part로 저장하고 row 수를 반환한다.
+
+    실제 사용한 설정·규칙 ID·ASE 버전은 part metadata에 함께 기록합니다. 설정이
+    없거나 서로 다른 결과를 섞으면 ValueError를 내며, 기존 part는 덮어쓰지 않습니다.
+    """
 
     rows: list[dict[str, object]] = []
+    anomaly_config: AdsorptionAnomalyConfig | None = None
     for result in results:
+        if not result.configurations:
+            continue
+        if result.anomaly_config is None:
+            raise ValueError("adsorption results lack the anomaly settings used for evaluation")
+        result.anomaly_config.require_contact_multiplier()
+        if anomaly_config is not None and result.anomaly_config != anomaly_config:
+            raise ValueError("different anomaly settings must be stored in separate property parts")
+        anomaly_config = result.anomaly_config
         rows.extend(
             build_adsorption_rows(
                 result,
@@ -537,5 +561,17 @@ def store_adsorption_results(
         )
     if not rows:
         return 0
-    property_repository.write_stage("adsorption", part_name, rows)
+    # 같은 part의 모든 행에 실제 적용한 설정을 원자적으로 저장하며 컬럼은 늘리지 않는다.
+    property_repository.write_stage(
+        "adsorption",
+        part_name,
+        rows,
+        metadata={
+            b"arcas_adsorption_anomaly_config_yaml": yaml.safe_dump(
+                anomaly_config.to_dict(), sort_keys=True, allow_unicode=True
+            ).encode("utf-8"),
+            b"arcas_desorption_rule": DESORPTION_RULE.encode("ascii"),
+            b"arcas_ase_version": ase_version.encode("ascii"),
+        },
+    )
     return len(rows)

@@ -306,6 +306,8 @@ class PropertyRepository:
         stage: str,
         part_name: str,
         rows: Sequence[Mapping[str, Any]],
+        *,
+        metadata: Mapping[bytes, bytes] | None = None,
     ) -> Path:
         """stage 하나에 새 part를 원자적으로 추가한다.
 
@@ -317,6 +319,9 @@ class PropertyRepository:
             ``part-<이름>.parquet``의 이름 부분. 같은 이름이 있으면 오류를 낸다.
         rows
             해당 stage schema의 컬럼을 가진 dictionary 목록.
+        metadata
+            workflow가 제공하는 실행 설정 기록. storage는 물리적 의미를 해석하지 않고
+            같은 part에 함께 저장하여 데이터와 설정이 따로 commit되는 일을 막습니다.
 
         반환값
         ------
@@ -347,18 +352,22 @@ class PropertyRepository:
         if len(set(keys)) != len(keys):
             raise ValueError(f"{stage} part contains duplicate {key} values")
 
-        table = pa.Table.from_pylist(prepared, schema=schema)
+        table = pa.Table.from_pylist(prepared, schema=schema.with_metadata(metadata))
         return write_part(table, directory, part_name)
 
     # ------------------------------------------------------------------ 읽기
 
     def read_stage(self, stage: str) -> pa.Table:
-        """stage의 모든 part를 하나의 Table로 읽는다. 비어 있으면 빈 Table이다."""
+        """stage 행을 합쳐 읽는다. 개별 실행 metadata는 각 part에서 조회한다.
+
+        Arrow concat은 첫 part의 metadata를 전체 결과에 붙이므로 이를 제거합니다.
+        배율이 다른 part들을 합친 표가 첫 배율로 평가된 것처럼 보이면 안 됩니다.
+        """
 
         schema = _STAGE_SCHEMAS[stage]() if stage in _STAGE_SCHEMAS else None
         if schema is None:
             raise ValueError(f"unknown property stage: {stage!r}")
-        return read_dataset(self.stage_dir(stage), schema=schema)
+        return read_dataset(self.stage_dir(stage), schema=schema).replace_schema_metadata(None)
 
     def coverage(self) -> dict[str, StageCoverage]:
         """stage별 행 수, 고유 key 수, part 수를 요약한다."""

@@ -40,6 +40,23 @@ def repository(tmp_path) -> PropertyRepository:
     return repo
 
 
+def test_part_metadata_is_not_misrepresented_as_merged_stage_metadata(tmp_path) -> None:
+    """다른 실행을 합친 표에 한 part의 설정을 전체 설정처럼 붙이지 않는다."""
+
+    import pyarrow.parquet as pq
+
+    repository = PropertyRepository(tmp_path / "properties", create=True)
+    for index, setting in enumerate((b"first-settings", b"second-settings"), start=1):
+        path = repository.write_stage(
+            "surface_energy",
+            f"p{index:04d}",
+            [_surface_energy_row(f"mp-1_h1k1l1_t{index}", index, 4.2)],
+            metadata={b"test_run_settings": setting},
+        )
+        assert pq.read_schema(path).metadata[b"test_run_settings"] == setting
+    assert repository.read_stage("surface_energy").schema.metadata is None
+
+
 def test_missing_stage_columns_become_null_until_filled(repository) -> None:
     """뒤 stage가 없으면 join miss로 자동 null이 되고, 채우면 그대로 나타난다."""
 

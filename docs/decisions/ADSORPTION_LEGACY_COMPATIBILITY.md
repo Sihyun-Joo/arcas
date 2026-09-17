@@ -42,7 +42,7 @@ ARCAS 문서에 사실처럼 기록하지 않습니다.
 | code | 이름 | `property_adsorption` / ARCAS 기본 규칙 | 계보 차이 |
 |---:|---|---|---|
 | 1 | dissociated | 초기 adsorbate 원자쌍의 직접 거리가 `1.25 × covalent-radius 합`보다 작아 bond였고, 최종 거리가 `1.5 × 합`보다 크면 해리 | `adslab_v1` 함수 default는 2.0이며 일부 LeMAT D3 campaign manifest와 문서에는 1.6이 남아 있음. 최종 property label과 replacement 경로는 1.5 |
-| 2 | desorbed | 모든 tag=2 원자가 최종 최상단 tag=1보다 1.5 Å 초과 위 | legacy height 규칙 그대로. fairchem의 bond-connectivity desorption은 사용하지 않음 |
+| 2 | desorbed | 최종 tag 2 ↔ tag 0/1 전체 원자쌍의 최소 `거리/(공유결합 반지름 합)`이 설정 배율(기본 1.5) 이상 | 2026-09-10 접촉 방식으로 변경. a/b MIC, c 비주기. skin 없음 |
 | 3 | intercalated | 최하단 tag=2가 최하단 tag=1보다 0.8 Å 초과 아래 | legacy height 규칙 그대로. fairchem의 “tag=0과 이웃” 규칙은 사용하지 않음 |
 | 4 | surface reconstructed | 최종 adslab의 tag 0/1 연결성과 clean slab reference 연결성을 ASE natural cutoff로 비교. normal cutoff와 1.5배 cushion을 양방향 비교 | legacy DB에는 없음. fairchem 규칙을 ARCAS가 추가 |
 
@@ -63,6 +63,26 @@ fallback으로 사용하고, 어느 reference를 썼는지 결과에 기록합�
 
 수치값은 `configs/adsorption/anomalies.yaml`에서 수정할 수 있고 실행 시작 때 읽은
 immutable `AdsorptionConfig.anomalies`를 전체 campaign에 전달합니다.
+
+### 2026-09-10 탈착 기준 변경
+
+§1의 높이 기준은 과거 계보이며 현재 code 2에는 적용하지 않습니다. 새
+`desorption_contact_multiplier`는 무차원입니다. 어느 흡착 원자든 slab 원자와
+설정 배율보다 작은 거리 비율로 접촉하면 비탈착이며, 경계값과 같으면 탈착입니다.
+H/O/OH/OOH에 같은 규칙을 쓰고 기존 code 4용 `neighborlist_skin_A`는 여기에 적용하지 않습니다.
+해리 1.25/1.5, 삽입, 표면 재구성 검사식과 best 선택의 수렴 정책은 유지합니다.
+
+구 높이 설정은 과거 manifest의 조회·구조 복원을 위해 보존하지만 새로운 평가에는 사용할 수
+없습니다. 완전한 snapshot은 현재 YAML 없이 복원하고, anomaly 기록이 없는 v2는 None으로
+남깁니다. 구 기준 자체의 재실행은 당시 코드·설정에서 수행하며 새 코드에는 높이 모드를
+추가하지 않습니다. 새 평가에는 명시적으로 새 설정을 제공해야 합니다.
+
+일반 흡착 결과를 `store_adsorption_results()`로 저장하면 실제 anomaly 설정,
+`covalent_contact_v1` 규칙 ID, ASE 버전이 Parquet part metadata에 같이 기록됩니다.
+동일 part에 다른 anomaly 설정의 결과를 섞지 않으며 기존 property 컬럼은 유지합니다.
+여러 part를 합친 `read_stage()`의 표에는 첫 part의 설정을 전체 설정처럼 붙이지 않습니다.
+설정 추적은 개별 Parquet part metadata를 기준으로 합니다.
+상세 구현·검증 계약은 [탈착 변경 계획서](ADSORPTION_DESORPTION_UPDATE_PLAN.md)를 참고합니다.
 
 ## 3. PBC 전수 확인
 

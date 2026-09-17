@@ -378,10 +378,6 @@ class AdsorptionManifestRepository:
             raise ValueError(
                 f"unsupported adsorption manifest schema version: {schema_version}"
             )
-        config_values = yaml.safe_load(
-            metadata[b"arcas_adsorption_config_yaml"].decode("utf-8")
-        )
-        config = AdsorptionConfig.from_dict(config_values)
         matches = [
             row
             for row in parquet_file.read().to_pylist()
@@ -393,6 +389,11 @@ class AdsorptionManifestRepository:
             raise ValueError(
                 f"duplicate configuration_id within Parquet part: {configuration_id}"
             )
+        # 조회 대상이 없는 part의 구설정이 다른 configuration 읽기를 막지 않게 한다.
+        config_values = yaml.safe_load(
+            metadata[b"arcas_adsorption_config_yaml"].decode("utf-8")
+        )
+        config = AdsorptionConfig.from_dict(config_values)
         return ManifestEntry(row=matches[0], config=config, part_path=path)
 
     def get(self, configuration_id: str) -> ManifestEntry:

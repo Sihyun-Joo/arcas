@@ -8,9 +8,14 @@ from enum import IntEnum
 import numpy as np
 from ase import Atoms
 from ase.data import covalent_radii
+from ase.geometry import find_mic
 from ase.neighborlist import NeighborList, get_connectivity_matrix, natural_cutoffs
 
 from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
+
+
+# 저장된 code 2가 어느 정의에서 나왔는지 구분하는 규칙 ID. 조절할 물리 상수는 아니다.
+DESORPTION_RULE = "covalent_contact_v1"
 
 
 class AdsorptionAnomalyCode(IntEnum):
@@ -74,7 +79,60 @@ def _validate_inputs(initial_atoms: Atoms, final_atoms: Atoms) -> np.ndarray:
         raise ValueError("adsorption anomaly detection requires tag=1 surface atoms")
     if not np.any(initial_tags == 2):
         raise ValueError("adsorption anomaly detection requires tag=2 adsorbate atoms")
+    if (
+        not np.isfinite(initial_atoms.positions).all()
+        or not np.isfinite(initial_atoms.cell.array).all()
+    ):
+        raise ValueError("initial adsorption geometry must be finite")
     return initial_tags
+
+
+def _minimum_adsorbate_slab_distance_ratio(
+    atoms: Atoms,
+    adsorbate_indices: np.ndarray,
+    slab_indices: np.ndarray,
+) -> float:
+    """최종 흡착종–slab의 최소 거리/공유결합 반지름 합을 무차원으로 반환한다.
+
+    입력값
+    ------
+    atoms, adsorbate_indices, slab_indices
+        tag 계약을 검사한 최종 구조와 흡착종/slab 인덱스입니다.
+
+    기능
+    ----
+    높이나 특정 binding atom만 보면 요철 표면·H 접촉을 놓치므로 모든 쌍을 검사합니다.
+    a/b 격자 방향만 주기적으로 처리하여 진공 너머 c 이미지와의 가짜 접촉을 막습니다.
+    입력 객체를 바꾸지 않으며, 판정 배율이나 NeighborList skin은 사용하지 않습니다.
+
+    반환값
+    ------
+    유한한 최소 거리 비율. 배율과의 비교는 호출하는 공통 anomaly 함수가 담당합니다.
+
+    오류
+    ----
+    유효하지 않은 좌표·cell·반지름은 정상 구조로 분류하지 않고 ValueError를 냅니다.
+    """
+
+    positions = np.asarray(atoms.positions, dtype=float)
+    cell = np.asarray(atoms.cell.array, dtype=float)
+    if not np.isfinite(positions).all() or not np.isfinite(cell).all():
+        raise ValueError("adsorption contact geometry must be finite")
+    if np.linalg.matrix_rank(cell) != 3:
+        raise ValueError("adsorption contact requires a nonsingular slab cell")
+    numbers = atoms.numbers
+    if np.any(numbers <= 0) or np.any(numbers >= len(covalent_radii)):
+        raise ValueError("adsorption contact atomic number is outside the radius table")
+    radii = covalent_radii[numbers]
+    if not np.isfinite(radii).all() or np.any(radii <= 0):
+        raise ValueError("adsorption contact requires positive finite covalent radii")
+    vectors = positions[adsorbate_indices, None, :] - positions[slab_indices][None, :, :]
+    _, distances = find_mic(vectors.reshape(-1, 3), cell, pbc=(True, True, False))
+    radius_sums = radii[adsorbate_indices, None] + radii[slab_indices][None, :]
+    ratios = distances.reshape(radius_sums.shape) / radius_sums
+    if not np.isfinite(ratios).all():
+        raise ValueError("adsorption contact distance ratios must be finite")
+    return float(np.min(ratios))
 
 
 def _adsorbate_bond_changes(
@@ -201,10 +259,14 @@ def assess_adsorption_anomaly(
     """
 
     cfg = config or AdsorptionAnomalyConfig.from_yaml()
+    contact_multiplier = cfg.require_contact_multiplier()
     tags = _validate_inputs(initial_atoms, final_atoms)
     adsorbate_indices = np.flatnonzero(tags == 2)
     surface_indices = np.flatnonzero(tags == 1)
     slab_indices = np.flatnonzero(tags != 2)
+    min_distance_ratio = _minimum_adsorbate_slab_distance_ratio(
+        final_atoms, adsorbate_indices, slab_indices
+    )
 
     initial_bonds, broken_bonds = _adsorbate_bond_changes(
         initial_atoms,
@@ -238,7 +300,7 @@ def assess_adsorption_anomaly(
     detected: list[AdsorptionAnomalyCode] = []
     if broken_bonds > 0:
         detected.append(AdsorptionAnomalyCode.DISSOCIATED)
-    if bool(np.all(adsorbate_z > surface_top + cfg.desorption_height_A)):
+    if min_distance_ratio >= contact_multiplier:
         detected.append(AdsorptionAnomalyCode.DESORBED)
     if float(np.min(adsorbate_z)) < surface_bottom - cfg.intercalation_depth_A:
         detected.append(AdsorptionAnomalyCode.INTERCALATED)

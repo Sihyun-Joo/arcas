@@ -94,8 +94,8 @@ src/arcas/
 | covalent radius collision 회피 | `adsorption/collision.py` | solver 실패와 fallback을 숨기지 않음 |
 | site/angle/z-offset provenance | `AdsorbateSlab` metadata | configuration마다 완전하게 저장 |
 | SOAP configuration dedup | `adsorption/sampling.py` | 후속 기능; 선택 dependency, threshold 기록 |
-| dissociation/desorption/intercalation | `properties/adsorption_energy.py` | simulation과 독립적인 순수 분석 함수 |
-| 최저 유효 adsorption energy | `properties/adsorption_energy.py` | raw config 결과와 derived property 분리 |
+| dissociation/desorption/intercalation/reconstruction | `adsorption/anomalies.py` | 공통 판정 함수. 탈착은 skin 없는 공유결합 반지름 기반 접촉 검사 |
+| 최저 유효 adsorption energy | `adsorption/adsorption_results.py` | anomaly 제외·최저 에너지 선택. 에너지 산술식은 properties에 유지 |
 | surface normal/vacuum/PBC 검증 | `structures/structure_validation.py` | 모든 Slab에 공통 적용 |
 | adsorbate periodic image 검사 | `adsorption/adsorption_validation.py` | adsorption configuration에만 적용 |
 

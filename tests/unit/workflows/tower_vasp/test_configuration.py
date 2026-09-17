@@ -42,6 +42,24 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
         config.energy_force.base_seed = 1  # type: ignore[misc]
 
 
+def test_tower_loads_explicit_contact_yaml_and_preserves_archival_settings(tmp_path) -> None:
+    from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
+    settings = AdsorptionAnomalyConfig.from_yaml().to_dict()
+    settings["desorption_contact_multiplier"] = 1.6
+    path = tmp_path / "anomalies.yaml"
+    write_atomic_yaml(path, {"anomalies": settings}, replace_existing=False)
+    loaded = TowerVaspConfig.from_yaml_paths(anomaly_config_path=path)
+    assert loaded.anomaly.desorption_contact_multiplier == 1.6
+    settings.pop("desorption_contact_multiplier")
+    settings["desorption_height_A"] = 1.7
+    archival_path = tmp_path / "old-anomalies.yaml"
+    write_atomic_yaml(archival_path, {"anomalies": settings}, replace_existing=False)
+    archived = TowerVaspConfig.from_yaml_paths(anomaly_config_path=archival_path)
+    assert archived.anomaly.to_dict() == settings
+    with pytest.raises(ValueError, match="archival only"):
+        archived.anomaly.require_contact_multiplier()
+
+
 def test_config_snapshots_are_plain_independent_copies() -> None:
     """manifest용 dictionary를 바꿔도 실행 중 root config는 바뀌지 않는다."""
 

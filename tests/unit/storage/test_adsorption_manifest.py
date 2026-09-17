@@ -4,6 +4,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import pyarrow as pa
+import pyarrow.parquet as pq
+import yaml
 from ase import Atoms
 from ase.build import fcc111
 
@@ -147,3 +150,65 @@ def test_manifest_preserves_failed_configuration_without_structure(tmp_path) -> 
             adsorbate_asset_id="test-adsorbates",
             adsorbate_asset_sha256="test-sha256",
         )
+
+
+@pytest.mark.parametrize("legacy_kind", ["height", "missing_anomaly"])
+def test_old_and_new_parts_are_readable_and_old_structures_rebuild(tmp_path, legacy_kind) -> None:
+    """탈착 설정 변경이 과거 구조 복원이나 같은 dataset의 신규 ID 조회를 막지 않는다."""
+
+    slab, adsorbate, config = _persistent_inputs()
+    results = list(sample_adsorbate_slabs(slab, adsorbate, mode="random_delaunay", base_seed=2026, config=config))
+    repository = AdsorptionManifestRepository(tmp_path / "manifest", create=True)
+    path = repository.write_batch("a-old", results, slab=slab, adsorbate=adsorbate, config=config,
+                                  adsorbate_asset_id="test-adsorbates", adsorbate_asset_sha256="test-sha256")
+    table = pq.read_table(path)
+    original_id = results[0].configuration_id
+    new_rows = table.to_pylist()
+    new_id = original_id + "-new"
+    new_rows[0]["configuration_id"] = new_id
+    pq.write_table(pa.Table.from_pylist(new_rows, schema=table.schema), path.parent / "part-z-new.parquet")
+    snapshot = config.to_dict()
+    if legacy_kind == "height":
+        snapshot["anomalies"].pop("desorption_contact_multiplier")
+        snapshot["anomalies"]["desorption_height_A"] = 1.7
+    else:
+        snapshot.pop("anomalies")
+        snapshot["sampling"] = {
+            key: snapshot["sampling"][key]
+            for key in ("num_random_sites", "num_augmentations_per_site")
+        }
+    metadata = {**table.schema.metadata, b"arcas_adsorption_config_yaml": yaml.safe_dump(snapshot).encode()}
+    if legacy_kind == "missing_anomaly":
+        metadata[b"arcas_manifest_schema_version"] = b"2"
+        table = table.set_column(
+            table.schema.get_field_index("schema_version"), table.schema.field("schema_version"),
+            pa.array([2] * table.num_rows, type=pa.int16()),
+        )
+    pq.write_table(table.replace_schema_metadata(metadata), path)
+
+    assert repository.get(new_id).config == config
+    entry = repository.get(original_id)
+    if legacy_kind == "height":
+        assert entry.config.to_dict() == snapshot
+    else:
+        assert entry.config.anomalies is None
+        assert entry.config.sampling == config.sampling
+    rebuilt = repository.rebuild(original_id, slab=slab, adsorbate=adsorbate,
+                                 adsorbate_asset_id="test-adsorbates", adsorbate_asset_sha256="test-sha256")
+    assert np.array_equal(rebuilt.to_atoms().positions, results[0].adsorbate_slab.to_atoms().positions)
+
+
+def test_unrelated_part_does_not_parse_its_anomaly_settings(tmp_path) -> None:
+    """조회 대상이 없는 part의 설정 오류까지 전파하지 않는다."""
+
+    slab, adsorbate, config = _persistent_inputs()
+    results = list(sample_adsorbate_slabs(slab, adsorbate, mode="random_delaunay", base_seed=2026, config=config))
+    repository = AdsorptionManifestRepository(tmp_path / "manifest", create=True)
+    path = repository.write_batch("bad-settings", results, slab=slab, adsorbate=adsorbate, config=config,
+                                  adsorbate_asset_id="test-adsorbates", adsorbate_asset_sha256="test-sha256")
+    table = pq.read_table(path)
+    pq.write_table(table.replace_schema_metadata({**table.schema.metadata, b"arcas_adsorption_config_yaml": b"{}"}), path)
+    with pytest.raises(KeyError, match="unknown"):
+        repository.get("absent-config")
+    with pytest.raises(ValueError, match="missing sections"):
+        repository.get(results[0].configuration_id)

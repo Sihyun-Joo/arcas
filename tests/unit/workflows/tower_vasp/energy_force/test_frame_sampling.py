@@ -4,6 +4,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
+import yaml
 from ase import Atoms
 
 from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
@@ -139,6 +141,32 @@ def _small_config() -> EnergyForceValidationConfig:
         trajectory_paths={"H": Path("fixture.parquet")},
         datapoints_per_adsorbate={"H": 2},
     )
+
+
+def test_yaml_multiplier_changes_frame_selection(tmp_path) -> None:
+    """YAML에서 읽은 배율이 공통 판정을 거쳐 Tower 선별까지 전달된다."""
+
+    settings = AdsorptionAnomalyConfig.from_yaml().to_dict()
+    settings["desorption_contact_multiplier"] = 2.0
+    path = tmp_path / "anomalies.yaml"
+    path.write_text(yaml.safe_dump({"anomalies": settings}), encoding="utf-8")
+    config = _small_config()
+    frames, summary = select_energy_force_frames(
+        _FakeRepository(), config, AdsorptionAnomalyConfig.from_yaml(path),
+        np.random.Generator(np.random.PCG64(config.base_seed)),
+    )
+    assert summary["excluded_anomaly_primary_code_count"]["H"][2] == 0
+    assert summary["selected_normal_points"] == {"H": 2}
+    assert any(frame.surface_id == "surface-0" for frame in frames)
+
+
+def test_archival_settings_rejected_before_reading_candidates() -> None:
+    config = _small_config()
+    archival = replace(AdsorptionAnomalyConfig.from_yaml(),
+                       desorption_contact_multiplier=None, desorption_height_A=1.5)
+    with pytest.raises(ValueError, match="archival only"):
+        select_energy_force_frames(object(), config, archival,
+                                   np.random.Generator(np.random.PCG64(config.base_seed)))
 
 
 def test_sampling_is_reproducible_excludes_anomaly_and_fills_exact_target() -> None:
