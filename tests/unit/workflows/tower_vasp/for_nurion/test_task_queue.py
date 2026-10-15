@@ -384,3 +384,101 @@ def test_result_done_state_crash_window_does_not_requeue_task(tmp_path) -> None:
     ) == ()
     assert queue.counts()["done"] == 1
     assert queue.claim("another-worker") is None
+
+
+def test_recover_expired_skips_claim_finished_after_directory_scan(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """scan 뒤 worker가 mark_done으로 치운 claim은 정상 전이로 보고 건너뛴다.
+
+    v3 SCALAR campaign에서 controller가 이 창에서 FileNotFoundError로 두 번 중단됐다.
+    """
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    queue.register([_task("finished-during-scan")])
+    reference = queue.claim("worker")
+    assert reference is not None
+    original = queue._iter_state_entries
+
+    def finish_before_yield(state: str):
+        # 목록에 올라간 뒤, controller가 그 항목을 만지기 직전에 worker가 완료한다.
+        for path in list(original(state)):
+            if state == "claimed":
+                queue.mark_done(reference, "worker")
+            yield path
+
+    monkeypatch.setattr(queue, "_iter_state_entries", finish_before_yield)
+    assert queue.recover_expired(lease_s=10, maximum_infrastructure_retries=5) == ()
+    counts = queue.counts()
+    assert counts["done"] == 1 and counts["claimed"] == 0 and counts["pending"] == 0
+
+
+def test_recover_expired_tolerates_state_file_moved_before_directory_removed(
+    tmp_path,
+) -> None:
+    """state.yaml만 먼저 옮겨진 claim은 lease 안이면 두고, lease 밖이면 디렉터리만 정리한다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    queue.register([_task("half-moved")])
+    reference = queue.claim("worker")
+    assert reference is not None
+    claim = queue._claim_directory(reference.task_id)
+    # worker의 _move_claim_state 두 단계 사이: state.yaml은 done으로 갔고 디렉터리는 남았다.
+    os.replace(claim / "state.yaml", queue._state_file("done", reference.task_id))
+    directory_mtime = claim.stat().st_mtime
+
+    assert queue.recover_expired(
+        lease_s=10,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=directory_mtime + 1,
+    ) == ()
+    assert claim.is_dir()
+    assert queue.recover_expired(
+        lease_s=10,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=directory_mtime + 11,
+    ) == ()
+    assert not claim.exists()
+    counts = queue.counts()
+    assert counts["done"] == 1 and counts["claimed"] == 0 and counts["pending"] == 0
+
+
+def test_recover_expired_uses_claim_directory_mtime_when_heartbeat_missing(
+    tmp_path,
+) -> None:
+    """heartbeat가 아직 없는 claim은 state 파일 mtime(등록 시각)으로 만료를 판정하지 않는다."""
+
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    queue.register([_task("fresh-no-heartbeat")])
+    reference = queue.claim("worker")
+    assert reference is not None
+    claim = queue._claim_directory(reference.task_id)
+    state_path = claim / "state.yaml"
+    document = yaml.safe_load(state_path.read_text())
+    document.pop("heartbeat_epoch_s")
+    document.pop("claimed_epoch_s")
+    write_atomic_yaml(state_path, document, replace_existing=True)
+    now = claim.stat().st_mtime
+    # claim()의 os.replace 직후처럼 state 파일 mtime만 pending 등록 시각(아주 옛날)이다.
+    os.utime(state_path, (now - 10_000.0, now - 10_000.0))
+
+    assert queue.recover_expired(
+        lease_s=100,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=now + 1,
+    ) == ()
+    assert state_path.is_file()
+    assert queue.counts()["claimed"] == 1

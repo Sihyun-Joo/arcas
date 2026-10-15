@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat as stat_module  # Path.stat() 과 이름이 겹치지 않도록 별칭
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -480,6 +481,13 @@ class TowerVaspFileQueue:
         ``recovery_callback``은 queue 상태를 옮기기 전에 호출합니다. 이 순서 덕분에
         controller가 audit 저장 직후 중단되어도 다음 controller가 같은 claim을 다시
         발견하며, audit 저장소의 멱등 쓰기로 누락이나 중복 없이 복구할 수 있습니다.
+
+        주의
+        ----
+        scan 뒤 worker가 ``mark_done``/``mark_failed``로 claim을 옮기는 것은 정상 전이이므로
+        사라진 항목은 ``claim()``과 같은 이유로 건너뜁니다. 다만 lease가 지났는데도 살아 있던
+        worker와 겹치는 µs 창은 닫지 않습니다(디렉터리 단위 선점이 필요). 그 경우 worker의
+        terminal 전이가 정본이며 같은 task가 잠시 pending에도 보일 수 있습니다.
         """
 
         if (
@@ -493,17 +501,32 @@ class TowerVaspFileQueue:
         now = time.time() if now_epoch_s is None else float(now_epoch_s)
         recovered: list[dict[str, Any]] = []
         for claim in self._iter_state_entries("claimed"):
-            if not claim.is_dir():
+            # glob 뒤 worker가 mark_done/mark_failed로 claim을 옮기고 rmdir하는 것은 정상
+            # 전이입니다. claim()과 같은 이유로 목록에 보였다고 아직 있다고 가정하지 않습니다
+            # (SCALAR v3 campaign에서 controller가 이 자리에서 두 번 중단됨, 2026-10-10).
+            try:
+                claim_stat = claim.stat()
+            except FileNotFoundError:
+                continue
+            if not stat_module.S_ISDIR(claim_stat.st_mode):
                 raise ValueError(f"unexpected file in claimed queue: {claim}")
             state_path = claim / "state.yaml"
-            if not state_path.is_file():
-                if now - claim.stat().st_mtime > lease_s:
-                    claim.rmdir()
+            try:
+                document = self._read_document(state_path)
+            except FileNotFoundError:
+                # mkdir 직후 중단된 orphan이거나 방금 완료된 claim입니다. orphan만 lease 뒤
+                # 정리하고, rmdir 경쟁(이미 사라짐·worker가 state.yaml을 막 넣음)은 무시합니다.
+                if now - claim_stat.st_mtime > lease_s:
+                    try:
+                        claim.rmdir()
+                    except OSError:
+                        pass
                 continue
-            document = self._read_document(state_path)
-            heartbeat = float(
-                document.get("heartbeat_epoch_s", state_path.stat().st_mtime)
-            )
+            # heartbeat가 없는 문서는 claim()의 os.replace와 heartbeat 기록 사이 순간뿐입니다.
+            # state 파일 mtime은 pending 등록 시각일 수 있어 방금 잡은 task를 만료로 오판하므로,
+            # 기본값은 claim 디렉터리 mtime(mkdir·마지막 state 쓰기 시각)을 쓰고 미리 평가하지
+            # 않습니다.
+            heartbeat = float(document.get("heartbeat_epoch_s", claim_stat.st_mtime))
             if now - heartbeat <= lease_s:
                 continue
             reference = self._reference(document)
@@ -559,12 +582,17 @@ class TowerVaspFileQueue:
                 }
                 if recovery_callback is not None:
                     recovery_callback(recovery_record)
-            write_atomic_yaml(state_path, recovered_document, replace_existing=True)
-            destination = self._state_file(destination_state, reference.task_id)
-            if destination.exists():
-                raise FileExistsError(destination)
-            os.replace(state_path, destination)
-            claim.rmdir()
+            try:
+                write_atomic_yaml(state_path, recovered_document, replace_existing=True)
+                destination = self._state_file(destination_state, reference.task_id)
+                if destination.exists():
+                    raise FileExistsError(destination)
+                os.replace(state_path, destination)
+                claim.rmdir()
+            except FileNotFoundError:
+                # lease는 지났지만 살아 있던 worker가 그 사이 terminal로 옮긴 경우입니다.
+                # worker의 전이가 정본이고, 위 recovery audit은 validate_terminal에서 대조됩니다.
+                continue
             if worker_id != "unknown":
                 self._log_event(
                     worker_id,
