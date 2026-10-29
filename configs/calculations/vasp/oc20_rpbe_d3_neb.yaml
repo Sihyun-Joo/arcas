@@ -1,0 +1,51 @@
+# Native NEB 전자 설정. ionic·MPI 태그는 campaign/runtime이 소유합니다.
+# static 학습 정밀도와 동일하다고 주장하지 않는 수렴시험용 별도 protocol입니다.
+schema_version: 3
+protocol_id: oc20-rpbe-d3-neb-v1
+protocol_type: oc20-rpbe-d3-neb
+method_id: oc20-d3
+incar:
+  ISPIN: 1
+  ISYM: 0
+  LREAL: Auto
+  SYMPREC: 1.0e-10
+  ENCUT: 350.0
+  LAECHG: false
+  LWAVE: false
+  GGA: RP
+  IVDW: 12
+  NELM: 200
+  EDIFF: 1.0e-06
+  ISMEAR: 1
+  SIGMA: 0.2
+  PREC: Accurate
+  ALGO: Normal
+  LASPH: true
+  LCHARG: false
+kpoints:
+  generation_method: length_density
+  grid_mode: surface
+  density_multiplier: 40.0
+  vector_norm: infinity
+  minimum_grid: 1
+  z_grid: 1
+  centering: Monkhorst-Pack
+potcar:
+  family: PBE
+  setup_profile: minimal
+  element_variants:
+    K: _pv
+    Ca: _pv
+    Rb: _pv
+    Sr: _sv
+    Y: _sv
+    Zr: _sv
+    Nb: _pv
+    Cs: _sv
+    Ba: _sv
+    Fr: _sv
+    Ra: _sv
+    Sc: _sv
+input_validation:
+  minimum_abs_cell_volume_A3: 1.0e-08
+  poscar_roundtrip_tolerance_A: 1.0e-08

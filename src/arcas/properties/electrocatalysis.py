@@ -13,6 +13,9 @@
 
 HER의 ``abs(G_H)``는 CHE 기반 열역학적 descriptor다. 활성화 장벽이나 전류밀도를 포함하는
 실험적 kinetic overpotential과 같은 양으로 해석하면 안 된다.
+
+``H``는 선택 입력이다. OER/ORR만 검증하는 campaign처럼 H 흡착에너지가 없으면 HER 경로와
+HER 과전압만 빠지고, OER/ORR 결과는 H 유무와 무관하게 같다.
 """
 
 from __future__ import annotations
@@ -26,8 +29,11 @@ from arcas.properties.property_config import (
     ElectrocatalysisConfig,
 )
 
-
-_ADSORBATE_LABELS = ("H", "O", "OH", "OOH")
+ADSORBATE_LABELS = ("H", "O", "OH", "OOH")
+# H는 HER descriptor에만 쓰인다. OER/ORR 전용 campaign은 H를 계산하지 않으므로 H만 선택 입력으로
+# 두고, 없으면 HER 경로만 생략한다. 결과 YAML의 입력·보정 자유에너지 순서는 ADSORBATE_LABELS가
+# 정하므로 workflow는 이 tuple을 가져다 쓰고 흡착종 이름을 따로 적지 않는다.
+_REQUIRED_ADSORBATE_LABELS = ("O", "OH", "OOH")
 _REACTION_LABELS = ("her", "oer", "orr")
 _CORRECTION_LABELS = ("solv", "nonsolv")
 
@@ -75,9 +81,13 @@ class ReactionFreeEnergyPath:
         if len(self.free_energies_at_zero_V_eV) != n_states:
             raise ValueError("state labels and free energies must have the same length")
         if len(self.potential_slopes_e) != n_states:
-            raise ValueError("state labels and potential slopes must have the same length")
+            raise ValueError(
+                "state labels and potential slopes must have the same length"
+            )
         if len(self.step_free_energies_at_zero_V_eV) != n_steps:
-            raise ValueError("step labels and step free energies must have the same length")
+            raise ValueError(
+                "step labels and step free energies must have the same length"
+            )
         numeric = (
             *self.free_energies_at_zero_V_eV,
             *self.potential_slopes_e,
@@ -124,9 +134,7 @@ class ReactionFreeEnergyPath:
 
         return {
             "state_labels": list(self.state_labels),
-            "free_energies_at_zero_V_eV": list(
-                self.free_energies_at_zero_V_eV
-            ),
+            "free_energies_at_zero_V_eV": list(self.free_energies_at_zero_V_eV),
             "potential_slopes_e": list(self.potential_slopes_e),
             "step_labels": list(self.step_labels),
             "step_free_energies_at_zero_V_eV": list(
@@ -139,14 +147,16 @@ class ReactionFreeEnergyPath:
 
 @dataclass(frozen=True, slots=True)
 class ElectrocatalysisResult:
-    """두 보정 조건에서 계산한 HER/OER/ORR 과전압과 여섯 반응 경로.
+    """두 보정 조건에서 계산한 HER/OER/ORR 과전압과 반응 경로.
 
-    여섯 ``overpotential_*`` 필드의 단위는 모두 V다. 사용자가 요청한 출력 이름을 유지하고,
-    단위는 결과 문서의 ``overpotential_unit``에 한 번만 기록한다.
+    ``overpotential_*`` 필드의 단위는 모두 V다. 사용자가 요청한 출력 이름을 유지하고,
+    단위는 결과 문서의 ``overpotential_unit``에 한 번만 기록한다. 입력에 ``H``가 없으면 HER
+    경로가 없고 두 HER 필드는 ``None``이다. ``overpotentials()``와 ``to_dict()``는 존재하는
+    반응만 담으므로 저장 문서에 가짜 HER 값이나 ``null``이 남지 않는다.
     """
 
-    overpotential_her_solv: float
-    overpotential_her_nonsolv: float
+    overpotential_her_solv: float | None
+    overpotential_her_nonsolv: float | None
     overpotential_oer_solv: float
     overpotential_oer_nonsolv: float
     overpotential_orr_solv: float
@@ -154,23 +164,52 @@ class ElectrocatalysisResult:
     paths: tuple[ReactionFreeEnergyPath, ...]
 
     def __post_init__(self) -> None:
+        present = {path.reaction for path in self.paths}
+        if not {"oer", "orr"} <= present:
+            raise ValueError("electrocatalysis result requires OER and ORR paths")
         expected = {
             (reaction, correction)
-            for reaction in _REACTION_LABELS
+            for reaction in self.reactions
             for correction in _CORRECTION_LABELS
         }
         actual = {(path.reaction, path.correction) for path in self.paths}
         if len(self.paths) != len(expected) or actual != expected:
-            raise ValueError("electrocatalysis result requires six unique reaction paths")
+            raise ValueError(
+                "electrocatalysis result requires one unique path per (reaction, correction)"
+            )
+        # HER 필드와 HER 경로는 함께 있거나 함께 없어야 한다. 한쪽만 있으면 overpotentials()와
+        # free_energy_paths가 서로 다른 반응 집합을 보고하게 된다.
+        her_present = "her" in present
+        for value in (self.overpotential_her_solv, self.overpotential_her_nonsolv):
+            if (value is not None) != her_present:
+                raise ValueError(
+                    "HER overpotentials must be present exactly when HER paths are"
+                )
         overpotentials = self.overpotentials()
-        if not all(isfinite(value) and value >= 0.0 for value in overpotentials.values()):
-            raise ValueError("all electrocatalysis overpotentials must be finite and nonnegative")
+        if not all(
+            isfinite(value) and value >= 0.0 for value in overpotentials.values()
+        ):
+            raise ValueError(
+                "all electrocatalysis overpotentials must be finite and nonnegative"
+            )
         for reaction, correction in expected:
             field_name = f"overpotential_{reaction}_{correction}"
-            if overpotentials[field_name] != self.path(
-                reaction, correction
-            ).overpotential_V:
+            if (
+                overpotentials[field_name]
+                != self.path(reaction, correction).overpotential_V
+            ):
                 raise ValueError(f"{field_name} disagrees with its reaction path")
+
+    @property
+    def reactions(self) -> tuple[str, ...]:
+        """이 결과가 가진 반응을 ``_REACTION_LABELS`` 순서로 반환한다.
+
+        workflow의 그림 행 수와 결과 YAML의 반응 키는 이 tuple을 따른다. "H가 없으면 HER가
+        없다"는 판단을 properties 한 곳에만 두기 위한 단일 출처다.
+        """
+
+        present = {path.reaction for path in self.paths}
+        return tuple(reaction for reaction in _REACTION_LABELS if reaction in present)
 
     def path(self, reaction: str, correction: str) -> ReactionFreeEnergyPath:
         """반응 이름과 correction 이름에 맞는 경로 하나를 반환한다."""
@@ -183,28 +222,33 @@ class ElectrocatalysisResult:
         )
 
     def overpotentials(self) -> dict[str, float]:
-        """요청된 여섯 출력 이름과 값을 dictionary로 반환한다."""
+        """존재하는 반응의 출력 이름과 값을 반환한다. H가 없으면 HER 키 자체가 없다."""
 
+        values = {
+            "overpotential_her_solv": self.overpotential_her_solv,
+            "overpotential_her_nonsolv": self.overpotential_her_nonsolv,
+            "overpotential_oer_solv": self.overpotential_oer_solv,
+            "overpotential_oer_nonsolv": self.overpotential_oer_nonsolv,
+            "overpotential_orr_solv": self.overpotential_orr_solv,
+            "overpotential_orr_nonsolv": self.overpotential_orr_nonsolv,
+        }
         return {
-            "overpotential_her_solv": float(self.overpotential_her_solv),
-            "overpotential_her_nonsolv": float(self.overpotential_her_nonsolv),
-            "overpotential_oer_solv": float(self.overpotential_oer_solv),
-            "overpotential_oer_nonsolv": float(self.overpotential_oer_nonsolv),
-            "overpotential_orr_solv": float(self.overpotential_orr_solv),
-            "overpotential_orr_nonsolv": float(self.overpotential_orr_nonsolv),
+            name: float(value) for name, value in values.items() if value is not None
         }
 
     def corrected_adsorption_free_energies(self, correction: str) -> dict[str, float]:
-        """반응 경로에 저장된 H/O/OH/OOH의 ``G_ads``를 복원한다."""
+        """반응 경로에 저장된 흡착종별 ``G_ads``를 ``ADSORBATE_LABELS`` 순서로 복원한다."""
 
-        her = self.path("her", correction)
         oer = self.path("oer", correction)
-        return {
-            "H": float(her.free_energies_at_zero_V_eV[1]),
+        values = {
             "O": float(oer.free_energies_at_zero_V_eV[2]),
             "OH": float(oer.free_energies_at_zero_V_eV[1]),
             "OOH": float(oer.free_energies_at_zero_V_eV[3]),
         }
+        if "her" in self.reactions:
+            her = self.path("her", correction)
+            values["H"] = float(her.free_energies_at_zero_V_eV[1])
+        return {label: values[label] for label in ADSORBATE_LABELS if label in values}
 
     def to_dict(self) -> dict[str, object]:
         """결과 저장에 필요한 과전압과 경로를 한 번씩만 직렬화한다."""
@@ -220,7 +264,7 @@ class ElectrocatalysisResult:
                     correction: self.path(reaction, correction).to_dict()
                     for correction in _CORRECTION_LABELS
                 }
-                for reaction in _REACTION_LABELS
+                for reaction in self.reactions
             },
         }
 
@@ -228,21 +272,25 @@ class ElectrocatalysisResult:
 def _validate_adsorption_energies(
     adsorption_energies_eV: Mapping[str, float],
 ) -> dict[str, float]:
-    """입력 key와 유한성을 검사하고 호출자 mapping에서 독립된 값을 만든다."""
+    """입력 key와 유한성을 검사하고 호출자 mapping에서 독립된 값을 만든다.
+
+    O/OH/OOH는 필수, H는 선택이다. 모르는 흡착종은 조용히 무시하지 않고 거부한다.
+    """
 
     if not isinstance(adsorption_energies_eV, Mapping):
         raise TypeError("adsorption_energies_eV must be a mapping")
-    expected = set(_ADSORBATE_LABELS)
     actual = set(adsorption_energies_eV)
-    if actual != expected:
-        missing = sorted(expected - actual)
-        unexpected = sorted(actual - expected)
+    missing = sorted(set(_REQUIRED_ADSORBATE_LABELS) - actual)
+    unexpected = sorted(actual - set(ADSORBATE_LABELS))
+    if missing or unexpected:
         raise ValueError(
-            "adsorption_energies_eV requires exactly H, O, OH and OOH; "
+            "adsorption_energies_eV requires O, OH and OOH (H is optional); "
             f"missing={missing}, unexpected={unexpected}"
         )
     values: dict[str, float] = {}
-    for label in _ADSORBATE_LABELS:
+    for label in ADSORBATE_LABELS:
+        if label not in adsorption_energies_eV:
+            continue  # 여기까지 왔으면 빠진 것은 선택 입력 H뿐이다
         raw = adsorption_energies_eV[label]
         if isinstance(raw, bool):
             raise ValueError(f"E_ads for {label} must be a finite number, not bool")
@@ -262,7 +310,8 @@ def _apply_free_energy_corrections(
     correction_values = corrections.as_dict()
     return {
         label: float(adsorption_energies_eV[label] + correction_values[label])
-        for label in _ADSORBATE_LABELS
+        for label in ADSORBATE_LABELS
+        if label in adsorption_energies_eV  # H가 없으면 H 보정도 적용할 대상이 없다
     }
 
 
@@ -322,7 +371,9 @@ def _build_oer_path(
     states = (0.0, g_oh, g_o, g_ooh, total_free_energy_eV)
     steps = tuple(float(right - left) for left, right in zip(states, states[1:]))
     if abs(sum(steps) - total_free_energy_eV) > sum_tolerance_eV:
-        raise ValueError("OER step free energies do not sum to 4 * equilibrium potential")
+        raise ValueError(
+            "OER step free energies do not sum to 4 * equilibrium potential"
+        )
     limiting_potential = max(steps)
     overpotential = _nonnegative_overpotential(
         limiting_potential - equilibrium_potential_V,
@@ -401,30 +452,32 @@ def calculate_overpotentials(
     *,
     config: ElectrocatalysisConfig,
 ) -> ElectrocatalysisResult:
-    """H/O/OH/OOH 흡착에너지에서 여섯 열역학적 과전압을 계산한다.
+    """O/OH/OOH(선택적으로 H) 흡착에너지에서 열역학적 과전압을 계산한다.
 
     입력값
     ------
     adsorption_energies_eV
-        ``H``, ``O``, ``OH``, ``OOH`` 네 key를 정확히 가진 mapping. 값은 모두 eV다.
-        네 값은 같은 ``CalculationMethod``와 같은 adsorbate reference set에서 나와야 한다.
+        ``O``, ``OH``, ``OOH`` key를 반드시 가지고 ``H``는 선택인 mapping. 값은 모두 eV다.
+        값들은 같은 ``CalculationMethod``와 같은 adsorbate reference set에서 나와야 한다.
     config
         실행 시작 시 한 번 읽은 immutable electrocatalysis 설정.
 
     기능
     ------
-    ``solv``와 ``nonsolv`` 각각에서 ``G_ads = E_ads + G_corr``를 적용한 뒤 HER descriptor와
-    OER 경로를 만든다. ORR은 해당 OER 경로를 역변환하여 만든다.
+    ``solv``와 ``nonsolv`` 각각에서 ``G_ads = E_ads + G_corr``를 적용한 뒤 OER 경로를 만들고
+    ORR은 해당 OER 경로를 역변환하여 만든다. HER descriptor는 ``H``가 있을 때만 만든다.
+    OER/ORR 결과는 H 유무와 무관하게 같다.
 
     반환값
     ------
-    여섯 과전압(V)과 diagram을 재생성할 자유에너지 경로를 가진
-    :class:`ElectrocatalysisResult`.
+    존재하는 반응의 과전압(V)과 diagram을 재생성할 자유에너지 경로를 가진
+    :class:`ElectrocatalysisResult`. H가 없으면 두 HER 과전압 필드는 ``None``이다.
 
     오류
     ----
-    흡착종이 빠지거나 추가됐거나 값이 유한하지 않으면 중단한다. 서로 다른 method/reference
-    set의 혼합 여부는 숫자만으로 판별할 수 없으므로 호출 계층이 provenance를 보존해야 한다.
+    O/OH/OOH가 빠지거나 모르는 흡착종이 있거나 값이 유한하지 않으면 중단한다. 서로 다른
+    method/reference set의 혼합 여부는 숫자만으로 판별할 수 없으므로 호출 계층이 provenance를
+    보존해야 한다.
     """
 
     energies = _validate_adsorption_energies(adsorption_energies_eV)
@@ -434,7 +487,9 @@ def calculate_overpotentials(
             energies,
             config.corrections(correction),
         )
-        her = _build_her_path(corrected, correction=correction)
+        if "H" in corrected:
+            # H는 HER descriptor에만 쓰이므로 H가 없는 campaign에서는 HER 경로만 생략한다.
+            paths.append(_build_her_path(corrected, correction=correction))
         oer = _build_oer_path(
             corrected,
             correction=correction,
@@ -446,23 +501,27 @@ def calculate_overpotentials(
             equilibrium_potential_V=config.oer_orr_equilibrium_potential_V,
             sum_tolerance_eV=config.free_energy_sum_tolerance_eV,
         )
-        paths.extend((her, oer, orr))
+        paths.extend((oer, orr))
 
     # 그림의 행 순서와 같은 HER → OER → ORR, 각 행 안에서 solv → nonsolv 순서로
     # 고정한다. 입력 dictionary 순서에 기대지 않으므로 결과가 항상 재현된다.
+    by_key = {(path.reaction, path.correction): path for path in paths}
     ordered_paths = tuple(
-        next(
-            path
-            for path in paths
-            if path.reaction == reaction and path.correction == correction
-        )
+        by_key[(reaction, correction)]
         for reaction in _REACTION_LABELS
         for correction in _CORRECTION_LABELS
+        if (reaction, correction) in by_key
     )
-    by_key = {(path.reaction, path.correction): path for path in ordered_paths}
+
+    def her_overpotential(correction: str) -> float | None:
+        """H가 없으면 HER 경로도 없으므로 해당 필드를 None으로 둔다."""
+
+        path = by_key.get(("her", correction))
+        return None if path is None else path.overpotential_V
+
     return ElectrocatalysisResult(
-        overpotential_her_solv=by_key[("her", "solv")].overpotential_V,
-        overpotential_her_nonsolv=by_key[("her", "nonsolv")].overpotential_V,
+        overpotential_her_solv=her_overpotential("solv"),
+        overpotential_her_nonsolv=her_overpotential("nonsolv"),
         overpotential_oer_solv=by_key[("oer", "solv")].overpotential_V,
         overpotential_oer_nonsolv=by_key[("oer", "nonsolv")].overpotential_V,
         overpotential_orr_solv=by_key[("orr", "solv")].overpotential_V,

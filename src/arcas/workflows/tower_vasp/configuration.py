@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -15,8 +15,12 @@ from arcas.calculations.batch_profiles import ExecutionBatchProfileRegistry
 from arcas.calculations.calculation_config import CalculationConfig
 from arcas.calculations.registry import CalculationMethod, CalculationMethodRegistry
 from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
-from arcas.config import config_root, default_config_path, file_sha256, load_yaml_mapping
-
+from arcas.config import (
+    config_root,
+    default_config_path,
+    file_sha256,
+    load_yaml_mapping,
+)
 
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -104,7 +108,9 @@ def pbs_walltime_seconds(value: str) -> int:
     try:
         hours, minutes, seconds = (int(part) for part in parts)
     except ValueError as exc:
-        raise ValueError(f"PBS walltime contains non-integer fields: {value!r}") from exc
+        raise ValueError(
+            f"PBS walltime contains non-integer fields: {value!r}"
+        ) from exc
     if hours < 0 or minutes not in range(60) or seconds not in range(60):
         raise ValueError(f"invalid PBS walltime: {value!r}")
     total = hours * 3600 + minutes * 60 + seconds
@@ -219,7 +225,9 @@ class EnergyForceValidationConfig:
         if not _ID_PATTERN.fullmatch(self.campaign_id):
             raise ValueError("campaign_id contains unsupported characters")
         if self.comparison_pbc != (True, True, True):
-            raise ValueError("the first parity protocol requires comparison pbc=[T,T,T]")
+            raise ValueError(
+                "the first parity protocol requires comparison pbc=[T,T,T]"
+            )
         if self.force_direction_min_norm_eV_A <= 0:
             raise ValueError("force direction norm threshold must be positive")
         if not self.sevennet_method_id.strip() or not self.vasp_protocol_id.strip():
@@ -321,7 +329,9 @@ class EnergyForceValidationConfig:
             or not math.isfinite(float(tolerance))
             or float(tolerance) <= 0
         ):
-            raise ValueError("stored_energy_tolerance_eV must be a positive finite number")
+            raise ValueError(
+                "stored_energy_tolerance_eV must be a positive finite number"
+            )
         labels = tuple(str(value) for value in self.source_labels)
         if not labels or any(not value.strip() for value in labels):
             raise ValueError("structure_db source requires non-empty source_labels")
@@ -434,9 +444,7 @@ class EnergyForceValidationConfig:
                 datapoints_per_adsorbate={},
                 maximum_cached_row_groups=None,
                 maximum_row_group_uncompressed_bytes=None,
-                structure_db_path=Path(
-                    str(sections["source"]["db_path"])
-                ).expanduser(),
+                structure_db_path=Path(str(sections["source"]["db_path"])).expanduser(),
                 frame_id_key=str(sections["source"]["frame_id_key"]),
                 structure_hash_key=str(sections["source"]["structure_hash_key"]),
                 source_label_key=str(sections["source"]["source_label_key"]),
@@ -589,15 +597,17 @@ class EnergyForceSubsetConfig:
             raise FileNotFoundError(self.result_directory)
         if self.output_directory.exists():
             raise FileExistsError(self.output_directory)
-        if self.output_directory == self.result_directory or self.output_directory.is_relative_to(
-            self.result_directory
+        if (
+            self.output_directory == self.result_directory
+            or self.output_directory.is_relative_to(self.result_directory)
         ):
-            raise ValueError("subset output_directory must stay outside the source result")
+            raise ValueError(
+                "subset output_directory must stay outside the source result"
+            )
         if self.random_seed < 0:
             raise ValueError("random_seed cannot be negative")
         targets = {
-            str(label): int(count)
-            for label, count in self.structures_per_group.items()
+            str(label): int(count) for label, count in self.structures_per_group.items()
         }
         if not targets or any(not label.strip() for label in targets):
             raise ValueError("structures_per_group requires non-empty labels")
@@ -739,8 +749,7 @@ class EnergyForceVaspBundleConfig:
         if not _ID_PATTERN.fullmatch(self.campaign_id):
             raise ValueError("campaign_id contains unsupported characters")
         targets = {
-            str(label): int(count)
-            for label, count in self.datapoints_per_group.items()
+            str(label): int(count) for label, count in self.datapoints_per_group.items()
         }
         if not targets or any(not label.strip() for label in targets):
             raise ValueError("datapoints_per_group requires non-empty labels")
@@ -750,7 +759,10 @@ class EnergyForceVaspBundleConfig:
             raise ValueError("selection_seed cannot be negative")
         if self.frame_ids_path is not None and not self.frame_ids_path.is_file():
             raise FileNotFoundError(self.frame_ids_path)
-        if self.vasp_protocol_config is not None and not self.vasp_protocol_config.is_file():
+        if (
+            self.vasp_protocol_config is not None
+            and not self.vasp_protocol_config.is_file()
+        ):
             raise FileNotFoundError(self.vasp_protocol_config)
         if not self.source_path.is_file():
             raise FileNotFoundError(self.source_path)
@@ -791,6 +803,7 @@ class EnergyForceVaspBundleConfig:
         targets = sections["selection"].get("datapoints_per_group")
         if not isinstance(targets, dict):
             raise ValueError("selection.datapoints_per_group must be a mapping")
+
         def resolved_path(section: str, key: str) -> Path:
             """빈 문자열을 거부하고 상대경로를 bundle YAML 옆에서 해석한다."""
 
@@ -827,9 +840,7 @@ class EnergyForceVaspBundleConfig:
         return cls(
             source_path=source,
             campaign_id=str(document["campaign_id"]),
-            reference_pool_directory=resolved_path(
-                "input", "reference_pool_directory"
-            ),
+            reference_pool_directory=resolved_path("input", "reference_pool_directory"),
             vasp_protocol_config=protocol_override,
             datapoints_per_group={
                 str(label): int(count) for label, count in targets.items()
@@ -901,6 +912,7 @@ class NurionConfig:
     bundle_validation: Mapping[str, Any]
     source_path: Path
     source_sha256: str
+    neb: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """누리온 runtime/PBS/lease/resource 값을 immutable하게 고정하고 검증한다."""
@@ -912,6 +924,62 @@ class NurionConfig:
         queues = {str(name): dict(values) for name, values in self.queues.items()}
         artifacts = dict(self.artifacts)
         bundle = dict(self.bundle_validation)
+        if self.neb is not None:
+            # schema 5의 옛 coercion은 유지하되 신규 native runtime은 bool/NaN을 자원 수로 받지 않는다.
+            integer_sections = {
+                "controller": (
+                    controller,
+                    (
+                        "select",
+                        "ncpus",
+                        "mpiprocs",
+                        "ompthreads",
+                        "self_reserve",
+                        "polling_interval_s",
+                        "lease_s",
+                        "resubmit_margin_s",
+                        "submission_recovery_grace_s",
+                        "submission_recovery_polling_s",
+                        "maximum_automatic_restarts",
+                    ),
+                ),
+                "worker": (
+                    worker,
+                    (
+                        "lease_s",
+                        "heartbeat_s",
+                        "maximum_calculation_attempts",
+                        "maximum_infrastructure_retries",
+                        "maximum_tasks_per_worker",
+                        "minimum_remaining_walltime_s",
+                        "worker_walltime_reserve_s",
+                        "task_timeout_s",
+                        "process_polling_interval_s",
+                        "process_termination_grace_s",
+                        "queue_state_shard_count",
+                    ),
+                ),
+            }
+            for section, (mapping, names) in integer_sections.items():
+                if any(type(mapping.get(name)) is not int for name in names):
+                    raise TypeError(
+                        f"native {section} resource/time fields must be integers"
+                    )
+            for name, queue in queues.items():
+                if any(
+                    type(queue.get(key)) is not int
+                    for key in (
+                        "select",
+                        "ncpus",
+                        "mpiprocs",
+                        "ompthreads",
+                        "maximum_queued_jobs_per_user",
+                        "maximum_running_jobs_per_user",
+                    )
+                ):
+                    raise TypeError(
+                        f"native queue {name} resource fields must be integers"
+                    )
         python = Path(str(runtime.get("python_executable", "")))
         launcher = Path(str(runtime.get("mpi_launcher", "")))
         if not python.is_absolute() or not launcher.is_absolute():
@@ -923,13 +991,17 @@ class NurionConfig:
         # VASP 실행파일은 variant별로 하나씩이다: standard(vasp_std)와 gamma(vasp_gam).
         # 어느 쪽을 쓸지는 task 입력이 Γ-only인지로 worker가 정하므로 둘 다 미리 고정한다.
         binaries = runtime.get("vasp_binary_environment_variables")
-        if not isinstance(binaries, Mapping) or set(binaries) != set(VASP_BINARY_VARIANTS):
+        if not isinstance(binaries, Mapping) or set(binaries) != set(
+            VASP_BINARY_VARIANTS
+        ):
             raise ValueError(
                 "runtime.vasp_binary_environment_variables must map exactly "
                 f"{list(VASP_BINARY_VARIANTS)} to environment variable names"
             )
         names = [str(binaries[variant]) for variant in VASP_BINARY_VARIANTS]
-        if any(not name.isidentifier() for name in names) or len(set(names)) != len(names):
+        if any(not name.isidentifier() for name in names) or len(set(names)) != len(
+            names
+        ):
             raise ValueError(
                 "vasp_binary_environment_variables must be distinct environment variable names"
             )
@@ -940,7 +1012,9 @@ class NurionConfig:
         if not isinstance(mpi_arguments, (list, tuple)) or not mpi_arguments:
             raise ValueError("runtime.mpi_arguments must be a non-empty token list")
         if "{mpi_ranks}" not in mpi_arguments or "{vasp_binary}" not in mpi_arguments:
-            raise ValueError("MPI arguments require {mpi_ranks} and {vasp_binary} tokens")
+            raise ValueError(
+                "MPI arguments require {mpi_ranks} and {vasp_binary} tokens"
+            )
         if not str(pbs.get("account", "")).strip():
             raise ValueError("PBS account cannot be empty")
         if int(pbs.get("job_name_maximum_length", 0)) < 1:
@@ -955,7 +1029,10 @@ class NurionConfig:
             int(controller["mpiprocs"]),
             int(controller["ompthreads"]),
         )
-        if min(controller_resources) < 1 or controller_resources[2] > controller_resources[1]:
+        if (
+            min(controller_resources) < 1
+            or controller_resources[2] > controller_resources[1]
+        ):
             raise ValueError("controller CPU/rank resources are invalid")
         if not str(controller.get("placement", "")).strip():
             raise ValueError("controller placement cannot be empty")
@@ -1031,8 +1108,12 @@ class NurionConfig:
                 )
         for name in controller_queues:
             if name not in queues or not bool(queues[name]["enabled"]):
-                raise ValueError(f"controller candidate queue is missing or disabled: {name}")
-            if controller_walltime > pbs_walltime_seconds(str(queues[name]["walltime"])):
+                raise ValueError(
+                    f"controller candidate queue is missing or disabled: {name}"
+                )
+            if controller_walltime > pbs_walltime_seconds(
+                str(queues[name]["walltime"])
+            ):
                 raise ValueError(
                     f"controller walltime exceeds queue {name!r} maximum walltime"
                 )
@@ -1059,9 +1140,10 @@ class NurionConfig:
             planned_names.append(name)
         if len(planned_names) != len(set(planned_names)):
             raise ValueError("worker.queue_plan contains duplicate queues")
-        if int(bundle.get("maximum_archive_members", 0)) < 1 or int(
-            bundle.get("maximum_uncompressed_bytes", 0)
-        ) < 1:
+        if (
+            int(bundle.get("maximum_archive_members", 0)) < 1
+            or int(bundle.get("maximum_uncompressed_bytes", 0)) < 1
+        ):
             raise ValueError("bundle archive limits must be positive")
         artifact_names = {
             "keep_successful_inputs",
@@ -1125,6 +1207,87 @@ class NurionConfig:
         object.__setattr__(self, "queues", _immutable_mapping(queues))
         object.__setattr__(self, "artifacts", _immutable_mapping(artifacts))
         object.__setattr__(self, "bundle_validation", _immutable_mapping(bundle))
+        if self.neb is not None:
+            values = dict(self.neb)
+            allowed = {
+                "maximum_active_band_jobs",
+                "band_task_granularity",
+                "require_verified_vtst",
+                "maximum_calculation_attempts",
+                "maximum_infrastructure_retries",
+                "maximum_same_failure_retries_without_diagnosis",
+                "retain_committed_bands",
+                "remove_successful_work_directory",
+                "resources",
+                "capability_manifest",
+            }
+            if set(values) != allowed:
+                raise ValueError("neb_runtime keys differ from the supported contract")
+            for key in (
+                "maximum_active_band_jobs",
+                "maximum_calculation_attempts",
+                "maximum_infrastructure_retries",
+            ):
+                if (
+                    not isinstance(values[key], int)
+                    or isinstance(values[key], bool)
+                    or values[key] < 1
+                ):
+                    raise ValueError(f"neb_runtime.{key} must be positive integer")
+            # queue 회수와 native worker가 서로 다른 retry 예산을 쓰지 못하게 합니다.
+            for key in (
+                "maximum_calculation_attempts",
+                "maximum_infrastructure_retries",
+            ):
+                if values[key] != worker[key]:
+                    raise ValueError(f"neb_runtime.{key} must equal worker.{key}")
+            if (
+                values["band_task_granularity"] != "stage"
+                or values["require_verified_vtst"] is not True
+            ):
+                raise ValueError("native band requires stage tasks and verified VTST")
+            if (
+                values["retain_committed_bands"] is not True
+                or values["remove_successful_work_directory"] is not False
+            ):
+                raise ValueError("native NEB artifacts must be retained")
+            if (
+                type(values["maximum_same_failure_retries_without_diagnosis"])
+                is not int
+                or values["maximum_same_failure_retries_without_diagnosis"] != 0
+            ):
+                raise ValueError("unchanged scientific failures cannot be retried")
+            resources = values["resources"]
+            if not isinstance(resources, Mapping):
+                raise TypeError("neb_runtime.resources must be a mapping")
+            from arcas.calculations.vasp.neb_config import rank_layout
+
+            for queue in queues.values():
+                if queue["enabled"]:
+                    rank_layout(
+                        int(queue["select"]) * int(queue["mpiprocs"]), None, resources
+                    )
+            capability = values["capability_manifest"]
+            if capability is not None and (
+                not isinstance(capability, str) or not capability.strip()
+            ):
+                raise ValueError(
+                    "capability_manifest must be null or a nonempty path string"
+                )
+            if any(
+                artifacts[name]
+                for name in (
+                    "remove_successful_work_directory",
+                    "remove_wavecar_after_success",
+                    "remove_chgcar_after_success",
+                    "delete_failed_work_directory_after_audit",
+                    "delete_failed_stdout_after_audit",
+                )
+            ):
+                raise ValueError(
+                    "native NEB input/output/restart artifacts cannot be deleted"
+                )
+            object.__setattr__(self, "neb", _immutable_mapping(values))
 
     @classmethod
     def from_yaml(cls, path: str | Path | None = None) -> "NurionConfig":
@@ -1139,8 +1302,31 @@ class NurionConfig:
         # schema 5 (2026-08-26): runtime이 standard/gamma VASP 실행파일 환경변수를 둘 다
         # 선언한다. 옛 schema(3·4)는 자동 변환하지 않고 거부한다 — 옛 campaign은 그 시점
         # commit으로만 복구하며, 같은 YAML이 코드 버전에 따라 다르게 읽히면 안 되기 때문이다.
-        if document.get("schema_version") != 5:
+        if type(document.get("schema_version")) is not int or document.get(
+            "schema_version"
+        ) not in (5, 6):
             raise ValueError("unsupported Nurion config schema_version")
+        if document["schema_version"] == 5 and "neb_runtime" in document:
+            raise ValueError("neb_runtime requires schema 6")
+        if document["schema_version"] == 6:
+            expected = {
+                "schema_version",
+                "policy_snapshot_date",
+                "runtime",
+                "pbs",
+                "controller",
+                "worker",
+                "queues",
+                "artifacts",
+                "bundle_validation",
+                "neb_runtime",
+                "source_path",
+                "source_sha256",
+            }
+            if set(document) - expected:
+                raise ValueError("unknown Nurion schema 6 keys")
+            if not isinstance(document.get("neb_runtime"), dict):
+                raise ValueError("schema 6 requires neb_runtime")
         sections = {}
         for name in (
             "runtime",
@@ -1159,6 +1345,7 @@ class NurionConfig:
             policy_snapshot_date=str(document["policy_snapshot_date"]),
             source_path=source,
             source_sha256=file_sha256(source),
+            neb=document.get("neb_runtime"),
             **sections,
         )
 
@@ -1166,7 +1353,8 @@ class NurionConfig:
         """bundle에 저장할 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 5,
+            "schema_version": 6 if self.neb is not None else 5,
+            **({"neb_runtime": _plain_value(self.neb)} if self.neb is not None else {}),
             "policy_snapshot_date": self.policy_snapshot_date,
             "runtime": _plain_value(self.runtime),
             "pbs": _plain_value(self.pbs),
@@ -1221,6 +1409,7 @@ class TowerVaspCampaignConfig:
         if self.calculation_type not in {
             "vasp_single_point",
             "energy_force_validation",
+            "vasp_neb",
         }:
             raise ValueError(
                 f"unsupported Tower VASP calculation_type: {self.calculation_type!r}"
@@ -1268,17 +1457,14 @@ class TowerVaspCampaignConfig:
             "prepared_structures_per_part"
         }:
             raise ValueError(
-                "Tower VASP campaign storage requires only "
-                "prepared_structures_per_part"
+                "Tower VASP campaign storage requires only prepared_structures_per_part"
             )
         return cls(
             campaign_id=str(document["campaign_id"]),
             calculation_type=str(document["calculation_type"]),
             method_id=str(document["method_id"]),
             vasp_protocol_id=str(document["vasp_protocol_id"]),
-            prepared_structures_per_part=int(
-                storage["prepared_structures_per_part"]
-            ),
+            prepared_structures_per_part=int(storage["prepared_structures_per_part"]),
             source_path=source,
             source_sha256=file_sha256(source),
         )
@@ -1318,6 +1504,7 @@ class TowerVaspCampaignConfig:
             )
         return matches[0]
 
+
 @dataclass(frozen=True, slots=True)
 class EnergyForceWorkflowConfig:
     """energy-force validation만 사용하는 설정을 한 덩어리로 보관한다.
@@ -1351,6 +1538,7 @@ class TowerVaspConfig:
     vasp_protocol: VaspProtocolConfig
     method_registry: CalculationMethodRegistry
     energy_force_workflow: EnergyForceWorkflowConfig | None
+    neb: NebCampaign | None = None
 
     def __post_init__(self) -> None:
         """SevenNet method와 VASP protocol 및 queue NCORE 조합을 교차 검증한다."""
@@ -1360,22 +1548,33 @@ class TowerVaspConfig:
             raise ValueError("campaign and VASP protocol method_id do not match")
         if self.campaign.vasp_protocol_id != self.vasp_protocol.protocol_id:
             raise ValueError("campaign VASP protocol ID does not match loaded protocol")
+        if self.calculation_type != "vasp_neb" and self.neb is not None:
+            raise ValueError("non-NEB campaign cannot include native NEB config")
         if self.calculation_type == "vasp_single_point":
             if self.energy_force_workflow is not None:
                 raise ValueError(
                     "generic single-point campaign cannot include "
                     "EnergyForceWorkflowConfig"
                 )
+        elif self.calculation_type == "vasp_neb":
+            if self.neb is None or self.energy_force_workflow is not None:
+                raise ValueError("native NEB requires its own workflow config")
         elif self.energy_force_workflow is None:
             raise ValueError("energy-force campaign requires EnergyForceWorkflowConfig")
         if self.energy_force_workflow is not None:
             energy_force = self.energy_force_workflow.validation
             if energy_force.campaign_id != self.campaign.campaign_id:
-                raise ValueError("energy-force campaign ID does not match campaign config")
+                raise ValueError(
+                    "energy-force campaign ID does not match campaign config"
+                )
             if energy_force.sevennet_method_id != self.campaign.method_id:
-                raise ValueError("energy-force method ID does not match campaign config")
+                raise ValueError(
+                    "energy-force method ID does not match campaign config"
+                )
             if energy_force.vasp_protocol_id != self.campaign.vasp_protocol_id:
-                raise ValueError("energy-force protocol ID does not match campaign config")
+                raise ValueError(
+                    "energy-force protocol ID does not match campaign config"
+                )
         contract = self.vasp_protocol.contract
         # 물리 요구조건은 protocol별 하드코딩이 아니라 protocol_type 계약이 소유한다.
         if (
@@ -1387,6 +1586,19 @@ class TowerVaspConfig:
                 f"dispersion={method.dispersion!r}) does not satisfy protocol_type "
                 f"{self.vasp_protocol.protocol_type!r}"
             )
+        if self.neb is not None:
+            from arcas.calculations.vasp.neb_config import rank_layout
+
+            if self.nurion.neb is None:
+                raise ValueError("native NEB requires neb_runtime")
+            for queue in self.nurion.queues.values():
+                if queue["enabled"]:
+                    rank_layout(
+                        int(queue["select"]) * int(queue["mpiprocs"]),
+                        self.neb.band.n_images_total,
+                        self.nurion.neb["resources"],
+                    )
+            return
         ncore = int(self.vasp_protocol.incar["NCORE"])
         # KPAR가 없는 protocol은 k-point pool이 1개인 것과 같으므로 기존 검증과 동일하다.
         kpar = int(self.vasp_protocol.incar.get("KPAR", 1))
@@ -1491,6 +1703,27 @@ class TowerVaspConfig:
         해당 설정은 energy-force child config를 만들 때만 해석합니다.
         """
 
+        if campaign_config_path is not None:
+            raw = load_yaml_mapping(campaign_config_path)
+            if raw.get("calculation_type") == "neb":
+                if any(
+                    value is not None
+                    for value in (
+                        energy_force_config_path,
+                        calculation_config_path,
+                        anomaly_config_path,
+                        batch_profile_path,
+                    )
+                ):
+                    raise ValueError(
+                        "native NEB cannot include energy-force-only config paths"
+                    )
+                return _load_neb(
+                    campaign_config_path,
+                    nurion_path=nurion_config_path,
+                    protocol_path=vasp_protocol_config_path,
+                    methods_path=method_registry_path,
+                )
         if campaign_config_path is None:
             energy_force = EnergyForceValidationConfig.from_yaml(
                 energy_force_config_path
@@ -1580,10 +1813,19 @@ def load_campaign_tower_vasp_config(
         else Path(configured).expanduser().resolve()
     )
     if not nurion_path.is_relative_to(campaign):
-        raise ValueError("campaign Nurion config must stay inside the campaign directory")
+        raise ValueError(
+            "campaign Nurion config must stay inside the campaign directory"
+        )
     config_directory = campaign / "configs"
     manifest = load_yaml_mapping(campaign / "manifest.yaml")
     manifest_schema = manifest.get("schema_version")
+    if manifest_schema == 3 and manifest.get("calculation_type") == "vasp_neb":
+        return _load_neb(
+            config_directory / "campaign.yaml",
+            nurion_path=nurion_path,
+            protocol_path=config_directory / "vasp_protocol.yaml",
+            methods_path=config_directory / "calculation_methods.yaml",
+        )
     if manifest_schema not in (1, 2):
         raise ValueError("unsupported Tower VASP manifest schema_version")
     energy_force_snapshot = config_directory / "energy_force.yaml"
@@ -1597,13 +1839,9 @@ def load_campaign_tower_vasp_config(
         # 2026-08-18 이전 campaign은 protocol snapshot을 원본 파일명으로 저장했다.
         protocol_snapshot = config_directory / "oc20_rpbe_d3_static.yaml"
     return TowerVaspConfig.from_yaml_paths(
-        campaign_config_path=(
-            None if manifest_schema == 1 else campaign_snapshot
-        ),
+        campaign_config_path=(None if manifest_schema == 1 else campaign_snapshot),
         energy_force_config_path=(
-            energy_force_snapshot
-            if energy_force_snapshot.is_file()
-            else None
+            energy_force_snapshot if energy_force_snapshot.is_file() else None
         ),
         nurion_config_path=nurion_path,
         vasp_protocol_config_path=protocol_snapshot,
@@ -1657,9 +1895,398 @@ def load_campaign_runtime_snapshot(
     )
     configured_nurion = Path(configured_nurion_value).expanduser().resolve()
     if not configured_nurion.is_relative_to(campaign):
-        raise ValueError("campaign Nurion config must stay inside the campaign directory")
+        raise ValueError(
+            "campaign Nurion config must stay inside the campaign directory"
+        )
     return {
         **document,
         "runtime_snapshot_path": str(path),
         "nurion_config_path": str(configured_nurion),
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ParentBand:
+    """입력값: repository와 immutable commit의 검증 가능한 참조.
+
+    기능: 전체 YAML hash 대신 물리/구조 identity를 비교할 부모를 고정한다.
+    오류: 불완전하거나 경로처럼 생긴 commit ID는 허용하지 않는다.
+    """
+
+    repository: Path
+    commit_id: str
+    manifest_sha256: str
+
+    def __post_init__(self) -> None:
+        """직접 생성한 부모 참조도 YAML 참조와 같은 불변 신원을 요구한다."""
+        if not isinstance(self.repository, Path) or not self.repository.is_absolute():
+            raise ValueError("parent repository must be an absolute Path")
+        if not isinstance(self.commit_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]+", self.commit_id
+        ):
+            raise ValueError("invalid parent commit ID")
+        if not isinstance(self.manifest_sha256, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", self.manifest_sha256
+        ):
+            raise ValueError("invalid parent manifest hash")
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any], base: Path) -> "ParentBand":
+        if not isinstance(values, Mapping) or set(values) != {
+            "repository",
+            "commit_id",
+            "manifest_sha256",
+        }:
+            raise ValueError(
+                "parent_band requires repository, commit_id, manifest_sha256"
+            )
+        if any(
+            not isinstance(values[key], str) or not values[key].strip()
+            for key in ("repository", "commit_id", "manifest_sha256")
+        ):
+            raise ValueError("parent_band values must be nonempty strings")
+        commit = values["commit_id"]
+        digest = values["manifest_sha256"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", commit) or not re.fullmatch(
+            r"[0-9a-f]{64}", digest
+        ):
+            raise ValueError("invalid parent commit identity")
+        path = Path(str(values["repository"])).expanduser()
+        return cls(
+            (base / path).resolve() if not path.is_absolute() else path.resolve(),
+            commit,
+            digest,
+        )
+
+
+def _merge_neb(
+    defaults: Mapping[str, Any], values: Mapping[str, Any], prefix: str = ""
+) -> dict:
+    """설정 오타가 default로 덮여 계산 조건을 몰래 바꾸지 않도록 leaf까지 검증한다."""
+    if not isinstance(values, Mapping):
+        raise TypeError(f"{prefix or 'NEB config'} must be a mapping")
+    unknown = set(values) - set(defaults)
+    if unknown:
+        raise ValueError(f"unknown NEB config keys at {prefix}: {sorted(unknown)}")
+    result = {}
+    for key, value in defaults.items():
+        if key not in values:
+            result[key] = _plain_value(value)
+        elif isinstance(value, Mapping):
+            result[key] = _merge_neb(value, values[key], f"{prefix}.{key}")
+        else:
+            result[key] = _plain_value(values[key])
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class NebCampaign:
+    """입력값: 승인한 native NEB campaign과 고정한 source 경로.
+
+    기능: backend-neutral geometry/IDPP 설정을 읽되 SevenNet 실행기를 만들지 않는다.
+    반환값: runtime, 물리, 단계, 분석 identity를 분리해 전달하는 immutable 설정.
+    """
+
+    source_path: Path
+    source_sha256: str
+    document: Mapping[str, Any]
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> "NebCampaign":
+        source = Path(path).expanduser().resolve()
+        raw = load_yaml_mapping(source)
+        defaults = load_yaml_mapping(
+            default_config_path("workflows/tower_vasp/neb.yaml")
+        )
+        values = _merge_neb(defaults, raw)
+        if (
+            type(values["schema_version"]) is not int
+            or values["schema_version"] != 1
+            or values["calculation_type"] != "neb"
+        ):
+            raise ValueError(
+                "native NEB requires schema_version=1 and calculation_type=neb"
+            )
+        if not isinstance(values["campaign_id"], str) or not _ID_PATTERN.fullmatch(
+            values["campaign_id"]
+        ):
+            raise ValueError("invalid NEB campaign ID")
+        calc = values["calculation"]
+        if (
+            calc["backend"] != "vasp_vtst"
+            or calc["endpoint_policy"] != "require_converged"
+        ):
+            raise ValueError(
+                "native NEB requires vasp_vtst and require_converged endpoints"
+            )
+        if not isinstance(calc["surface_relaxation"]["enabled"], bool):
+            raise TypeError("surface_relaxation.enabled must be boolean")
+        if calc["mobility"] != "from_manifest" or calc["neb"]["cell_policy"] != "fixed":
+            raise ValueError(
+                "native NEB requires explicit manifest mobility and fixed cell"
+            )
+        if calc["endpoints"]["optimizer"] != "conjugate_gradient":
+            raise ValueError("unsupported endpoint optimizer")
+        for name in ("relaxation_enabled",):
+            if not isinstance(calc["endpoints"][name], bool):
+                raise TypeError(f"{name} must be boolean")
+        if calc["neb"]["seed_policy"] not in {
+            "regenerate_idpp_from_dft_endpoints",
+            "require_exact_dft_endpoints",
+        }:
+            raise ValueError("unsupported seed policy")
+        interp = calc["neb"]["interpolation"]
+        if interp["method"] not in {"idpp", "linear"}:
+            raise ValueError("unsupported interpolation method")
+        for name in ("apply_to_supplied_seed", "mic"):
+            if not isinstance(interp[name], bool):
+                raise TypeError(f"interpolation.{name} must be boolean")
+        ordinary, climbing = calc["neb"]["ordinary"], calc["neb"]["climbing"]
+        if not ordinary["enabled"] and not climbing["enabled"]:
+            raise ValueError("at least one NEB stage must be enabled")
+        parent = values["parent_band"]
+        if parent is not None:
+            ParentBand.from_mapping(parent, source.parent)
+            if ordinary["enabled"]:
+                raise ValueError("external parent and ordinary stage are ambiguous")
+        elif not ordinary["enabled"]:
+            raise ValueError("CI-only requires a committed ordinary parent")
+        for key, value in values["validation"].items():
+            if key.endswith(("_A", "_eV")) and value is not None:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value <= 0
+                ):
+                    raise ValueError(f"validation.{key} must be finite and positive")
+        for name in ("trajectory_interval_steps", "checkpoint_interval_steps"):
+            value = values["outputs"][name]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"outputs.{name} must be a positive integer")
+        formats = values["outputs"]["plot_formats"]
+        if (
+            not isinstance(formats, list)
+            or not formats
+            or any(x not in {"png", "svg"} for x in formats)
+        ):
+            raise ValueError("plot_formats supports png and svg")
+        if values["analysis"]["primary_energy_kind"] != "free_energy_eV":
+            raise ValueError("native optimized band uses F; report E0 separately")
+        if (
+            values["restart"]["policy"] != "committed_band_warm_start"
+            or values["restart"]["allow_changed_physics"] is not False
+        ):
+            raise ValueError("unsupported native restart/physics policy")
+        if values["restart"]["unknown_budget_policy"] != "block":
+            raise ValueError("unknown native budget must block automatic restart")
+        if values["validation"]["final_force_evidence"] != "raw_or_matched_static":
+            raise ValueError("unsupported force evidence policy")
+        # 기존 core의 수치를 읽기만 하며 native용 fake NEBConfig를 만들지 않는다.
+        neutral = load_yaml_mapping(default_config_path("calculations/neb.yaml"))
+        geometry = neutral.get("neb", neutral.get("calculation", neutral))
+        if "n_images_total" not in geometry:
+            geometry = neutral
+        for key in (
+            "duplicate_tolerance_A",
+            "periodic_branch_tolerance_A",
+            "periodic_policy",
+        ):
+            if values["validation"][key] is None:
+                values["validation"][key] = geometry[key]
+        stage = geometry.get("idpp", neutral.get("idpp", {}))
+        for key in ("dt", "maxstep_A", "method_name"):
+            if interp[key] is None:
+                interp[key] = geometry["method"] if key == "method_name" else stage[key]
+        for key in ("source",):
+            if not isinstance(values[key], Mapping):
+                raise TypeError(f"{key} must be a mapping")
+        if values["source"]["type"] != "endpoint_manifest":
+            raise ValueError("source.type must be endpoint_manifest")
+        from arcas.calculations.vasp.neb_config import BandConfig
+
+        BandConfig.from_mapping(values)
+        source_values = values["source"]
+        if source_values["manifest"] is not None and (
+            not isinstance(source_values["manifest"], str)
+            or not source_values["manifest"].strip()
+        ):
+            raise ValueError("source.manifest must be null or a nonempty path string")
+        elements = source_values["elements"]
+        if (
+            not isinstance(elements, list)
+            or any(not isinstance(x, str) or not x.strip() for x in elements)
+            or len(set(elements)) != len(elements)
+        ):
+            raise ValueError("source.elements must contain distinct nonempty strings")
+        for name, value in (
+            (
+                "require_reaction_identity",
+                values["validation"]["require_reaction_identity"],
+            ),
+            (
+                "free_energy_diagram.enabled",
+                values["outputs"]["free_energy_diagram"]["enabled"],
+            ),
+            (
+                "reuse_complete_wavecar_if_compatible",
+                values["restart"]["reuse_complete_wavecar_if_compatible"],
+            ),
+            (
+                "reuse_complete_chgcar_if_compatible",
+                values["restart"]["reuse_complete_chgcar_if_compatible"],
+            ),
+        ):
+            if not isinstance(value, bool):
+                raise TypeError(f"{name} must be boolean")
+        if any(
+            values["restart"][key]
+            for key in (
+                "reuse_complete_wavecar_if_compatible",
+                "reuse_complete_chgcar_if_compatible",
+            )
+        ):
+            raise ValueError(
+                "native v1 supports coordinate warm starts, not automatic electronic restart-file reuse"
+            )
+        if values["outputs"]["free_energy_diagram"]["enabled"]:
+            raise ValueError(
+                "automatic CHE diagram requires external free-energy references; use plot_diagram explicitly"
+            )
+        if not values["validation"]["require_reaction_identity"]:
+            raise ValueError("native NEB requires reaction identity validation")
+        if values["validation"]["raw_force_thresholds"] != "from_stage_fmax":
+            raise ValueError("raw force thresholds must come from stage fmax")
+        if values["validation"]["raw_force_source"] != "unknown":
+            raise ValueError(
+                "raw_force_source must be unknown; verified binary capability owns force provenance"
+            )
+        if values["outputs"]["always_save_initial_stage_final_and_final"] is not True:
+            raise ValueError("initial/stage/final bands must always be saved")
+        if (
+            values["outputs"]["path_plot"] != "actual_images"
+            or values["outputs"]["free_energy_diagram"]["ts_connector"]
+            != "quadratic_arch"
+        ):
+            raise ValueError("unsupported path/TS plot mode")
+        kinds = values["analysis"]["also_report_energy_kinds"]
+        if kinds != ["e0_energy_eV"]:
+            raise ValueError(
+                "native v1 requires also_report_energy_kinds: [e0_energy_eV]"
+            )
+        difference = values["analysis"][
+            "maximum_barrier_energy_convention_difference_eV"
+        ]
+        if (
+            isinstance(difference, bool)
+            or not isinstance(difference, (int, float))
+            or not math.isfinite(difference)
+            or difference <= 0
+        ):
+            raise ValueError("energy convention threshold must be positive and finite")
+        rules = values["validation"]["reaction_rules_config"]
+        if rules is not None and (not isinstance(rules, str) or not rules.strip()):
+            raise ValueError(
+                "reaction_rules_config must be null or a nonempty path string"
+            )
+        campaign = cls(source, file_sha256(source), _immutable_mapping(values))
+        campaign.geometry()
+        campaign.idpp()
+        return campaign
+
+    def resolve(self, value: str | Path) -> Path:
+        """상대 경로가 실행 CWD에 따라 바뀌지 않도록 YAML 위치에서 해석한다."""
+        path = Path(value).expanduser()
+        return (
+            (self.source_path.parent / path).resolve()
+            if not path.is_absolute()
+            else path.resolve()
+        )
+
+    @property
+    def parent(self) -> ParentBand | None:
+        values = self.document["parent_band"]
+        return (
+            None
+            if values is None
+            else ParentBand.from_mapping(values, self.source_path.parent)
+        )
+
+    @property
+    def band(self):
+        from arcas.calculations.vasp.neb_config import BandConfig
+
+        return BandConfig.from_mapping(self.document)
+
+    def geometry(self):
+        from arcas.calculations.neb.configuration import BandConfig
+
+        values = self.document["validation"]
+        return BandConfig(
+            n_images_total=self.band.n_images_total,
+            cell_tolerance_A=values["cell_tolerance_A"],
+            position_tolerance_A=values["fixed_position_tolerance_A"],
+            duplicate_tolerance_A=values["duplicate_tolerance_A"],
+            periodic_branch_tolerance_A=values["periodic_branch_tolerance_A"],
+            periodic_policy=values["periodic_policy"],
+        )
+
+    def idpp(self):
+        from arcas.calculations.neb.configuration import IDPPConfig
+
+        values = self.document["calculation"]["neb"]["interpolation"]
+        return IDPPConfig(
+            values["method_name"],
+            self.band.spring,
+            values["fmax_eV_A"],
+            values["max_steps"],
+            values["dt"],
+            values["maxstep_A"],
+            values["mic"],
+        )
+
+    def protocol_path(self) -> Path:
+        value = self.document["calculation"]["vasp_protocol_config"]
+        return (
+            default_config_path("calculations/vasp/oc20_rpbe_d3_neb.yaml")
+            if value is None
+            else self.resolve(value)
+        )
+
+
+def _load_neb(path, *, nurion_path=None, protocol_path=None, methods_path=None):
+    """기존 Tower root를 재사용하여 NEB가 두 번째 scheduler를 만들지 않게 한다."""
+    neb = NebCampaign.from_yaml(path)
+    protocol = VaspProtocolConfig.from_yaml(protocol_path or neb.protocol_path())
+    if protocol.protocol_type != "oc20-rpbe-d3-neb":
+        raise ValueError("native NEB requires a native electronic protocol")
+    # source_path/SHA는 전자 protocol 원본의 증명이며 resolved tolerance의 원본은
+    # 별도로 보존하는 campaign YAML입니다. 수치를 writer마다 다시 해석하지 않습니다.
+    protocol = replace(
+        protocol,
+        poscar_roundtrip_tolerance_A=neb.document["validation"][
+            "poscar_roundtrip_tolerance_A"
+        ],
+    )
+    campaign = TowerVaspCampaignConfig(
+        campaign_id=neb.document["campaign_id"],
+        calculation_type="vasp_neb",
+        method_id=neb.document["calculation"]["method_id"],
+        vasp_protocol_id=protocol.protocol_id,
+        prepared_structures_per_part=None,
+        source_path=neb.source_path,
+        source_sha256=neb.source_sha256,
+    )
+    nurion = NurionConfig.from_yaml(
+        nurion_path or default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    if nurion.neb is None:
+        raise ValueError("native NEB requires a dedicated neb_runtime section")
+    return TowerVaspConfig(
+        campaign,
+        nurion,
+        protocol,
+        CalculationMethodRegistry.from_yaml(methods_path),
+        None,
+        neb,
+    )

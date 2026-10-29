@@ -13,7 +13,6 @@ from pathlib import Path
 
 from arcas.calculations.vasp.vasp_results import VaspProcessResult
 
-
 _TRUNCATION_MARKER = b"\n[... VASP stdout middle omitted by ARCAS ...]\n"
 
 
@@ -86,9 +85,10 @@ class _BoundedStdoutCapture:
         """pipe EOF까지 소비하고, 디스크 오류가 나도 process가 막히지 않게 계속 읽는다."""
 
         try:
-            with self.destination.open("wb") as head_handle, self.tail_path.open(
-                "w+b"
-            ) as tail_handle:
+            with (
+                self.destination.open("wb") as head_handle,
+                self.tail_path.open("w+b") as tail_handle,
+            ):
                 while True:
                     chunk = (
                         self.source.read1()
@@ -119,7 +119,9 @@ class _BoundedStdoutCapture:
                         head_handle.write(tail_handle.read(self.tail_write_position))
                 head_handle.flush()
                 if head_handle.tell() > self.maximum_bytes:
-                    raise RuntimeError("bounded VASP stdout exceeded configured maximum")
+                    raise RuntimeError(
+                        "bounded VASP stdout exceeded configured maximum"
+                    )
         except BaseException as exc:
             self.error = exc
             # Writer 오류로 pipe를 방치하면 VASP가 full pipe에서 멈춥니다. 남은 출력은
@@ -152,7 +154,7 @@ def _terminate_process_group(
     *,
     termination_grace_s: float,
 ) -> None:
-    """MPI launcher와 그 자식 rank를 같은 process group 단위로 종료한다.
+    """local launcher process group을 종료한다. 원격 MPI rank 종료 증거는 아니다.
 
     mpirun 부모 process만 terminate하면 계산 rank가 node에 남을 수 있습니다. VASP를 독립
     session으로 시작한 뒤 SIGTERM과 YAML grace를 적용하고, 끝나지 않을 때만 SIGKILL을
@@ -175,7 +177,7 @@ def _terminate_process_group(
         process.wait()
 
 
-def run_vasp_single_point(
+def run_vasp(
     command_tokens: Sequence[str],
     calculation_directory: str | Path,
     *,
@@ -222,7 +224,9 @@ def run_vasp_single_point(
     if not tokens or any(not value for value in tokens):
         raise ValueError("command_tokens must contain non-empty strings")
     if timeout_s <= 0 or poll_interval_s <= 0 or termination_grace_s <= 0:
-        raise ValueError("VASP timeout, poll interval and termination grace must be positive")
+        raise ValueError(
+            "VASP timeout, poll interval and termination grace must be positive"
+        )
     if min(stdout_maximum_bytes, stdout_head_bytes, stdout_tail_bytes) < 1:
         raise ValueError("stdout byte limits must be positive")
     if (
@@ -232,7 +236,9 @@ def run_vasp_single_point(
         raise ValueError("stdout head, marker and tail exceed maximum bytes")
     directory = Path(calculation_directory).expanduser().resolve()
     if not directory.is_dir():
-        raise FileNotFoundError(f"VASP calculation directory does not exist: {directory}")
+        raise FileNotFoundError(
+            f"VASP calculation directory does not exist: {directory}"
+        )
 
     stdout_path = directory / "vasp.stdout"
     stderr_path = directory / "vasp.stderr"
@@ -269,9 +275,7 @@ def run_vasp_single_point(
                         process,
                         termination_grace_s=termination_grace_s,
                     )
-                    raise TimeoutError(
-                        f"VASP process exceeded timeout_s={timeout_s:g}"
-                    )
+                    raise TimeoutError(f"VASP process exceeded timeout_s={timeout_s:g}")
                 if progress_callback is not None:
                     progress_callback()
                 time.sleep(min(poll_interval_s, max(timeout_s - elapsed, 0.0)))
@@ -294,3 +298,71 @@ def run_vasp_single_point(
         stdout_path=str(stdout_path),
         stderr_path=str(stderr_path),
     )
+
+
+def run_vasp_single_point(
+    command_tokens: Sequence[str],
+    calculation_directory: str | Path,
+    *,
+    timeout_s: float,
+    poll_interval_s: float,
+    termination_grace_s: float,
+    stdout_maximum_bytes: int,
+    stdout_head_bytes: int,
+    stdout_tail_bytes: int,
+    progress_callback: Callable[[], None] | None = None,
+) -> VaspProcessResult:
+    """기존 static 호출을 공통 native process 실행에 위임한다.
+
+    입력값/기능/반환값/오류
+    -----------------------
+    ``run_vasp``와 같으며 기존 keyword·signature 계약도 보존합니다.
+    """
+    return run_vasp(
+        command_tokens,
+        calculation_directory,
+        timeout_s=timeout_s,
+        poll_interval_s=poll_interval_s,
+        termination_grace_s=termination_grace_s,
+        stdout_maximum_bytes=stdout_maximum_bytes,
+        stdout_head_bytes=stdout_head_bytes,
+        stdout_tail_bytes=stdout_tail_bytes,
+        progress_callback=progress_callback,
+    )
+
+
+def vasp_command(
+    runtime_snapshot, mpi_ranks: int, binary_variant: str
+) -> tuple[str, ...]:
+    """runtime token template를 공통 방식으로 렌더링한다.
+
+    입력값/기능/반환값/오류
+    -----------------------
+    native/static이 같은 명령 계약을 사용하며 shell 문자열을 만들지 않습니다.
+    """
+    from collections.abc import Mapping
+
+    if isinstance(mpi_ranks, bool) or not isinstance(mpi_ranks, int) or mpi_ranks < 1:
+        raise ValueError("Tower VASP worker MPI ranks must be positive")
+    launcher = str(runtime_snapshot.get("mpi_launcher", ""))
+    binaries = runtime_snapshot.get("vasp_binaries")
+    if not isinstance(binaries, Mapping) or binary_variant not in binaries:
+        raise ValueError(
+            f"runtime snapshot lacks VASP binary variant {binary_variant!r}"
+        )
+    binary = str(binaries[binary_variant].get("path", ""))
+    arguments = runtime_snapshot.get("mpi_arguments")
+    if not Path(launcher).is_absolute() or not Path(binary).is_absolute():
+        raise ValueError("runtime snapshot launcher and VASP binary must be absolute")
+    if not isinstance(arguments, list) or not arguments:
+        raise ValueError("runtime snapshot requires mpi_arguments token list")
+    replacements = {"{mpi_ranks}": str(mpi_ranks), "{vasp_binary}": binary}
+    tokens = (
+        launcher,
+        *(replacements.get(str(token), str(token)) for token in arguments),
+    )
+    if binary not in tokens or str(mpi_ranks) not in tokens:
+        raise ValueError(
+            "runtime mpi_arguments did not use VASP binary/rank placeholders"
+        )
+    return tokens

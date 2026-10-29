@@ -12,7 +12,6 @@ import yaml
 
 from arcas.storage.parquet_parts import read_dataset, write_part
 
-
 _LIST_I8 = pa.list_(pa.int8())
 _LIST_I16 = pa.list_(pa.int16())
 _LIST_I32 = pa.list_(pa.int32())
@@ -178,6 +177,22 @@ TASK_SCHEMA = pa.schema(
     ],
     metadata={b"schema_name": b"arcas_tower_vasp_tasks_v1"},
 )
+
+# static task part는 그대로 두고 native band task만 명시적인 DAG/소유권 필드를 추가한다.
+BAND_TASK_SCHEMA = pa.schema(
+    list(TASK_SCHEMA)
+    + [
+        ("task_kind", pa.string()),
+        ("band_id", pa.string()),
+        ("stage_id", pa.string()),
+        ("parent_task_ids", _LIST_TEXT),
+        ("required_parent_commits", _LIST_TEXT),
+        ("attempt_id", pa.string()),
+        ("generation", pa.int64()),
+    ],
+    metadata={b"schema_name": b"arcas_tower_vasp_band_tasks_v1"},
+)
+
 
 VASP_RESULT_SCHEMA = pa.schema(
     [
@@ -455,6 +470,7 @@ class VaspValidationRepository:
         "results/single_point_results",
         "context",
     )
+    _NEB_DIRECTORIES = ("results/neb", "context")
     # ReferencePool은 VASP queue를 실행하지 않는 읽기/SevenNet 계산 저장소입니다.
     # prepare가 config와 provenance를 쓰므로 새 pool에는 두 directory를 만들되,
     # 과거 schema-1 pool을 열 때는 legacy input layout 외에는 강제하지 않습니다.
@@ -464,6 +480,7 @@ class VaspValidationRepository:
         "energy_force_validation",
         "vasp_single_point",
         "energy_force_reference_pool",
+        "vasp_neb",
     )
 
     _STRUCTURE_SOURCES = ("adsorption_trajectory", "structure_db", "generic")
@@ -475,6 +492,7 @@ class VaspValidationRepository:
         prepared_frames_directory: str,
         vasp_tasks_directory: str,
         structure_source: str = "adsorption_trajectory",
+        calculation_type: str | None = None,
     ) -> None:
         """이미 검증되거나 생성된 campaign root 경로와 입구 스키마 종류를 보관한다.
 
@@ -492,6 +510,10 @@ class VaspValidationRepository:
         self._prepared_frames_directory = prepared_frames_directory
         self._vasp_tasks_directory = vasp_tasks_directory
         self.structure_source = structure_source
+        self.calculation_type = calculation_type
+        self._task_schema = (
+            BAND_TASK_SCHEMA if calculation_type == "vasp_neb" else TASK_SCHEMA
+        )
         if structure_source == "generic":
             self._prepared_frame_schema = GENERIC_PREPARED_STRUCTURE_SCHEMA
         elif structure_source == "structure_db":
@@ -522,9 +544,15 @@ class VaspValidationRepository:
                 f"unsupported calculation_type: {calculation_type!r} "
                 f"(supported: {list(cls._CALCULATION_TYPES)})"
             )
-        if calculation_type == "vasp_single_point" and structure_source != "generic":
-            raise ValueError("vasp_single_point requires structure_source='generic'")
-        if calculation_type != "vasp_single_point" and structure_source == "generic":
+        if (
+            calculation_type in {"vasp_single_point", "vasp_neb"}
+            and structure_source != "generic"
+        ):
+            raise ValueError(f"{calculation_type} requires structure_source='generic'")
+        if (
+            calculation_type not in {"vasp_single_point", "vasp_neb"}
+            and structure_source == "generic"
+        ):
             raise ValueError(
                 "generic structure_source is reserved for vasp_single_point campaigns"
             )
@@ -546,7 +574,11 @@ class VaspValidationRepository:
             directories = (
                 *inputs,
                 *cls._COMMON_CAMPAIGN_DIRECTORIES,
-                *cls._SINGLE_POINT_DIRECTORIES,
+                *(
+                    cls._NEB_DIRECTORIES
+                    if calculation_type == "vasp_neb"
+                    else cls._SINGLE_POINT_DIRECTORIES
+                ),
             )
         for relative in directories:
             (root / relative).mkdir(parents=True, exist_ok=False)
@@ -559,10 +591,13 @@ class VaspValidationRepository:
             ),
             vasp_tasks_directory="inputs/vasp_tasks",
             structure_source=structure_source,
+            calculation_type=calculation_type,
         )
 
     @classmethod
-    def open_existing(cls, campaign_directory: str | Path) -> "VaspValidationRepository":
+    def open_existing(
+        cls, campaign_directory: str | Path
+    ) -> "VaspValidationRepository":
         """기존 validation 저장소를 열되 역할별 필수 directory를 엄격히 검사한다.
 
         SevenNet ``energy_force_reference_pool``은 VASP를 실행하지 않는 읽기 전용 입력
@@ -578,7 +613,11 @@ class VaspValidationRepository:
         if not manifest_path.is_file():
             raise FileNotFoundError(manifest_path)
         document = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or document.get("schema_version") not in {1, 2}:
+        if not isinstance(document, dict) or document.get("schema_version") not in {
+            1,
+            2,
+            3,
+        }:
             raise ValueError("unsupported or invalid Tower VASP manifest")
         if document.get("schema_version") == 2 and (
             document.get("calculation_type") != "vasp_single_point"
@@ -588,7 +627,15 @@ class VaspValidationRepository:
                 "Tower VASP manifest schema 2 requires generic vasp_single_point"
             )
 
-        is_reference_pool = document.get("validation_type") == "energy_force_reference_pool"
+        is_neb = document.get("schema_version") == 3
+        if is_neb and (
+            document.get("calculation_type") != "vasp_neb"
+            or document.get("structure_source") != "generic"
+        ):
+            raise ValueError("Tower VASP manifest schema 3 requires generic vasp_neb")
+        is_reference_pool = (
+            document.get("validation_type") == "energy_force_reference_pool"
+        )
         is_generic = (
             document.get("schema_version") == 2
             and document.get("calculation_type") == "vasp_single_point"
@@ -598,18 +645,22 @@ class VaspValidationRepository:
         if not is_reference_pool:
             required = (
                 *required,
-                *(cls._SINGLE_POINT_DIRECTORIES if is_generic else cls._ENERGY_FORCE_DIRECTORIES),
+                *(
+                    cls._NEB_DIRECTORIES
+                    if is_neb
+                    else (
+                        cls._SINGLE_POINT_DIRECTORIES
+                        if is_generic
+                        else cls._ENERGY_FORCE_DIRECTORIES
+                    )
+                ),
             )
-        missing = [
-            relative
-            for relative in required
-            if not (root / relative).is_dir()
-        ]
+        missing = [relative for relative in required if not (root / relative).is_dir()]
         if missing:
             raise ValueError(f"campaign is missing required directories: {missing}")
         generic_layout = all(
             (root / relative).is_dir() for relative in cls._GENERIC_INPUT_DIRECTORIES
-        ) and is_generic
+        ) and (is_generic or is_neb)
         current_layout = all(
             (root / relative).is_dir() for relative in cls._CURRENT_INPUT_DIRECTORIES
         )
@@ -635,6 +686,7 @@ class VaspValidationRepository:
             structure_source=str(
                 document.get("structure_source", "adsorption_trajectory")
             ),
+            calculation_type=document.get("calculation_type"),
         )
 
     @staticmethod
@@ -718,10 +770,14 @@ class VaspValidationRepository:
         relative = Path(str(input_part_reference))
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError("prepared-frame part reference must be bundle-relative")
-        directory = (self.campaign_directory / self._prepared_frames_directory).resolve()
+        directory = (
+            self.campaign_directory / self._prepared_frames_directory
+        ).resolve()
         part = (self.campaign_directory / relative).resolve()
         if not part.is_relative_to(directory) or not part.is_file():
-            raise FileNotFoundError(f"prepared-frame part is outside/missing: {relative}")
+            raise FileNotFoundError(
+                f"prepared-frame part is outside/missing: {relative}"
+            )
         table = pq.read_table(part, schema=self._prepared_frame_schema)
         selected = table.filter(pc.equal(table["frame_id"], frame_id))
         if selected.num_rows != 1:
@@ -748,14 +804,30 @@ class VaspValidationRepository:
     def write_tasks(self, part_name: str, rows) -> Path:
         """누리온에서 실행할 작은 VASP task reference part를 쓴다."""
 
-        return self._write(self._vasp_tasks_directory, TASK_SCHEMA, part_name, rows)
+        if self.calculation_type == "vasp_neb":
+            defaults = {
+                "task_kind": "ordinary",
+                "band_id": None,
+                "stage_id": None,
+                "parent_task_ids": [],
+                "required_parent_commits": [],
+                "attempt_id": None,
+                "generation": 0,
+            }
+            rows = [{**defaults, **dict(row)} for row in rows]
+            for row in rows:
+                if not row["band_id"] or not row["stage_id"]:
+                    raise ValueError("native band tasks require band_id and stage_id")
+        return self._write(
+            self._vasp_tasks_directory, self._task_schema, part_name, rows
+        )
 
     def read_tasks(self) -> pa.Table:
         """준비된 VASP task reference 전체를 읽는다."""
 
         return read_dataset(
             self.campaign_directory / self._vasp_tasks_directory,
-            TASK_SCHEMA,
+            self._task_schema,
         )
 
     def write_vasp_result_part(self, part_name: str, row) -> Path:
@@ -774,7 +846,9 @@ class VaspValidationRepository:
         from arcas.storage.parquet_parts import validate_part_name
 
         validate_part_name(part_name)
-        return self.campaign_directory / "results/vasp_parts" / f"part-{part_name}.parquet"
+        return (
+            self.campaign_directory / "results/vasp_parts" / f"part-{part_name}.parquet"
+        )
 
     def read_vasp_result_part(self, part_name: str) -> dict[str, Any] | None:
         """전체 result dataset을 스캔하지 않고 예상 part 한 건만 읽는다."""
@@ -790,7 +864,9 @@ class VaspValidationRepository:
     def read_vasp_results(self) -> pa.Table:
         """성공한 VASP result part 전체를 읽는다."""
 
-        return read_dataset(self.campaign_directory / "results/vasp_parts", VASP_RESULT_SCHEMA)
+        return read_dataset(
+            self.campaign_directory / "results/vasp_parts", VASP_RESULT_SCHEMA
+        )
 
     def write_failure_part(self, part_name: str, row) -> Path:
         """실패 record를 쓰되 같은 이름·같은 값의 recovery 재호출은 멱등 허용한다.

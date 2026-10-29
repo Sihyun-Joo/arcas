@@ -63,7 +63,10 @@ cd /home/users/sihyun/03_GEN/18_ARCAS_package
 `.venv`, base Python, `/opt/anaconda` Python과 혼용하지 않는다. 명령은 환경 활성화 여부에
 의존하지 않도록 위의 절대 Python 경로를 사용하는 것을 기본으로 한다.
 
-빌드 단계·린터·포매터는 없다. `pyproject.toml`의 선택 의존성:
+형식 검사·포매터는 test extra의 Ruff 0.17.3을 쓴다. 검사 범위는 pyproject.toml의
+E4/E7/E9/F/I이며, 이번 NEB 수정 대상 Python 파일은 check와 format --check를 모두 통과해야 한다.
+공유 multi 환경에 없으면 임시 tool 디렉토리로 설치하여 검사하고 패키지·모델은 변경하지 않는다.
+전체 기존 패키지에 남은 형식 부채를 이번 수정 결과와 혼동하지 않는다. `pyproject.toml`의 선택 의존성:
 `test`, `soap`(dscribe), `gpu`(torch/sevenn).
 
 `scripts/validation_with_legacy/*.py`는 수백만 행을 훑거나 GPU를 쓴다.
@@ -223,12 +226,13 @@ hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈�
 
 ### Electrocatalysis
 
-- 현재 ARCAS 공개 API는 같은 method·adsorbate reference set의 `H`, `O`, `OH`, `OOH`
-  흡착에너지를 정확히 모두 요구한다.
+- 현재 ARCAS 공개 API는 같은 method·adsorbate reference set의 `O`, `OH`, `OOH`
+  흡착에너지를 반드시 요구하고 `H`는 선택이다. H가 없으면 HER 경로·과전압만 빠지고
+  OER/ORR은 그대로다(`result.reactions`가 단일 출처).
 - 보정값, 평형전위, 수치 허용오차와 그림 스타일은
   `configs/properties/electrocatalysis.yaml` (`schema_version: 3`)이 소유한다.
 - `properties/electrocatalysis.py`가 HER/OER/ORR 수식과 OER→ORR 역경로를 소유하고,
-  `workflows/electrocatalysis_run.py`는 결과 저장과 3×2 그림만 담당한다. workflow에서 부호
+  `workflows/electrocatalysis_run.py`는 결과 저장과 반응 수 × 2 그림만 담당한다. workflow에서 부호
   공식을 다시 쓰지 않는다.
 - 한 실행은 `electrocatalysis_result.yaml`과 `free_energy_diagram.png`를 만들며 기존 파일을
   덮어쓰지 않는다. 상세 계약은 `docs/architecture/WORKFLOWS.md` §6이 단일 기준이다.

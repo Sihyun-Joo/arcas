@@ -10,13 +10,13 @@ import re
 from enum import Enum
 
 
-
 class CalculationTask(str, Enum):
-    """ARCAS 기본 계산 실행기 세 종류의 전체 이름."""
+    """ARCAS 기본 계산 실행기의 전체 이름."""
 
     SINGLE_POINT_WITHOUT_FORCES = "single_point_without_forces"
     SINGLE_POINT_WITH_FORCES = "single_point_with_forces"
     RELAXATION = "relaxation"
+    NUDGED_ELASTIC_BAND = "nudged_elastic_band"
 
 
 class CalculationPurpose(str, Enum):
@@ -25,6 +25,7 @@ class CalculationPurpose(str, Enum):
     BULK_REFERENCE = "bulk_reference"
     GAMMA = "gamma"
     ADSORPTION = "adsorption"
+    REACTION_PATH = "reaction_path"
 
 
 _FIELD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -69,7 +70,10 @@ def make_run_id(calculation_id: str, run_number: int) -> str:
 
     if not isinstance(calculation_id, str) or not calculation_id:
         raise ValueError("calculation_id cannot be empty")
-    if not isinstance(run_number, int) or isinstance(run_number, bool) or run_number < 1:
+    if (
+        not isinstance(run_number, int)
+        or isinstance(run_number, bool)
+        or run_number < 1
+    ):
         raise ValueError("run_number must be a positive integer")
     return f"{calculation_id}__r{run_number:02d}"
-

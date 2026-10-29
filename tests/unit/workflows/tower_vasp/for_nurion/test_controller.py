@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import yaml
+
+import arcas.workflows.tower_vasp.for_nurion.controller as tower_vasp_controller
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
@@ -13,8 +16,6 @@ from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
-import arcas.workflows.tower_vasp.for_nurion.controller as tower_vasp_controller
-import yaml
 
 
 def test_terminal_controller_finishes_without_querying_or_submitting_pbs(
@@ -76,12 +77,15 @@ def test_worker_queue_selection_respects_per_queue_campaign_limit() -> None:
         for queue_name, count in (("norm_skl", 6), ("flat", 50))
         for _ in range(count)
     )
-    assert select_nurion_worker_queue(
-        jobs,
-        config,
-        worker_job_name=worker_name,
-        controller_queue="debug",
-    ) == "normal"
+    assert (
+        select_nurion_worker_queue(
+            jobs,
+            config,
+            worker_job_name=worker_name,
+            controller_queue="debug",
+        )
+        == "normal"
+    )
 
 
 def test_expired_worker_claim_is_written_as_infrastructure_failure(
@@ -177,8 +181,7 @@ def test_controller_failure_restart_is_bounded_and_audited(
     monkeypatch.setattr(
         tower_vasp_controller,
         "_submit_next_controller",
-        lambda *a, **k: observed.append(k["automatic_restart_count"])
-        or "456.server",
+        lambda *a, **k: observed.append(k["automatic_restart_count"]) or "456.server",
     )
 
     assert (
@@ -204,3 +207,140 @@ def test_controller_failure_restart_is_bounded_and_audited(
         is None
     )
     assert observed == [1]
+
+
+def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
+    from types import SimpleNamespace
+
+    original = TowerVaspConfig.from_yaml_paths()
+    config = SimpleNamespace(
+        neb=object(),
+        nurion=SimpleNamespace(
+            neb={"maximum_active_band_jobs": 1},
+            worker=original.nurion.worker,
+            queues=original.nurion.queues,
+            controller=original.nurion.controller,
+        ),
+    )
+    jobs = [{"queue": "normal", "Job_Name": "native-worker", "job_state": "E"}]
+    assert (
+        select_nurion_worker_queue(
+            jobs, config, worker_job_name="native-worker", controller_queue="debug"
+        )
+        is None
+    )
+
+
+def test_native_unknown_qsub_receipt_blocks_another_allocation(tmp_path):
+    from types import SimpleNamespace
+
+    from arcas.workflows.tower_vasp.for_nurion.controller import _native_occupied
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = TowerVaspFileQueue(campaign, shard_count=2)
+    directory = campaign / "provenance/worker_submissions"
+    directory.mkdir()
+    write_atomic_yaml(
+        directory / "worker-1.yaml",
+        {"schema_version": 1, "status": "unknown", "worker_id": "worker-1"},
+        replace_existing=False,
+    )
+    assert (
+        _native_occupied(
+            campaign,
+            SimpleNamespace(),
+            {"qstat_executable": "/bin/true"},
+            (),
+            queue,
+            "native-worker",
+        )
+        == 1
+    )
+
+
+def test_native_missing_live_job_requires_historical_terminal_record(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from arcas.workflows.tower_vasp.for_nurion.controller import _native_occupied
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = TowerVaspFileQueue(campaign, shard_count=2)
+    directory = campaign / "provenance/worker_submissions"
+    directory.mkdir()
+    path = directory / "worker-1.yaml"
+    write_atomic_yaml(
+        path,
+        {"schema_version": 1, "status": "submitted", "pbs_job_id": "123.server"},
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        tower_vasp_controller,
+        "job_dead",
+        lambda *a, **k: {"terminal": False, "verified_dead": False},
+    )
+    assert (
+        _native_occupied(
+            campaign,
+            SimpleNamespace(),
+            {"qstat_executable": "/bin/true"},
+            (),
+            queue,
+            "native-worker",
+        )
+        == 1
+    )
+    monkeypatch.setattr(
+        tower_vasp_controller,
+        "job_dead",
+        lambda *a, **k: {"terminal": True, "verified_dead": False},
+    )
+    assert (
+        _native_occupied(
+            campaign,
+            SimpleNamespace(),
+            {"qstat_executable": "/bin/true"},
+            (),
+            queue,
+            "native-worker",
+        )
+        == 0
+    )
+    assert yaml.safe_load(path.read_text())["status"] == "finished"
+
+
+def test_native_ambiguous_qsub_is_durably_recorded_before_retry(tmp_path, monkeypatch):
+    import pytest
+
+    from arcas.workflows.tower_vasp.for_nurion.controller import _submit_native_worker
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    script = campaign / "launchers/worker-1.pbs"
+    script.write_text("#!/bin/sh\n")
+
+    def lost_response(*args):
+        path = campaign / "provenance/worker_submissions/worker-1.yaml"
+        assert yaml.safe_load(path.read_text())["status"] == "submitting"
+        raise RuntimeError("qsub response lost")
+
+    monkeypatch.setattr(tower_vasp_controller, "submit_nurion_job", lost_response)
+    with pytest.raises(RuntimeError, match="response lost"):
+        _submit_native_worker(
+            campaign, {"qsub_executable": "/bin/true"}, script, "worker-1", "normal"
+        )
+    assert (
+        yaml.safe_load(
+            (campaign / "provenance/worker_submissions/worker-1.yaml").read_text()
+        )["status"]
+        == "unknown"
+    )

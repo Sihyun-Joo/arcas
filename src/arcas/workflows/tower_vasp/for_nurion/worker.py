@@ -96,31 +96,9 @@ def _vasp_command(
 ) -> tuple[str, ...]:
     """고정된 runtime snapshot의 token template에 rank와 variant별 binary를 채운다."""
 
-    if mpi_ranks < 1:
-        raise ValueError("Tower VASP worker MPI ranks must be positive")
-    launcher = str(runtime_snapshot.get("mpi_launcher", ""))
-    binaries = runtime_snapshot.get("vasp_binaries")
-    if not isinstance(binaries, Mapping) or binary_variant not in binaries:
-        raise ValueError(
-            f"runtime snapshot lacks VASP binary variant {binary_variant!r}"
-        )
-    binary = str(binaries[binary_variant].get("path", ""))
-    arguments = runtime_snapshot.get("mpi_arguments")
-    if not Path(launcher).is_absolute() or not Path(binary).is_absolute():
-        raise ValueError("runtime snapshot launcher and VASP binary must be absolute")
-    if not isinstance(arguments, list) or not arguments:
-        raise ValueError("runtime snapshot requires mpi_arguments token list")
-    replacements = {
-        "{mpi_ranks}": str(mpi_ranks),
-        "{vasp_binary}": binary,
-    }
-    tokens = [launcher]
-    for token in arguments:
-        value = str(token)
-        tokens.append(replacements.get(value, value))
-    if binary not in tokens or str(mpi_ranks) not in tokens:
-        raise ValueError("runtime mpi_arguments did not use VASP binary/rank placeholders")
-    return tuple(tokens)
+    from arcas.calculations.vasp.vasp_runner import vasp_command
+
+    return vasp_command(runtime_snapshot, mpi_ranks, binary_variant)
 
 
 def _forces_in_arcas_order(forces_poscar, poscar_to_arcas) -> np.ndarray:
@@ -195,12 +173,16 @@ def _execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
         raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
     nodefile_value = os.environ.get("PBS_NODEFILE")
     if not nodefile_value:
-        raise RuntimeError("PBS worker requires PBS_NODEFILE for compute-node provenance")
+        raise RuntimeError(
+            "PBS worker requires PBS_NODEFILE for compute-node provenance"
+        )
     nodefile = Path(nodefile_value).expanduser().resolve()
     if not nodefile.is_file():
         raise FileNotFoundError(nodefile)
     node_names = tuple(
-        dict.fromkeys(line.strip() for line in nodefile.read_text().splitlines() if line.strip())
+        dict.fromkeys(
+            line.strip() for line in nodefile.read_text().splitlines() if line.strip()
+        )
     )
     if not node_names:
         raise ValueError("PBS_NODEFILE contains no compute node names")
@@ -266,7 +248,9 @@ def _commit_success_artifacts(
             for name in ("POSCAR", "INCAR", "KPOINTS"):
                 _copy_or_gzip(work_directory / name, temporary / name, gzip_level=None)
         contcar_is_poscar_copy = not (work_directory / "CONTCAR").is_file()
-        contcar_source = work_directory / ("POSCAR" if contcar_is_poscar_copy else "CONTCAR")
+        contcar_source = work_directory / (
+            "POSCAR" if contcar_is_poscar_copy else "CONTCAR"
+        )
         _copy_or_gzip(contcar_source, temporary / "CONTCAR", gzip_level=None)
         if keep_light:
             for name in ("OSZICAR", "vasp.stdout", "vasp.stderr"):
@@ -281,7 +265,9 @@ def _commit_success_artifacts(
                 gzip_level=gzip_level,
             )
         elif (work_directory / "OUTCAR").is_file():
-            _copy_or_gzip(work_directory / "OUTCAR", temporary / "OUTCAR", gzip_level=None)
+            _copy_or_gzip(
+                work_directory / "OUTCAR", temporary / "OUTCAR", gzip_level=None
+            )
         vasprun = work_directory / "vasprun.xml"
         if vasprun.is_file() and bool(artifact_config["gzip_vasprun_xml"]):
             _copy_or_gzip(
@@ -518,18 +504,12 @@ def _run_claimed_task(
                 "incar_sha256": input_record.incar_sha256,
                 "kpoints_sha256": input_record.kpoints_sha256,
                 "potcar_sha256": input_record.potcar_sha256,
-                "potcar_component_symbols": list(
-                    input_record.potcar_component_symbols
-                ),
+                "potcar_component_symbols": list(input_record.potcar_component_symbols),
                 "potcar_component_variants": list(
                     input_record.potcar_component_variants
                 ),
-                "potcar_component_titles": list(
-                    input_record.potcar_component_titles
-                ),
-                "potcar_component_sha256": list(
-                    input_record.potcar_component_sha256
-                ),
+                "potcar_component_titles": list(input_record.potcar_component_titles),
+                "potcar_component_sha256": list(input_record.potcar_component_sha256),
                 **input_facts,
                 "artifact_path": artifact.relative_to(campaign).as_posix(),
             },
@@ -578,18 +558,41 @@ def run_tower_vasp_worker(
     if not isinstance(tower_config, TowerVaspConfig):
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
+    runtime = load_campaign_runtime_snapshot(campaign)
+    # native 분기도 같은 고정 source 증명을 검사한 뒤에만 실행을 위임합니다.
+    verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
+    if tower_config.neb is not None:
+        from arcas.workflows.tower_vasp.neb import run_neb_worker
+
+        if not os.environ.get("PBS_JOBID"):
+            raise RuntimeError("native worker requires a PBS allocation")
+        try:
+            mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
+        except (KeyError, ValueError) as exc:
+            raise RuntimeError(
+                "worker requires integer ARCAS_TOWER_VASP_MPI_RANKS"
+            ) from exc
+        deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
+        deadline = None if deadline_text is None else float(deadline_text)
+        return run_neb_worker(
+            campaign_directory,
+            worker_id,
+            tower_config,
+            execution_provenance=_execution_provenance(worker_id, mpi_ranks),
+            worker_deadline_epoch_s=deadline,
+        )
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
         shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
     )
-    runtime = load_campaign_runtime_snapshot(campaign)
-    verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
     try:
         mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
     except (KeyError, ValueError) as exc:
-        raise RuntimeError("worker requires integer ARCAS_TOWER_VASP_MPI_RANKS") from exc
+        raise RuntimeError(
+            "worker requires integer ARCAS_TOWER_VASP_MPI_RANKS"
+        ) from exc
     deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
     deadline = None if deadline_text is None else float(deadline_text)
     maximum_tasks = int(tower_config.nurion.worker["maximum_tasks_per_worker"])

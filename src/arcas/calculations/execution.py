@@ -1,7 +1,8 @@
-"""세 기본 계산을 실행하고 energy, raw force, mobility와 trajectory를 반환한다."""
+"""기본 계산과 NEB를 실행하고 energy, raw force, mobility와 trajectory를 반환한다."""
 
 from __future__ import annotations
 
+import importlib.metadata
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -13,24 +14,24 @@ from arcas.calculations.batch_profiles import (
     ExecutionBatchProfile,
     ExecutionBatchProfileRegistry,
 )
+from arcas.calculations.calculation_config import CalculationConfig
 from arcas.calculations.calculation_identifiers import (
     CalculationPurpose,
     CalculationTask,
     make_calculation_id,
     make_run_id,
 )
-from arcas.calculations.registry import (
-    CalculationMethod,
-    CalculationMethodRegistry,
-)
-from arcas.calculations.sevennet import SevenNetBackend
 from arcas.calculations.calculation_results import (
     RelaxationResult,
     RunStatus,
     SinglePointResult,
     TrajectoryFrame,
 )
-from arcas.calculations.calculation_config import CalculationConfig
+from arcas.calculations.registry import (
+    CalculationMethod,
+    CalculationMethodRegistry,
+)
+from arcas.calculations.sevennet import SevenNetBackend
 from arcas.structures.base import AtomicStructure
 
 
@@ -129,11 +130,17 @@ def _normalize_structures(
     """비어 있지 않은 ARCAS 구조 sequence를 immutable tuple로 검사한다."""
 
     if isinstance(structures, AtomicStructure):
-        raise TypeError("structures must be a sequence; wrap one structure in [structure]")
+        raise TypeError(
+            "structures must be a sequence; wrap one structure in [structure]"
+        )
     normalized = tuple(structures)
     if not normalized:
         raise ValueError("at least one structure is required")
-    wrong = [type(item).__name__ for item in normalized if not isinstance(item, AtomicStructure)]
+    wrong = [
+        type(item).__name__
+        for item in normalized
+        if not isinstance(item, AtomicStructure)
+    ]
     if wrong:
         raise TypeError(f"all inputs must be ARCAS AtomicStructure objects: {wrong}")
     return normalized
@@ -167,7 +174,10 @@ def _expand_run_numbers(
         values = tuple(value)  # type: ignore[arg-type]
     if len(values) != count:
         raise ValueError("run_numbers length must equal structure count")
-    if any(not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in values):
+    if any(
+        not isinstance(item, int) or isinstance(item, bool) or item < 1
+        for item in values
+    ):
         raise ValueError("run numbers must be positive integers")
     return values
 
@@ -219,7 +229,7 @@ def _is_oom(error: RuntimeError) -> bool:
 
 
 class CalculationExecutor:
-    """CalculationMethod 하나로 세 기본 계산을 실행하는 public API.
+    """CalculationMethod 하나로 기본 계산과 NEB를 실행하는 public API.
 
     YAML은 생성 시 한 번만 읽습니다. 직접 만든 ``CalculationConfig``, method registry,
     batch profile registry와 backend를 전달할 수도 있어 campaign 전체에서 같은 immutable
@@ -272,6 +282,10 @@ class CalculationExecutor:
         relaxation scheduler는 ``mps_enabled``를 반드시 명시해야 합니다.
         """
 
+        if CalculationTask(task) is CalculationTask.NUDGED_ELASTIC_BAND:
+            raise NotImplementedError(
+                "NEB concurrency is not profiled; images reuse the force batch profile"
+            )
         if self.config.execution.device == "cpu":
             raise ValueError("GPU execution profiles do not apply to CPU execution")
         profile = self.profile_registry.resolve(
@@ -334,7 +348,9 @@ class CalculationExecutor:
         """원자수 bucket별 원본 index와 요청 batch 값을 반환한다."""
 
         if profile is None:
-            return [(list(range(len(structures))), self.config.execution.cpu_batch_size)]
+            return [
+                (list(range(len(structures))), self.config.execution.cpu_batch_size)
+            ]
         grouped: list[list[int]] = [[] for _ in profile.buckets]
         for index, structure in enumerate(structures):
             grouped[profile.bucket_index_for(len(structure))].append(index)
@@ -530,6 +546,139 @@ class CalculationExecutor:
         if any(result is None for result in results):
             raise AssertionError("single-point force grouping lost an input structure")
         return [result for result in results if result is not None]
+
+    def neb_provenance(self) -> dict[str, Any]:
+        """물리 identity와 runtime을 분리하여 workflow와 엔진의 재개 서명을 맞춘다."""
+        versions = {}
+        for distribution in ("ase", "sevenn", "torch", "torch-dftd", "numpy"):
+            try:
+                versions[distribution] = importlib.metadata.version(distribution)
+            except importlib.metadata.PackageNotFoundError:
+                versions[distribution] = None
+        return {
+            "physics": {
+                "method": self.method.to_dict(),
+                "method_registry_sha256": self.method_registry.source_sha256,
+                "model_artifact_sha256": self.backend.model_artifact_sha256,
+                # 수치 backend가 바뀐 실행을 동일 optimizer의 정확한 재개로 부르지 않는다.
+                "numerics": {
+                    "backend": type(self.backend).__module__
+                    + "."
+                    + type(self.backend).__qualname__,
+                    "device": self.config.execution.device,
+                    "flash_tp_enabled": self.config.execution.flash_tp_enabled,
+                    "library_versions": versions,
+                },
+            },
+            "runtime": self.config.to_dict(),
+        }
+
+    def neb(
+        self,
+        initial: AtomicStructure,
+        final: AtomicStructure,
+        *,
+        neb_config,
+        mobility: str,
+        case_id: str,
+        custom_mask=None,
+        atom_mapping=None,
+        final_image_shifts=None,
+        initial_images=None,
+        run_number=None,
+        resume_state=None,
+        snapshot_callback=None,
+    ):
+        """기존 batch E/F 경로를 주입하여 원자 보존 NEB를 메모리에서 실행한다.
+
+        입력값
+        ------
+        initial, final: 같은 원자 집합과 cell/PBC를 가진 ARCAS 구조.
+        neb_config: 독립 NEBConfig. 원본을 복사하며 endpoint를 자동 relax하지 않는다.
+        snapshot_callback: 저장 계층을 import하는 대신 전체 band를 외부로 전달한다.
+
+        반환값
+        ------
+        NEBResult: 수렴/실패 상태와 마지막 유한 band. 해석과 저장은 상위 계층의 책임이다.
+
+        주의
+        ----
+        모델을 이미지마다 열지 않고 기존 force batch와 OOM 복구를 재사용한다.
+        """
+        from arcas.calculations.neb.configuration import NEBConfig
+        from arcas.calculations.neb.execution import execute_neb
+
+        if not isinstance(initial, AtomicStructure) or not isinstance(
+            final, AtomicStructure
+        ):
+            raise TypeError("NEB endpoints must be AtomicStructure objects")
+        if not isinstance(neb_config, NEBConfig):
+            raise TypeError("neb_config must be NEBConfig")
+        if run_number is not None:
+            _expand_run_numbers(run_number, 1)
+        mask = resolve_mobility_mask(initial, mobility, custom_mask=custom_mask)
+        make_calculation_id(
+            initial.structure_id or "unregistered",
+            CalculationTask.NUDGED_ELASTIC_BAND,
+            case_id,
+            self.method.method_id,
+            neb_config.protocol_id,
+        )
+        calculation_id, run_id = _identity(
+            initial,
+            task=CalculationTask.NUDGED_ELASTIC_BAND,
+            case_id=case_id,
+            method_id=self.method.method_id,
+            protocol_id=neb_config.protocol_id,
+            run_number=run_number,
+        )
+        provenance = self.neb_provenance()
+        provenance["identity"] = {
+            "calculation_id": calculation_id,
+            "run_id": run_id,
+            "case_id": case_id,
+            "structure_id": initial.structure_id,
+        }
+
+        def evaluate_images(images):
+            # 임시 image ID를 비워 매 step에 영속 single-point run을 만들지 않는다.
+            results = self.single_point_with_forces(
+                [AtomicStructure(atoms) for atoms in images],
+                purpose=CalculationPurpose.REACTION_PATH,
+                mobility="all",
+                case_ids=case_id,
+            )
+            metadata = {
+                "batches": [
+                    {
+                        "requested_batch_size": item.requested_batch_size,
+                        "actual_batch_size": item.actual_batch_size,
+                        "profile_id": item.profile_id,
+                        "profile_validation_status": item.profile_validation_status,
+                        "batch_profile_sha256": item.batch_profile_sha256,
+                    }
+                    for item in results
+                ]
+            }
+            return (
+                np.array([item.energy_eV for item in results]),
+                np.stack([item.forces_eV_A for item in results]),
+                metadata,
+            )
+
+        return execute_neb(
+            initial.to_atoms(),
+            final.to_atoms(),
+            config=neb_config,
+            mobility_mask=mask,
+            evaluate_images=evaluate_images,
+            atom_mapping=atom_mapping,
+            final_image_shifts=final_image_shifts,
+            initial_images=initial_images,
+            resume_state=resume_state,
+            snapshot_callback=snapshot_callback,
+            provenance=provenance,
+        )
 
     def relaxation(
         self,

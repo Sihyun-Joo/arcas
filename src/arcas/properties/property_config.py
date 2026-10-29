@@ -72,7 +72,10 @@ class ElectrocatalysisConfig:
     show_equilibrium_potential: bool
 
     def __post_init__(self) -> None:
-        if not isinstance(self.correction_source, str) or not self.correction_source.strip():
+        if (
+            not isinstance(self.correction_source, str)
+            or not self.correction_source.strip()
+        ):
             raise ValueError("correction_source cannot be empty")
         potentials = (
             self.her_equilibrium_potential_V,
@@ -92,7 +95,9 @@ class ElectrocatalysisConfig:
             or not np.isfinite(np.asarray(self.figure_size_inches, dtype=float)).all()
             or min(self.figure_size_inches) <= 0.0
         ):
-            raise ValueError("figure_size_inches must contain two positive finite values")
+            raise ValueError(
+                "figure_size_inches must contain two positive finite values"
+            )
         if self.dpi < 1:
             raise ValueError("diagram dpi must be positive")
         font_sizes = (self.font_size, self.legend_font_size)
@@ -132,7 +137,10 @@ class ElectrocatalysisConfig:
             )
         if not isinstance(self.show_pds_arrow, bool):
             raise ValueError("show_pds_arrow must be boolean")
-        if not isinstance(self.pds_arrow_color, str) or not self.pds_arrow_color.strip():
+        if (
+            not isinstance(self.pds_arrow_color, str)
+            or not self.pds_arrow_color.strip()
+        ):
             raise ValueError("pds_arrow_color cannot be empty")
         pds_arrow_sizes = (
             self.pds_arrow_line_width,
@@ -262,8 +270,7 @@ class ElectrocatalysisConfig:
             not isinstance(annotation_locations, dict)
             or set(annotation_locations) != {"her", "oer", "orr"}
             or not all(
-                isinstance(location, str)
-                for location in annotation_locations.values()
+                isinstance(location, str) for location in annotation_locations.values()
             )
         ):
             raise ValueError(
@@ -287,9 +294,7 @@ class ElectrocatalysisConfig:
         def parse_corrections(name: str) -> AdsorbateFreeEnergyCorrections:
             raw = correction_sets[name]
             if not isinstance(raw, dict) or set(raw) != {"H", "O", "OH", "OOH"}:
-                raise ValueError(
-                    f"{name} corrections require exactly H, O, OH and OOH"
-                )
+                raise ValueError(f"{name} corrections require exactly H, O, OH and OOH")
             return AdsorbateFreeEnergyCorrections(
                 h_eV=float(raw["H"]),
                 o_eV=float(raw["O"]),
@@ -310,9 +315,7 @@ class ElectrocatalysisConfig:
             oer_orr_equilibrium_potential_V=float(potentials["oer_orr"]),
             solv=parse_corrections("solv"),
             nonsolv=parse_corrections("nonsolv"),
-            free_energy_sum_tolerance_eV=float(
-                values["free_energy_sum_tolerance_eV"]
-            ),
+            free_energy_sum_tolerance_eV=float(values["free_energy_sum_tolerance_eV"]),
             figure_size_inches=(float(figure_size[0]), float(figure_size[1])),
             dpi=diagram["dpi"],
             font_size=float(diagram["font_size"]),
@@ -320,9 +323,7 @@ class ElectrocatalysisConfig:
             legend_anchor=(float(legend_anchor[0]), float(legend_anchor[1])),
             plot_area_top=float(diagram["plot_area_top"]),
             state_width_fraction=float(diagram["state_width_fraction"]),
-            annotation_margin_fraction=float(
-                diagram["annotation_margin_fraction"]
-            ),
+            annotation_margin_fraction=float(diagram["annotation_margin_fraction"]),
             her_annotation_location=annotation_locations["her"],
             oer_annotation_location=annotation_locations["oer"],
             orr_annotation_location=annotation_locations["orr"],
@@ -473,4 +474,183 @@ class PropertyConfig:
             gamma=GammaConfig(**gamma_values),
             wulff=WulffConfig(**wulff_values),
             stability=StabilityConfig(**dict(stability_values)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReactionPathConfig:
+    """원자 보존 경로의 peak 판정과 파생 그림에만 사용하는 독립 설정.
+
+    계산 엔진의 힘 수렴 문턱과 에너지 peak 동률 문턱은 의미가 다르므로 이 설정을
+    NEB 수치 설정과 결합하지 않는다. source hash는 원본 YAML, to_dict는 유효값을 남긴다.
+    """
+
+    peak_energy_tolerance_eV: float
+    plot_enabled: bool
+    plot_formats: tuple[str, ...]
+    figure_size_inches: tuple[float, float]
+    dpi: int
+    font_size: float
+    legend_font_size: float
+    line_width: float
+    marker_size: float
+    path_color: str
+    maximum_color: str
+    grid_alpha: float
+    diagram_plateau_width: float
+    diagram_curve_points: int
+    diagram_line_style: str
+    diagram_vertical_margin: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        positive = {
+            "peak_energy_tolerance_eV": self.peak_energy_tolerance_eV,
+            "font_size": self.font_size,
+            "legend_font_size": self.legend_font_size,
+            "line_width": self.line_width,
+            "marker_size": self.marker_size,
+        }
+        for name, value in positive.items():
+            if (
+                isinstance(value, (bool, np.bool_))
+                or not isinstance(value, (int, float, np.integer, np.floating))
+                or not np.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if not isinstance(self.plot_enabled, bool):
+            raise ValueError("plot_enabled must be boolean")
+        if (
+            not isinstance(self.plot_formats, (list, tuple))
+            or not self.plot_formats
+            or any(
+                not isinstance(value, str) or value not in {"png", "svg"}
+                for value in self.plot_formats
+            )
+            or len(set(self.plot_formats)) != len(self.plot_formats)
+        ):
+            raise ValueError("plot_formats must contain unique png/svg entries")
+        if (
+            not isinstance(self.figure_size_inches, (list, tuple))
+            or len(self.figure_size_inches) != 2
+            or any(
+                isinstance(value, (bool, np.bool_))
+                or not isinstance(value, (int, float, np.integer, np.floating))
+                for value in self.figure_size_inches
+            )
+            or not np.isfinite(np.asarray(self.figure_size_inches, dtype=float)).all()
+            or min(self.figure_size_inches) <= 0
+        ):
+            raise ValueError(
+                "figure_size_inches must contain two positive finite values"
+            )
+        if isinstance(self.dpi, bool) or not isinstance(self.dpi, int) or self.dpi < 1:
+            raise ValueError("dpi must be a positive integer")
+        if (
+            isinstance(self.grid_alpha, (bool, np.bool_))
+            or not isinstance(self.grid_alpha, (int, float, np.integer, np.floating))
+            or not np.isfinite(self.grid_alpha)
+            or not 0 <= self.grid_alpha <= 1
+        ):
+            raise ValueError("grid_alpha must be finite and between zero and one")
+        if (
+            isinstance(self.diagram_plateau_width, bool)
+            or not isinstance(self.diagram_plateau_width, (int, float))
+            or not np.isfinite(self.diagram_plateau_width)
+            or not 0 < self.diagram_plateau_width < 1
+        ):
+            raise ValueError("diagram_plateau_width must be between zero and one")
+        if (
+            type(self.diagram_curve_points) is not int
+            or self.diagram_curve_points < 3
+            or self.diagram_curve_points % 2 != 1
+        ):
+            raise ValueError("diagram_curve_points must be an odd integer >= 3")
+        if (
+            isinstance(self.diagram_vertical_margin, bool)
+            or not isinstance(self.diagram_vertical_margin, (int, float))
+            or not np.isfinite(self.diagram_vertical_margin)
+            or not 0 < self.diagram_vertical_margin < 1
+        ):
+            raise ValueError("diagram_vertical_margin must be between zero and one")
+        if self.diagram_line_style not in {"-", "--", ":", "-."}:
+            raise ValueError("unsupported diagram_line_style")
+        for name in ("path_color", "maximum_color"):
+            if (
+                not isinstance(getattr(self, name), str)
+                or not getattr(self, name).strip()
+            ):
+                raise ValueError(f"{name} must be a nonempty string")
+        # YAML list를 immutable tuple로 정규화해야 실행 도중 설정이 바뀌지 않는다.
+        object.__setattr__(self, "plot_formats", tuple(self.plot_formats))
+        object.__setattr__(self, "figure_size_inches", tuple(self.figure_size_inches))
+
+    def to_dict(self) -> dict:
+        """원본 파일 정보와 유효 설정을 YAML/JSON 호환값으로 반환한다."""
+        from dataclasses import asdict
+
+        return {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in asdict(self).items()
+        }
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "ReactionPathConfig":
+        """기본 reaction_path.yaml 또는 사용자가 지정한 설정을 한 번 읽는다.
+
+        오류
+        ----
+        오타가 기본값으로 묻히지 않도록 알 수 없는 키와 누락된 키를 모두 거부한다.
+        """
+        from arcas.config.checksums import file_sha256
+
+        source = (
+            default_config_path("properties/reaction_path.yaml")
+            if path is None
+            else Path(path).expanduser().resolve()
+        )
+        document = load_yaml_mapping(source)
+        if set(document) != {"schema_version", "reaction_path", "plot"}:
+            raise ValueError(
+                "reaction_path YAML requires schema_version, reaction_path and plot"
+            )
+        if (
+            type(document["schema_version"]) is not int
+            or document["schema_version"] != 1
+        ):
+            raise ValueError("unsupported reaction_path config schema_version")
+        analysis, plot = document["reaction_path"], document["plot"]
+        if not isinstance(analysis, dict) or set(analysis) != {
+            "peak_energy_tolerance_eV"
+        }:
+            raise ValueError("reaction_path requires exactly peak_energy_tolerance_eV")
+        expected_plot = {
+            "enabled",
+            "formats",
+            "figure_size_inches",
+            "dpi",
+            "font_size",
+            "legend_font_size",
+            "line_width",
+            "marker_size",
+            "path_color",
+            "maximum_color",
+            "grid_alpha",
+            "diagram_plateau_width",
+            "diagram_curve_points",
+            "diagram_line_style",
+            "diagram_vertical_margin",
+        }
+        if not isinstance(plot, dict) or set(plot) != expected_plot:
+            raise ValueError("plot has missing or unexpected settings")
+        values = dict(plot)
+        values["plot_enabled"] = values.pop("enabled")
+        values["plot_formats"] = values.pop("formats")
+        return cls(
+            **analysis,
+            **values,
+            source_path=str(source.resolve()),
+            source_sha256=file_sha256(source),
         )

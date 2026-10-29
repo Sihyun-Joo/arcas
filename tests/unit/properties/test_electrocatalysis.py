@@ -182,13 +182,88 @@ def test_potential_dependence_uses_reaction_direction(
     )
 
 
+def test_hydrogen_is_optional_and_only_her_is_omitted(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    without_h = {
+        label: value for label, value in adsorption_energies.items() if label != "H"
+    }
+    result = calculate_overpotentials(without_h, config=config)
+
+    assert result.reactions == ("oer", "orr")
+    assert result.overpotential_her_solv is None
+    assert result.overpotential_her_nonsolv is None
+    assert set(result.overpotentials()) == {
+        "overpotential_oer_solv",
+        "overpotential_oer_nonsolv",
+        "overpotential_orr_solv",
+        "overpotential_orr_nonsolv",
+    }
+    assert [(path.reaction, path.correction) for path in result.paths] == [
+        ("oer", "solv"),
+        ("oer", "nonsolv"),
+        ("orr", "solv"),
+        ("orr", "nonsolv"),
+    ]
+    assert set(result.to_dict()["free_energy_paths"]) == {"oer", "orr"}
+    assert list(result.corrected_adsorption_free_energies("solv")) == ["O", "OH", "OOH"]
+    with pytest.raises(ValueError, match="no free-energy path"):
+        result.path("her", "solv")
+
+
+def test_oer_and_orr_do_not_depend_on_hydrogen(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    """H를 빼도 OER/ORR 경로와 과전압이 byte 단위로 같아야 기존 호출자가 영향을 받지 않는다."""
+
+    with_h = calculate_overpotentials(adsorption_energies, config=config)
+    without_h = calculate_overpotentials(
+        {label: value for label, value in adsorption_energies.items() if label != "H"},
+        config=config,
+    )
+
+    for reaction in ("oer", "orr"):
+        for correction in ("solv", "nonsolv"):
+            assert without_h.path(reaction, correction) == with_h.path(
+                reaction, correction
+            )
+    assert without_h.overpotentials() == {
+        name: value
+        for name, value in with_h.overpotentials().items()
+        if "her" not in name
+    }
+    assert without_h.corrected_adsorption_free_energies("nonsolv") == {
+        label: value
+        for label, value in with_h.corrected_adsorption_free_energies("nonsolv").items()
+        if label != "H"
+    }
+
+
+def test_result_rejects_her_field_and_her_path_mismatch(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    with_h = calculate_overpotentials(adsorption_energies, config=config)
+    with pytest.raises(ValueError, match="HER overpotentials"):
+        replace(with_h, overpotential_her_solv=None)
+    without_h = calculate_overpotentials(
+        {label: value for label, value in adsorption_energies.items() if label != "H"},
+        config=config,
+    )
+    with pytest.raises(ValueError, match="HER overpotentials"):
+        replace(without_h, overpotential_her_nonsolv=0.1)
+
+
 @pytest.mark.parametrize(
     "energies, message",
     [
-        ({"H": 0.0, "O": 0.0, "OH": 0.0}, "requires exactly"),
+        ({"H": 0.0, "O": 0.0, "OH": 0.0}, "requires O, OH and OOH"),
+        ({"O": 0.0, "OOH": 0.0}, "requires O, OH and OOH"),
         (
             {"H": 0.0, "O": 0.0, "OH": 0.0, "OOH": 0.0, "CO": 0.0},
-            "requires exactly",
+            "requires O, OH and OOH",
         ),
         ({"H": float("nan"), "O": 0.0, "OH": 0.0, "OOH": 0.0}, "finite"),
     ],

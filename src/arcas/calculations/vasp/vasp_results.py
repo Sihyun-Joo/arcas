@@ -77,3 +77,25 @@ class VaspSinglePointResult:
     vasp_version: str
     outcar_maximum_memory_kB: float | None
     vasp_mpi_rank0_memory_kB: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class IonicFrame:
+    """같은 ionic 평가의 E/F/좌표와 SCF 근거를 묶는다.
+
+    입력값/기능/반환값
+    ------------------
+    force_source는 검증되지 않은 NEB TOTAL-FORCE를 raw로 오인하지 않게 합니다.
+    OUTCAR의 한 평가 안에서 읽은 좌표와 힘만 보존하며 CONTCAR는 섞지 않습니다.
+    """
+
+    step: int
+    free_energy_eV: float
+    e0_energy_eV: float
+    positions: tuple[tuple[float, float, float], ...]
+    forces: tuple[tuple[float, float, float], ...]
+    electronic_converged: bool
+    force_source: str
+    outcar_sha256: str
+    cell: tuple[tuple[float, float, float], ...] | None = None
+    native_positions: tuple[tuple[float, float, float], ...] | None = None

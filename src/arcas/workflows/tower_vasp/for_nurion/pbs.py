@@ -26,12 +26,24 @@ def query_nurion_jobs(
     )
     # PBS는 조회 대상이 없을 때도 site별 non-zero를 낼 수 있습니다. stderr가 비었고
     # stdout도 비었으면 빈 queue로 해석하며, 그 외 실패는 숨기지 않습니다.
-    if completed.returncode != 0 and (completed.stdout.strip() or completed.stderr.strip()):
+    if completed.returncode != 0 and (
+        completed.stdout.strip() or completed.stderr.strip()
+    ):
         raise RuntimeError(f"qstat failed: {completed.stderr.strip()}")
+    jobs = list(_parse_jobs(completed.stdout))
+    if user is not None:
+        jobs = [
+            job for job in jobs if job.get("Job_Owner", "").split("@", 1)[0] == user
+        ]
+    return tuple(jobs)
+
+
+def _parse_jobs(text: str) -> tuple[dict[str, str], ...]:
+    """live/history 조회가 같은 PBS block parser를 써 상태 해석이 갈라지지 않게 한다."""
     jobs: list[dict[str, str]] = []
     current: dict[str, str] | None = None
     last_key: str | None = None
-    for raw_line in completed.stdout.splitlines():
+    for raw_line in text.splitlines():
         line = raw_line.rstrip()
         if line.startswith("Job Id:"):
             if current is not None:
@@ -50,13 +62,81 @@ def query_nurion_jobs(
             current[last_key] += stripped
     if current is not None:
         jobs.append(current)
-    if user is not None:
-        jobs = [
-            job
-            for job in jobs
-            if job.get("Job_Owner", "").split("@", 1)[0] == user
-        ]
     return tuple(jobs)
+
+
+def job_dead(
+    qstat_executable: str | Path,
+    job_id: str,
+    *,
+    cleanup: Mapping[str, Any] | None = None,
+    role: str = "worker",
+) -> dict[str, Any]:
+    """정확한 PBS 종료 record와 별도 allocation 정리 근거가 함께 있어야 회수를 허용한다.
+
+    입력값
+    ------
+    cleanup : site에서 검증한 pbs_job_id/ranks_gone/scope 근거. launcher 종료만으로 만들면 안 된다.
+
+    반환값
+    ------
+    terminal은 PBS allocation 종료 관측, verified_dead는 MPI 전체 종료까지 검증됐다는 뜻이다.
+    qstat에서 누락되거나 history 조회가 실패하면 unknown이며 재제출 근거가 아니다.
+    """
+    if role not in {"worker", "controller"}:
+        raise ValueError("unknown PBS job role")
+    if (
+        not isinstance(job_id, str)
+        or not job_id
+        or job_id.startswith("-")
+        or any(c.isspace() for c in job_id)
+    ):
+        raise ValueError("invalid PBS job identity")
+    executable = Path(qstat_executable).expanduser().resolve()
+    if not executable.is_file():
+        raise FileNotFoundError(executable)
+    completed = subprocess.run(
+        [str(executable), "-xf", job_id], check=False, capture_output=True, text=True
+    )
+    result = {
+        "pbs_job_id": job_id,
+        "verified_dead": False,
+        "terminal": False,
+        "reason": "scheduler_history_unknown",
+    }
+    if completed.returncode != 0:
+        return result
+    matches = [
+        job for job in _parse_jobs(completed.stdout) if job.get("job_id") == job_id
+    ]
+    if len(matches) != 1:
+        return result
+    job = matches[0]
+    terminal = job.get("job_state") in {"F", "C"} and "Exit_status" in job
+    result = {
+        **result,
+        "terminal": terminal,
+        "scheduler_record": job,
+        "reason": "mpi_cleanup_unverified"
+        if terminal
+        else "scheduler_job_active_or_unknown",
+    }
+    if (
+        terminal
+        and isinstance(cleanup, Mapping)
+        and cleanup.get("pbs_job_id") == job_id
+        and cleanup.get("ranks_gone") is True
+        and cleanup.get("scope")
+        == ("controller" if role == "controller" else "pbs_allocation")
+    ):
+        return {
+            **result,
+            "verified_dead": True,
+            "ranks_gone": True,
+            "cleanup": dict(cleanup),
+            "reason": "verified_allocation_shutdown",
+        }
+    return result
 
 
 def submit_nurion_job(qsub_executable: str | Path, script_path: str | Path) -> str:
@@ -74,7 +154,9 @@ def submit_nurion_job(qsub_executable: str | Path, script_path: str | Path) -> s
     )
     if completed.returncode != 0:
         raise RuntimeError(f"qsub failed: {completed.stderr.strip()}")
-    job_id = completed.stdout.strip().splitlines()[0] if completed.stdout.strip() else ""
+    job_id = (
+        completed.stdout.strip().splitlines()[0] if completed.stdout.strip() else ""
+    )
     if not job_id or any(character.isspace() for character in job_id):
         raise RuntimeError(f"qsub returned an invalid job ID: {job_id!r}")
     return job_id
@@ -88,7 +170,9 @@ def cancel_nurion_job(qdel_executable: str | Path, job_id: str) -> None:
         raise FileNotFoundError(executable)
     if not job_id or any(character.isspace() for character in job_id):
         raise ValueError("invalid PBS job ID")
-    subprocess.run([str(executable), job_id], check=True, capture_output=True, text=True)
+    subprocess.run(
+        [str(executable), job_id], check=True, capture_output=True, text=True
+    )
 
 
 def _pbs_lines(
@@ -150,7 +234,11 @@ def write_worker_pbs_script(
 
     target = Path(script_path).expanduser().resolve()
     if not target.parent.is_dir() or target.exists():
-        raise FileExistsError(target) if target.exists() else FileNotFoundError(target.parent)
+        raise (
+            FileExistsError(target)
+            if target.exists()
+            else FileNotFoundError(target.parent)
+        )
     mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
     lines = _pbs_lines(
         job_name=job_name,
@@ -172,8 +260,7 @@ def write_worker_pbs_script(
             "export ARCAS_TOWER_VASP_ARCHITECTURE="
             f"{shlex.quote(str(queue['architecture']))}",
             f"export ARCAS_TOWER_VASP_SELECT={int(queue['select'])}",
-            "export ARCAS_TOWER_VASP_MPIPROCS_PER_NODE="
-            f"{int(queue['mpiprocs'])}",
+            f"export ARCAS_TOWER_VASP_MPIPROCS_PER_NODE={int(queue['mpiprocs'])}",
             f"export ARCAS_TOWER_VASP_OMPTHREADS={int(queue['ompthreads'])}",
             f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
             f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
@@ -219,7 +306,11 @@ def write_controller_pbs_script(
 
     target = Path(script_path).expanduser().resolve()
     if not target.parent.is_dir() or target.exists():
-        raise FileExistsError(target) if target.exists() else FileNotFoundError(target.parent)
+        raise (
+            FileExistsError(target)
+            if target.exists()
+            else FileNotFoundError(target.parent)
+        )
     controller_queue = {
         **dict(queue),
         "select": int(controller_resources["select"]),
@@ -269,6 +360,7 @@ def write_controller_pbs_script(
 
 __all__ = [
     "cancel_nurion_job",
+    "job_dead",
     "query_nurion_jobs",
     "submit_nurion_job",
     "write_controller_pbs_script",

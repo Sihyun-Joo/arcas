@@ -1096,3 +1096,18 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 
 흡착 구조의 legacy 호환성, anomaly 4종, PBC, 배치 높이와 SOAP 중복 제거에 관한 최신
 감사 결과는 [`decisions/ADSORPTION_LEGACY_COMPATIBILITY.md`](decisions/ADSORPTION_LEGACY_COMPATIBILITY.md)에 정리되어 있다.
+
+
+## 2026-10-27: native VASP NEB 확장
+
+Tower의 static 계약과 SevenNet NEB의 전자상태 제한은 유지한다. 같은 원자 집합의 IS/FS를
+native VASP band로 넘기는 경로는 [TOWER_VASP_NEB.md](architecture/TOWER_VASP_NEB.md)를 기준으로 한다.
+ordinary 경로 최대 높이와 CI로 검증한 활성화장벽은 서로 다른 결과이며 실패/미계산을 0으로 채우지 않는다.
+
+공통 기하는 `calculations.neb.validation.prepare_band`, IDPP는
+`calculations.neb.execution.relax_idpp`가 소유한다. 두 함수는 물리 calculator를 요구하지 않는다.
+SevenNet 기존 `prepare_neb_inputs`에는 charge/spin/potential 지원 제한이 남아 있다.
+반응 정체성은 `adsorption.anomalies.check_reaction`, 장벽 산술은 기존
+`properties.reaction_path.analyze_reaction_path`, 출력은 중립
+`workflows.reaction_path_report` 한 곳이 담당한다. native 결과를 ASE optimizer exact checkpoint로
+가장하지 않고 좌표 warm restart와 누적 단계 예산을 명시한다.

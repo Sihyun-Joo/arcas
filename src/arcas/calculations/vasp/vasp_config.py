@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
 from arcas.config import default_config_path, file_sha256, load_yaml_mapping
-
 
 # INCAR 태그별 "값의 형태" 검증 어휘입니다. 물리 상수가 아니라 스키마 정보(어떤 태그가
 # 어떤 타입의 값을 갖는가)이므로 YAML이 아니라 모듈 상수로 둡니다. 실제로 허용되는 태그
@@ -116,6 +116,40 @@ _PROTOCOL_TYPE_CONTRACTS: Mapping[str, VaspProtocolTypeContract] = MappingProxyT
                 {"IBRION": -1, "NSW": 0, "ISIF": 0, "GGA": "RP", "IVDW": 12}
             ),
             physics_label="RPBE-D3(BJ) static",
+            required_method_functional="rpbe",
+            required_method_dispersion="d3",
+            potcar_family="PBE",
+            potcar_setup_profile="minimal",
+            require_potcar_variant_listing=False,
+            kpoints_generation_method="length_density",
+            kpoints_grid_mode="surface",
+        ),
+        # NEB 전자 Hamiltonian만 소유합니다. ionic/rank 태그는 단계와 runtime이
+        # 따로 렌더링하므로 기존 static의 exact-set 계약을 완화하지 않습니다.
+        "oc20-rpbe-d3-neb": VaspProtocolTypeContract(
+            required_incar_tags=frozenset(
+                {
+                    "ISPIN",
+                    "ISYM",
+                    "LREAL",
+                    "SYMPREC",
+                    "ENCUT",
+                    "LAECHG",
+                    "LWAVE",
+                    "LCHARG",
+                    "GGA",
+                    "IVDW",
+                    "NELM",
+                    "EDIFF",
+                    "ISMEAR",
+                    "SIGMA",
+                    "PREC",
+                    "ALGO",
+                    "LASPH",
+                }
+            ),
+            fixed_incar_values=MappingProxyType({"GGA": "RP", "IVDW": 12}),
+            physics_label="RPBE-D3(BJ) native fixed-cell NEB",
             required_method_functional="rpbe",
             required_method_dispersion="d3",
             potcar_family="PBE",
@@ -301,8 +335,13 @@ def _kpoints_from_mapping(section: Mapping[str, Any]) -> Any:
         )
     if policy is LengthDensityKpoints:
         expected = {
-            "generation_method", "density_multiplier", "vector_norm",
-            "minimum_grid", "grid_mode", "z_grid", "centering",
+            "generation_method",
+            "density_multiplier",
+            "vector_norm",
+            "minimum_grid",
+            "grid_mode",
+            "z_grid",
+            "centering",
         }
         optional = {"z_grid"}
     else:
@@ -343,6 +382,8 @@ def _validate_incar_value(tag: str, value: Any, kind: str) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"INCAR {tag} must be a number")
+    if not math.isfinite(value):
+        raise ValueError(f"INCAR {tag} must be finite")
     if kind in {"integer", "positive_integer"} and not isinstance(value, int):
         raise TypeError(f"INCAR {tag} must be an integer")
     if kind == "positive_integer" and value < 1:
@@ -451,8 +492,13 @@ class VaspProtocolConfig:
         if self.poscar_roundtrip_tolerance_A <= 0:
             raise ValueError("poscar_roundtrip_tolerance_A must be positive")
         variants = dict(self.potcar_element_variants)
-        if any(not symbol or not isinstance(suffix, str) for symbol, suffix in variants.items()):
-            raise ValueError("POTCAR element variants must be non-empty symbol/string pairs")
+        if any(
+            not symbol or not isinstance(suffix, str)
+            for symbol, suffix in variants.items()
+        ):
+            raise ValueError(
+                "POTCAR element variants must be non-empty symbol/string pairs"
+            )
         object.__setattr__(self, "incar", MappingProxyType(incar))
         object.__setattr__(self, "potcar_element_variants", MappingProxyType(variants))
 
@@ -501,9 +547,13 @@ class VaspProtocolConfig:
             kpoints=_kpoints_from_mapping(kpoints),
             potcar_family=str(potcar["family"]),
             potcar_setup_profile=str(potcar["setup_profile"]),
-            potcar_element_variants={str(key): str(value) for key, value in variants.items()},
+            potcar_element_variants={
+                str(key): str(value) for key, value in variants.items()
+            },
             minimum_abs_cell_volume_A3=float(validation["minimum_abs_cell_volume_A3"]),
-            poscar_roundtrip_tolerance_A=float(validation["poscar_roundtrip_tolerance_A"]),
+            poscar_roundtrip_tolerance_A=float(
+                validation["poscar_roundtrip_tolerance_A"]
+            ),
             source_path=source,
             source_sha256=file_sha256(source),
         )

@@ -6,16 +6,16 @@ from arcas.properties.electrocatalysis import (
     ReactionFreeEnergyPath,
     calculate_overpotentials,
 )
-from arcas.properties.gamma import SurfaceEnergy, calculate_surface_energy
 from arcas.properties.energy_force_metrics import (
     calculate_energy_error_summary,
     calculate_force_error_summary,
 )
+from arcas.properties.gamma import SurfaceEnergy, calculate_surface_energy
 from arcas.properties.property_config import (
     AdsorbateFreeEnergyCorrections,
     ElectrocatalysisConfig,
-    PropertyConfig,
     GammaConfig,
+    PropertyConfig,
     StabilityConfig,
     WulffConfig,
 )
@@ -72,3 +72,8 @@ __all__ = [
     "select_representative",
     "surface_hull_distances",
 ]
+
+from arcas.properties.property_config import ReactionPathConfig
+from arcas.properties.reaction_path import ReactionPathSummary, analyze_reaction_path
+
+__all__ += ["ReactionPathConfig", "ReactionPathSummary", "analyze_reaction_path"]

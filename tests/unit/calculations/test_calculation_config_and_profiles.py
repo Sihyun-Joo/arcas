@@ -5,9 +5,9 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from arcas.calculations import (
+    CalculationConfig,
     CalculationTask,
     ExecutionBatchProfileRegistry,
-    CalculationConfig,
 )
 
 
@@ -20,7 +20,9 @@ def test_default_calculation_config_has_approved_contracts() -> None:
     assert config.execution.flash_tp_enabled is True
     assert config.execution.gpu_profile_id == "rtx_6000_ada_48gb"
     assert config.relaxation.optimizer == "BFGS"
-    assert config.relaxation.max_steps == 100
+    assert config.relaxation.max_steps == 500
+    assert config.relaxation.fmax_eV_A == 0.03
+    assert config.relaxation.protocol_id == "fixed-cell-bfgs-v2"
     assert config.relaxation.maxstep_A == 0.2
     assert config.relaxation.alpha_eV_A2 == 70.0
     assert config.relaxation.trajectory_interval == 1
@@ -44,7 +46,9 @@ def test_with_force_profile_uses_selected_initial_rolling_batch_values() -> None
 
     assert profile.validation_status == "initial_unvalidated"
     assert profile.execution_unit == "active_batch_size"
-    assert [profile.value_for(natoms) for natoms in (1, 59, 60, 119, 120, 199, 200)] == [
+    assert [
+        profile.value_for(natoms) for natoms in (1, 59, 60, 119, 120, 199, 200)
+    ] == [
         64,
         64,
         32,

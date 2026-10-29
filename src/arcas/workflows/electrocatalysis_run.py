@@ -1,12 +1,14 @@
-"""흡착에너지 한 묶음에서 electrocatalysis 결과와 3×2 diagram을 만든다.
+"""흡착에너지 한 묶음에서 electrocatalysis 결과와 반응 수 × 2 diagram을 만든다.
 
 ```text
-H/O/OH/OOH E_ads
+O/OH/OOH (+ 선택 H) E_ads
  → ElectrocatalysisConfig 한 번 로드
  → properties.calculate_overpotentials
  → electrocatalysis_result.yaml
- → HER/OER/ORR × solv/nonsolv free_energy_diagram.png
+ → (HER/)OER/ORR × solv/nonsolv free_energy_diagram.png
 ```
+
+어떤 반응이 있는지는 ``result.reactions``가 정한다. H가 없으면 HER 행이 빠져 2×2가 된다.
 
 과전압과 전위 의존 자유에너지 공식은 :mod:`arcas.properties.electrocatalysis`에만 있다. 이
 workflow는 계산 결과를 배치하고 저장할 뿐 물리식을 다시 쓰지 않는다.
@@ -18,14 +20,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from arcas.properties.electrocatalysis import (
+    ADSORBATE_LABELS,
     ElectrocatalysisResult,
     calculate_overpotentials,
 )
 from arcas.properties.property_config import ElectrocatalysisConfig
 from arcas.storage.atomic_documents import write_atomic_yaml
 
-
-_REACTION_ROWS = ("her", "oer", "orr")
 _CORRECTION_COLUMNS = ("solv", "nonsolv")
 
 
@@ -114,17 +115,22 @@ def _plot_free_energy_grid(
     config: ElectrocatalysisConfig,
     output_path: Path,
 ) -> Path:
-    """HER/OER/ORR 행과 solv/nonsolv 열을 가진 그림 한 장을 저장한다.
+    """결과가 가진 반응을 행으로, solv/nonsolv를 열로 가진 그림 한 장을 저장한다.
 
     기능
     ------
     같은 반응의 solv/nonsolv 패널만 y축을 공유한다. HER의 작은 에너지 차이가 4.92 eV 규모의
     OER/ORR 축에 눌려 보이지 않는 문제를 피하면서 두 correction 조건은 직접 비교할 수 있다.
+    행 수는 ``result.reactions``가 정한다(H가 없는 결과는 OER/ORR 2행).
 
     주의
     ----
     ``matplotlib``은 이 함수 안에서만 import한다. 구조 생성이나 순수 물성 계산은 plotting
     선택 의존성이 없어도 import되어야 하기 때문이다.
+
+    그림 크기는 행 수와 무관하게 YAML의 ``figure_size_inches``를 그대로 쓴다. 행 수에 따라
+    크기를 바꾸는 규칙을 코드가 만들면 그 규칙이 config 밖의 숨은 상수가 되기 때문이다.
+    2행에 맞는 크기가 필요하면 호출자가 다른 설정을 ``config=``로 넘긴다.
     """
 
     try:
@@ -139,7 +145,7 @@ def _plot_free_energy_grid(
         ) from exc
 
     figure, axes = plt.subplots(
-        nrows=3,
+        nrows=len(result.reactions),
         ncols=2,
         figsize=config.figure_size_inches,
         sharey="row",
@@ -151,7 +157,7 @@ def _plot_free_energy_grid(
     figure.get_layout_engine().set(rect=(0.0, 0.0, 1.0, config.plot_area_top))
     legend_items: dict[str, object] = {}
     try:
-        for row, reaction in enumerate(_REACTION_ROWS):
+        for row, reaction in enumerate(result.reactions):
             equilibrium_potential = _equilibrium_potential(reaction, config)
             for column, correction in enumerate(_CORRECTION_COLUMNS):
                 axis = axes[row][column]
@@ -168,12 +174,8 @@ def _plot_free_energy_grid(
                     )
                     legend_items.setdefault("U = 0 V", zero_line)
 
-                show_distinct_equilibrium = (
-                    config.show_equilibrium_potential
-                    and (
-                        not config.show_zero_potential
-                        or equilibrium_potential != 0.0
-                    )
+                show_distinct_equilibrium = config.show_equilibrium_potential and (
+                    not config.show_zero_potential or equilibrium_potential != 0.0
                 )
                 if show_distinct_equilibrium:
                     label = f"U = {equilibrium_potential:g} V"
@@ -212,8 +214,7 @@ def _plot_free_energy_grid(
                 )
                 if path.limiting_potential_V is not None:
                     annotation += (
-                        "\n$U_{\\mathrm{L}}$ = "
-                        f"{path.limiting_potential_V:.3f} V"
+                        f"\n$U_{{\\mathrm{{L}}}}$ = {path.limiting_potential_V:.3f} V"
                     )
                 annotation_location = config.annotation_location(reaction)
                 annotation_is_upper = annotation_location == "upper_left"
@@ -265,7 +266,8 @@ def _result_document(
         "inputs": {
             "adsorption_energies_eV": {
                 label: float(adsorption_energies_eV[label])
-                for label in ("H", "O", "OH", "OOH")
+                for label in ADSORBATE_LABELS
+                if label in adsorption_energies_eV  # 선택 입력 H는 넘긴 경우에만 기록
             },
             "free_energy_corrections_eV": {
                 "solv": config.solv.as_dict(),
@@ -299,13 +301,13 @@ def run_electrocatalysis(
     method_id: str | None = None,
     adsorbate_reference_set_id: str | None = None,
 ) -> ElectrocatalysisResult:
-    """과전압을 계산하고 결과 YAML과 3×2 free-energy diagram을 저장한다.
+    """과전압을 계산하고 결과 YAML과 반응 수 × 2 free-energy diagram을 저장한다.
 
     입력값
     ------
     adsorption_energies_eV
-        ``H``, ``O``, ``OH``, ``OOH`` 흡착에너지(eV). 같은 method와 reference set으로 계산된
-        값이어야 한다.
+        ``O``, ``OH``, ``OOH`` 흡착에너지(eV)와 선택적으로 ``H``. H가 없으면 HER 행과 HER
+        과전압이 빠진다. 같은 method와 reference set으로 계산된 값이어야 한다.
     output_directory
         ``electrocatalysis_result.yaml``과 ``free_energy_diagram.png``를 새로 만들 directory.
     config

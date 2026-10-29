@@ -87,7 +87,7 @@ def test_repository_opens_schema1_energy_force_without_generic_directories(
     """generic 기능 추가 전 production 계층에 새 context/result directory를 강제하지 않는다."""
 
     root = tmp_path / "legacy-energy-force"
-    repository = VaspValidationRepository.create_new(
+    VaspValidationRepository.create_new(
         root, calculation_type="energy_force_validation"
     )
     write_atomic_yaml(
@@ -125,9 +125,7 @@ def test_repository_creates_only_calculation_specific_result_directories(
         energy_force.campaign_directory / "results/single_point_results"
     ).exists()
     assert (single_point.campaign_directory / "results/single_point_results").is_dir()
-    assert not (
-        single_point.campaign_directory / "results/energy_force_pairs"
-    ).exists()
+    assert not (single_point.campaign_directory / "results/energy_force_pairs").exists()
 
 
 def test_repository_rejects_inconsistent_source_and_calculation_type(tmp_path) -> None:
@@ -195,7 +193,9 @@ def _bulk_frame_row(frame_id: str = "DFT15K_00000") -> dict:
     }
 
 
-def test_bulk_structure_source_selects_bulk_schema_and_shares_reconstruction(tmp_path) -> None:
+def test_bulk_structure_source_selects_bulk_schema_and_shares_reconstruction(
+    tmp_path,
+) -> None:
     """structure_db 입구가 BULK 스키마로 왕복하고 공용 복원 함수를 재사용함을 고정한다.
 
     스키마 선택은 create/open 시 한 번뿐이며(§4.3 분기 1), worker가 쓰는 복원 함수는
@@ -336,3 +336,39 @@ def test_prepared_row_cell_basis_permutation_rejects_ambiguous_contract(row) -> 
 
     with pytest.raises(ValueError, match="exactly one source-to-cell"):
         source_to_vasp_cell_basis_permutation_from_prepared_row(row)
+
+
+def test_native_band_schema_is_separate_and_round_trips_dag(tmp_path):
+    root = tmp_path / "native"
+    repository = VaspValidationRepository.create_new(
+        root, structure_source="generic", calculation_type="vasp_neb"
+    )
+    row = {
+        **_task_row(),
+        "band_id": "band",
+        "stage_id": "ordinary",
+        "task_kind": "ordinary",
+    }
+    repository.write_tasks("prepare", [row])
+    write_atomic_yaml(
+        root / "manifest.yaml",
+        {
+            "schema_version": 3,
+            "calculation_type": "vasp_neb",
+            "structure_source": "generic",
+        },
+        replace_existing=False,
+    )
+    reopened = VaspValidationRepository.open_existing(root)
+    loaded = reopened.read_tasks().to_pylist()[0]
+    assert loaded["band_id"] == "band" and loaded["parent_task_ids"] == []
+    assert reopened.calculation_type == "vasp_neb"
+    assert not (root / "results/single_point_results").exists()
+
+
+def test_native_schema_rejects_missing_band_identity(tmp_path):
+    repository = VaspValidationRepository.create_new(
+        tmp_path / "native", structure_source="generic", calculation_type="vasp_neb"
+    )
+    with pytest.raises(ValueError, match="band_id"):
+        repository.write_tasks("prepare", [_task_row()])

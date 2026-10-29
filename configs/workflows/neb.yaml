@@ -1,0 +1,6 @@
+# 최초 geometry는 재시도 수에 포함하지 않는다. 기본은 기존 단일 시도 동작이다.
+schema_version: 1
+# IS와 그에 의존하는 FS를 모두 다시 설계하는 횟수.
+is_fs_retries: 0
+# 각 IS에서 최초 FS 이후에 FS만 다시 설계하는 횟수.
+fs_retries: 0

@@ -6,7 +6,9 @@ import json
 import os
 import stat as stat_module  # Path.stat() 과 이름이 겹치지 않도록 별칭
 import time
-from dataclasses import asdict, dataclass
+import uuid
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal
 
@@ -14,7 +16,6 @@ import yaml
 
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
-
 
 _STATE_NAMES = ("pending", "claimed", "done", "failed")
 _FAILURE_CATEGORIES = ("calculation", "infrastructure", "input", "internal")
@@ -37,6 +38,13 @@ class TowerVaspTaskReference:
     input_part_reference: str
     calculation_failure_count: int = 0
     infrastructure_retry_count: int = 0
+    task_kind: str = "static"
+    band_id: str | None = None
+    stage_id: str | None = None
+    parent_task_ids: tuple[str, ...] = ()
+    required_parent_commits: tuple[str, ...] = ()
+    attempt_id: str | None = None
+    generation: int = 0
 
     def __post_init__(self) -> None:
         """빈 ID와 0-based attempt가 queue 경로까지 전파되지 않게 막는다."""
@@ -54,47 +62,50 @@ class TowerVaspTaskReference:
         if min(self.calculation_failure_count, self.infrastructure_retry_count) < 0:
             raise ValueError("Tower VASP failure/retry counts cannot be negative")
 
+        object.__setattr__(self, "parent_task_ids", tuple(self.parent_task_ids))
+        object.__setattr__(
+            self, "required_parent_commits", tuple(self.required_parent_commits)
+        )
+        if not self.task_kind or self.generation < 0:
+            raise ValueError("task kind and generation must be valid")
+        if self.task_kind != "static" and (not self.band_id or not self.stage_id):
+            raise ValueError("native band tasks require band_id and stage_id")
+        if (
+            len(set(self.parent_task_ids)) != len(self.parent_task_ids)
+            or self.task_id in self.parent_task_ids
+        ):
+            raise ValueError("task parents must be unique and cannot include self")
+        if self.required_parent_commits and len(self.required_parent_commits) != len(
+            self.parent_task_ids
+        ):
+            raise ValueError("required parent commits must match parent task order")
+
     def after_failure(self, failure_category: str) -> "TowerVaspTaskReference":
         """현재 실패 종류에 해당하는 count만 하나 증가시킨 참조를 반환한다."""
 
         if failure_category not in _FAILURE_CATEGORIES:
-            raise ValueError(f"unsupported Tower VASP failure category: {failure_category}")
-        return TowerVaspTaskReference(
-            task_id=self.task_id,
-            frame_id=self.frame_id,
-            vasp_protocol_id=self.vasp_protocol_id,
-            attempt=self.attempt,
-            input_part_reference=self.input_part_reference,
-            calculation_failure_count=(
-                self.calculation_failure_count
-                + int(failure_category == "calculation")
-            ),
-            infrastructure_retry_count=(
-                self.infrastructure_retry_count
-                + int(failure_category == "infrastructure")
-            ),
+            raise ValueError(
+                f"unsupported Tower VASP failure category: {failure_category}"
+            )
+        return replace(
+            self,
+            calculation_failure_count=self.calculation_failure_count
+            + int(failure_category == "calculation"),
+            infrastructure_retry_count=self.infrastructure_retry_count
+            + int(failure_category == "infrastructure"),
         )
 
     def next_attempt(self) -> "TowerVaspTaskReference":
-        """실패 count는 보존하고 실제 재실행 번호만 하나 증가시킨다."""
-
-        return TowerVaspTaskReference(
-            task_id=self.task_id,
-            frame_id=self.frame_id,
-            vasp_protocol_id=self.vasp_protocol_id,
-            attempt=self.attempt + 1,
-            input_part_reference=self.input_part_reference,
-            calculation_failure_count=self.calculation_failure_count,
-            infrastructure_retry_count=self.infrastructure_retry_count,
-        )
+        """실패 count와 부모 계보를 보존하고 새 attempt nonce만 다음 claim에 위임한다."""
+        return replace(self, attempt=self.attempt + 1, attempt_id=None, generation=0)
 
 
 def _append_json_line(path: Path, document: dict[str, Any]) -> None:
     """worker별 audit log에 event 하나를 단일 append로 기록한다."""
 
-    encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode(
-        "utf-8"
-    )
+    encoded = (
+        json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         if os.write(descriptor, encoded) != len(encoded):
@@ -115,22 +126,33 @@ class TowerVaspFileQueue:
     def __init__(self, campaign_directory: str | Path, *, shard_count: int) -> None:
         """기존 queue root와 YAML shard 수를 검증하되 task 상태는 만들지 않는다."""
 
-        if not isinstance(shard_count, int) or isinstance(shard_count, bool) or shard_count < 1:
+        if (
+            not isinstance(shard_count, int)
+            or isinstance(shard_count, bool)
+            or shard_count < 1
+        ):
             raise ValueError("queue shard_count must be a positive integer")
         self.campaign_directory = Path(campaign_directory).expanduser().resolve()
         self.queue_directory = self.campaign_directory / "queue"
         self.worker_log_directory = self.queue_directory / "worker_logs"
         self.shard_count = shard_count
         self._claim_cursor = 0
-        self._roots = {
-            name: self.queue_directory / name for name in _STATE_NAMES
-        }
-        required = (self.queue_directory, self.worker_log_directory, *self._roots.values())
+        self._roots = {name: self.queue_directory / name for name in _STATE_NAMES}
+        required = (
+            self.queue_directory,
+            self.worker_log_directory,
+            *self._roots.values(),
+        )
         missing = [str(path) for path in required if not path.is_dir()]
         if missing:
-            raise FileNotFoundError(f"Tower VASP queue directories are missing: {missing}")
+            raise FileNotFoundError(
+                f"Tower VASP queue directories are missing: {missing}"
+            )
         self.registration_path = self.queue_directory / "registration.yaml"
         self._validate_existing_shards()
+        # 파일 lock은 프로세스 종료 시 kernel이 회수하므로 stale mkdir lock을 강제로 지울 필요가 없다.
+        for name in ("band_locks", "band_owners", "checkpoints"):
+            (self.queue_directory / name).mkdir(exist_ok=True)
 
     def _shard_name(self, task_id: str) -> str:
         """긴 task ID hash를 YAML 개수의 균등한 shard 이름으로 바꾼다."""
@@ -165,7 +187,11 @@ class TowerVaspFileQueue:
     def _state_file(self, state: str, task_id: str) -> Path:
         """pending/done/failed task의 유일한 상태 파일 경로를 반환한다."""
 
-        return self._roots[state] / self._shard_name(task_id) / f"{text_sha256(task_id)}.yaml"
+        return (
+            self._roots[state]
+            / self._shard_name(task_id)
+            / f"{text_sha256(task_id)}.yaml"
+        )
 
     def _claim_directory(self, task_id: str) -> Path:
         """atomic mkdir ownership에 사용하는 claimed task directory를 반환한다."""
@@ -217,19 +243,61 @@ class TowerVaspFileQueue:
         """입력 task를 멱등 등록하고 완료 receipt로 부분 등록을 구분한다."""
 
         values = tuple(references)
-        if not values or any(not isinstance(value, TowerVaspTaskReference) for value in values):
-            raise ValueError("register requires non-empty TowerVaspTaskReference values")
+        if not values or any(
+            not isinstance(value, TowerVaspTaskReference) for value in values
+        ):
+            raise ValueError(
+                "register requires non-empty TowerVaspTaskReference values"
+            )
         identifiers = [value.task_id for value in values]
         if len(identifiers) != len(set(identifiers)):
             raise ValueError("task registration contains duplicate task_id values")
+        graph = {value.task_id: value.parent_task_ids for value in values}
+        for task, parents in graph.items():
+            if any(parent not in graph for parent in parents):
+                raise ValueError(f"task dependency is not registered: {task}")
+
+        def visit(task, active, done):
+            if task in active:
+                raise ValueError("task dependency cycle")
+            if task in done:
+                return
+            active.add(task)
+            for parent in graph[task]:
+                visit(parent, active, done)
+            active.remove(task)
+            done.add(task)
+
+        checked = set()
+        for task in graph:
+            visit(task, set(), checked)
         digest = text_sha256("\n".join(sorted(identifiers)))
+        references_digest = text_sha256(
+            json.dumps(
+                [
+                    asdict(value)
+                    for value in sorted(values, key=lambda value: value.task_id)
+                ],
+                sort_keys=True,
+            )
+        )
         if self.registration_path.is_file():
             receipt = self._read_document(self.registration_path)
             if (
                 receipt.get("task_count") != len(values)
                 or receipt.get("task_ids_sha256") != digest
+                or (
+                    receipt.get("references_sha256") is not None
+                    and receipt["references_sha256"] != references_digest
+                )
+                or (
+                    receipt.get("references_sha256") is None
+                    and any(value.band_id for value in values)
+                )
             ):
-                raise ValueError("registered Tower VASP tasks differ from bundle task table")
+                raise ValueError(
+                    "registered Tower VASP tasks differ from bundle task table"
+                )
             return
         self._ensure_shards()
         terminal_or_claimed = sum(
@@ -238,13 +306,17 @@ class TowerVaspFileQueue:
             for _path in self._iter_state_entries(name)
         )
         if terminal_or_claimed:
-            raise RuntimeError("cannot recover registration after task execution started")
+            raise RuntimeError(
+                "cannot recover registration after task execution started"
+            )
         for reference in values:
             path = self._state_file("pending", reference.task_id)
             if path.is_file():
                 existing = self._reference(self._read_document(path))
                 if existing != reference:
-                    raise ValueError(f"partial registration mismatch: {reference.task_id}")
+                    raise ValueError(
+                        f"partial registration mismatch: {reference.task_id}"
+                    )
             else:
                 self._write_pending(reference)
         write_atomic_yaml(
@@ -253,6 +325,7 @@ class TowerVaspFileQueue:
                 "schema_version": 1,
                 "task_count": len(values),
                 "task_ids_sha256": digest,
+                "references_sha256": references_digest,
             },
             replace_existing=False,
         )
@@ -265,14 +338,242 @@ class TowerVaspFileQueue:
             pattern = "*" if state == "claimed" else "*.yaml"
             yield from sorted(shard.glob(pattern))
 
-    def claim(
-        self,
-        worker_id: str,
-        *,
-        execution_provenance: dict[str, Any] | None = None,
-    ) -> TowerVaspTaskReference | None:
-        """shard를 순환하며 pending task 하나를 atomic mkdir로 즉시 소유·기록한다."""
+    @contextmanager
+    def _guard(self, reference: TowerVaspTaskReference):
+        """같은 band의 claim·heartbeat·소유권 이전·채택을 한 임계 구간으로 묶는다."""
+        if reference.band_id is None:
+            yield
+            return
+        import fcntl
 
+        path = (
+            self.queue_directory
+            / "band_locks"
+            / f"{text_sha256(reference.band_id)}.lock"
+        )
+        with path.open("a+b") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _owner_path(self, band_id: str) -> Path:
+        return self.queue_directory / "band_owners" / f"{text_sha256(band_id)}.yaml"
+
+    def task_state(self, task_id: str) -> dict[str, Any] | None:
+        """상태 파일을 검증해 공개하며 전이 중에는 terminal·claimed 순으로 우선한다.
+
+        claim 직전·직후의 rename은 관찰 사이에 일어날 수 있습니다. 중복 관찰은 더 진행된
+        상태를 반환하지만 done/failed 동시 존재나 다른 task의 문서는 손상으로 거부합니다.
+        """
+        if not isinstance(task_id, str) or not task_id:
+            raise ValueError("task_id cannot be empty")
+        observed = {}
+        paths = {
+            "done": self._state_file("done", task_id),
+            "failed": self._state_file("failed", task_id),
+            "claimed": self._claim_directory(task_id) / "state.yaml",
+            "pending": self._state_file("pending", task_id),
+        }
+        for location, path in paths.items():
+            try:
+                document = self._read_document(path)
+            except FileNotFoundError:
+                continue
+            if self._reference(document).task_id != task_id:
+                raise ValueError("queue state task identity mismatch")
+            status = document.get("status")
+            allowed = set(_STATE_NAMES) if location == "claimed" else {location}
+            if location == "pending":
+                allowed.add("failed")  # blocked parent의 atomic rename 직전
+            if status not in allowed:
+                raise ValueError("queue state status differs from its location")
+            # claim intent의 pending 문서는 아직 worker에 반환되지 않았어도 이미 소유 중이다.
+            effective = status if status in {"done", "failed"} else location
+            observed[location] = {**document, "status": effective}
+        if "done" in observed and "failed" in observed:
+            raise ValueError("queue task exists in both terminal states")
+        for location in ("done", "failed", "claimed", "pending"):
+            if location in observed:
+                return observed[location]
+        return None
+
+    def receipt(self, task_id: str) -> dict[str, Any] | None:
+        """done와 별도로 저장된 채택 근거가 있어야 부모로 사용할 수 있다."""
+        path = self._state_file("done", task_id)
+        if not path.is_file():
+            return None
+        document = self._read_document(path)
+        value = document.get("acceptance")
+        return dict(value) if isinstance(value, dict) else None
+
+    def readiness(self, reference: TowerVaspTaskReference) -> str:
+        """기존 네 상태는 유지하고 의존성의 ready/waiting/blocked를 파생한다."""
+        for index, parent in enumerate(reference.parent_task_ids):
+            if self._state_file("failed", parent).is_file():
+                return "blocked"
+            done = self._state_file("done", parent)
+            if not done.is_file():
+                return "waiting"
+            receipt = self.receipt(parent)
+            if receipt is None or not receipt.get("eligible", False):
+                return "blocked"
+            if (
+                reference.required_parent_commits
+                and receipt.get("commit_id") != reference.required_parent_commits[index]
+            ):
+                return "blocked"
+        return "ready"
+
+    def ready_count(self) -> int:
+        """failed parent를 끝까지 전파한 뒤 실제 실행 가능한 pending 수만 센다."""
+        changed = True
+        while changed:
+            changed = False
+            for path in tuple(self._iter_state_entries("pending")):
+                try:
+                    reference = self._reference(self._read_document(path))
+                except FileNotFoundError:
+                    continue
+                if self.readiness(reference) != "blocked":
+                    continue
+                with self._guard(reference):
+                    if path.is_file() and self.readiness(reference) == "blocked":
+                        document = self._read_document(path)
+                        write_atomic_yaml(
+                            path,
+                            {
+                                **document,
+                                "status": "failed",
+                                "reason": "blocked_parent",
+                                "retryable": False,
+                            },
+                            replace_existing=True,
+                        )
+                        os.replace(path, self._state_file("failed", reference.task_id))
+                        changed = True
+        count = 0
+        for path in self._iter_state_entries("pending"):
+            try:
+                reference = self._reference(self._read_document(path))
+            except FileNotFoundError:
+                continue
+            count += self.readiness(reference) == "ready"
+        return count
+
+    def _claim_path(
+        self, pending_path: Path, worker_id: str, provenance: dict[str, Any]
+    ) -> TowerVaspTaskReference | None:
+        """band lock 안에서 부모와 이전 generation을 확인한 뒤 하나의 gang task를 claim한다."""
+        try:
+            document = self._read_document(pending_path)
+        except FileNotFoundError:
+            return None
+        reference = self._reference(document)
+        with self._guard(reference):
+            if not pending_path.is_file():
+                return None
+            document = self._read_document(pending_path)
+            reference = self._reference(document)
+            ready = self.readiness(reference)
+            if ready == "waiting":
+                return None
+            if ready == "blocked":
+                write_atomic_yaml(
+                    pending_path,
+                    {
+                        **document,
+                        "status": "failed",
+                        "reason": "blocked_parent",
+                        "retryable": False,
+                    },
+                    replace_existing=True,
+                )
+                os.replace(pending_path, self._state_file("failed", reference.task_id))
+                return None
+            owner = None
+            if reference.band_id:
+                if not provenance.get("pbs_job_id"):
+                    raise ValueError("native band claim requires a PBS job identity")
+                path = self._owner_path(reference.band_id)
+                owner = self._read_document(path) if path.exists() else None
+                if owner is not None and owner.get("active", False):
+                    previous = str(owner["task_id"])
+                    if not any(
+                        self._state_file(name, previous).exists()
+                        for name in ("done", "failed")
+                    ):
+                        return None
+                reference = replace(
+                    reference,
+                    generation=(int(owner["generation"]) + 1 if owner else 1),
+                    attempt_id=uuid.uuid4().hex,
+                )
+            claim = self._claim_directory(reference.task_id)
+            try:
+                claim.mkdir()
+            except FileExistsError:
+                return None
+            state_path = claim / "state.yaml"
+            try:
+                os.replace(pending_path, state_path)
+            except FileNotFoundError:
+                claim.rmdir()
+                return None
+            epoch = time.time()
+            owner_record = None
+            if reference.band_id:
+                # claim()이 반환되기 전에는 MPI를 시작할 수 없다. preparing intent를 먼저
+                # 고정해 두면 둘째 파일 쓰기 중 crash한 claim을 실행 중 band와 구분한다.
+                owner_record = {
+                    "schema_version": 1,
+                    "task_id": reference.task_id,
+                    "generation": reference.generation,
+                    "attempt_id": reference.attempt_id,
+                    "pbs_job_id": provenance["pbs_job_id"],
+                    "active": True,
+                    "claim_phase": "preparing",
+                }
+                write_atomic_yaml(
+                    self._owner_path(reference.band_id),
+                    owner_record,
+                    replace_existing=True,
+                )
+            write_atomic_yaml(
+                state_path,
+                {
+                    **document,
+                    "reference": asdict(reference),
+                    "status": "claimed",
+                    "worker_id": worker_id,
+                    "claimed_epoch_s": epoch,
+                    "heartbeat_epoch_s": epoch,
+                    "execution_provenance": provenance,
+                },
+                replace_existing=True,
+            )
+            if reference.band_id:
+                write_atomic_yaml(
+                    self._owner_path(reference.band_id),
+                    {**owner_record, "claim_phase": "active"},
+                    replace_existing=True,
+                )
+            self._log_event(
+                worker_id,
+                {
+                    "event": "claimed",
+                    "epoch_s": epoch,
+                    "task_id": reference.task_id,
+                    "attempt": reference.attempt,
+                },
+            )
+            return reference
+
+    def claim(
+        self, worker_id: str, *, execution_provenance: dict[str, Any] | None = None
+    ) -> TowerVaspTaskReference | None:
+        """실행 가능한 pending task만 claim하며 parent 실패는 terminal blocked로 전파한다."""
         if not worker_id:
             raise ValueError("worker_id cannot be empty")
         start = (
@@ -280,51 +581,15 @@ class TowerVaspFileQueue:
         ) % self.shard_count
         for offset in range(self.shard_count):
             index = (start + offset) % self.shard_count
-            shard = self._roots["pending"] / f"{index:04d}"
-            for pending_path in sorted(shard.glob("*.yaml")):
-                # glob 뒤 다른 worker가 먼저 os.replace하는 것은 정상적인 claim 경쟁입니다.
-                # 목록에 보였다는 이유만으로 파일이 아직 있다고 가정하면 대규모 worker에서
-                # FileNotFoundError가 worker process 전체를 종료시킵니다.
-                try:
-                    document = self._read_document(pending_path)
-                except FileNotFoundError:
-                    continue
-                reference = self._reference(document)
-                claim = self._claim_directory(reference.task_id)
-                try:
-                    claim.mkdir()
-                except FileExistsError:
-                    continue
-                state_path = claim / "state.yaml"
-                try:
-                    os.replace(pending_path, state_path)
-                except FileNotFoundError:
-                    claim.rmdir()
-                    continue
-                epoch = time.time()
-                write_atomic_yaml(
-                    state_path,
-                    {
-                        **document,
-                        "status": "claimed",
-                        "worker_id": worker_id,
-                        "claimed_epoch_s": epoch,
-                        "heartbeat_epoch_s": epoch,
-                        "execution_provenance": dict(execution_provenance or {}),
-                    },
-                    replace_existing=True,
+            for path in sorted(
+                (self._roots["pending"] / f"{index:04d}").glob("*.yaml")
+            ):
+                reference = self._claim_path(
+                    path, worker_id, dict(execution_provenance or {})
                 )
-                self._claim_cursor = (index + 1) % self.shard_count
-                self._log_event(
-                    worker_id,
-                    {
-                        "event": "claimed",
-                        "epoch_s": epoch,
-                        "task_id": reference.task_id,
-                        "attempt": reference.attempt,
-                    },
-                )
-                return reference
+                if reference is not None:
+                    self._claim_cursor = (index + 1) % self.shard_count
+                    return reference
         return None
 
     def _owned_claim(
@@ -342,22 +607,124 @@ class TowerVaspFileQueue:
         actual_reference = self._reference(document)
         if actual_reference != reference or document.get("worker_id") != worker_id:
             raise PermissionError("Tower VASP claim ownership mismatch")
+        if reference.band_id:
+            owner = self._read_document(self._owner_path(reference.band_id))
+            if (
+                owner.get("task_id"),
+                owner.get("generation"),
+                owner.get("attempt_id"),
+            ) != (reference.task_id, reference.generation, reference.attempt_id):
+                raise PermissionError("stale band generation cannot publish")
         return claim, state_path, document
 
     def heartbeat(self, reference: TowerVaspTaskReference, worker_id: str) -> None:
-        """소유한 claim의 lease 시각만 원자적으로 갱신한다."""
-
-        _claim, state_path, document = self._owned_claim(reference, worker_id)
-        epoch = time.time()
-        write_atomic_yaml(
-            state_path,
-            {**document, "heartbeat_epoch_s": epoch},
-            replace_existing=True,
-        )
+        """동일 band 소유권 확인과 heartbeat 갱신을 분리하지 않아 recovery 경쟁을 막는다."""
+        with self._guard(reference):
+            _claim, state_path, document = self._owned_claim(reference, worker_id)
+            epoch = time.time()
+            write_atomic_yaml(
+                state_path,
+                {**document, "heartbeat_epoch_s": epoch},
+                replace_existing=True,
+            )
         self._log_event(
             worker_id,
             {"event": "heartbeat", "epoch_s": epoch, "task_id": reference.task_id},
         )
+
+    def checkpoint(
+        self,
+        reference: TowerVaspTaskReference,
+        worker_id: str,
+        receipt: dict[str, Any],
+        *,
+        validate: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> dict[str, Any]:
+        """좌표 checkpoint receipt를 저장하되 task를 done으로 만들지 않는다."""
+        with self._guard(reference):
+            self._owned_claim(reference, worker_id)
+            self._check_receipt(reference, receipt)
+            if validate is not None and validate(receipt) is False:
+                raise ValueError("band commit validation rejected the receipt")
+            directory = (
+                self.queue_directory
+                / "checkpoints"
+                / text_sha256(reference.task_id)
+                / str(reference.attempt_id)
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"{receipt['commit_id']}.yaml"
+            document = {"schema_version": 1, **receipt, "worker_id": worker_id}
+            if path.exists():
+                if self._read_document(path) != document:
+                    raise ValueError("checkpoint receipt differs")
+            else:
+                write_atomic_yaml(path, document, replace_existing=False)
+        return dict(receipt)
+
+    @staticmethod
+    def _check_receipt(
+        reference: TowerVaspTaskReference, receipt: dict[str, Any]
+    ) -> None:
+        """commit 이름만 믿지 않고 band/stage/attempt/generation의 정확한 대응을 검사한다."""
+        expected = {
+            "band_id": reference.band_id,
+            "stage_id": reference.stage_id,
+            "attempt_id": reference.attempt_id,
+            "generation": reference.generation,
+        }
+        commit_id = receipt.get("commit_id")
+        if (
+            not isinstance(commit_id, str)
+            or len(commit_id) != 64
+            or any(c not in "0123456789abcdef" for c in commit_id)
+            or any(receipt.get(key) != value for key, value in expected.items())
+        ):
+            raise ValueError("band receipt ownership or stage mismatch")
+
+    def accept(
+        self,
+        reference: TowerVaspTaskReference,
+        worker_id: str,
+        receipt: dict[str, Any],
+        *,
+        eligible: bool = True,
+        validate: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> dict[str, Any]:
+        """검증된 commit의 채택 receipt와 done 상태를 같은 band lock에서 원자적으로 확정한다.
+
+        eligible은 후속 stage의 parent 자격이다. 장벽 채택 여부는 snapshot의 별도 과학 판정이며,
+        force-validation task가 아직 필요하다는 이유로 그 자식의 실행을 막지 않는다.
+        """
+        if reference.band_id is None:
+            raise ValueError("accept is reserved for native band tasks")
+        with self._guard(reference):
+            _claim, _path, state = self._owned_claim(reference, worker_id)
+            self._check_receipt(reference, receipt)
+            if receipt.get("checkpoint", False):
+                raise ValueError("checkpoint receipt is not a terminal stage result")
+            if validate is not None and validate(receipt) is False:
+                raise ValueError("band commit validation rejected the receipt")
+            acceptance = {
+                **receipt,
+                "eligible": bool(eligible),
+                "task_id": reference.task_id,
+                "pbs_job_id": state["execution_provenance"]["pbs_job_id"],
+            }
+            self._move_claim_state(
+                reference,
+                worker_id,
+                "done",
+                {
+                    "schema_version": 1,
+                    "status": "done",
+                    "reference": asdict(reference),
+                    "worker_id": worker_id,
+                    "finished_epoch_s": time.time(),
+                    "acceptance": acceptance,
+                },
+            )
+            return acceptance
 
     def _move_claim_state(
         self,
@@ -375,10 +742,19 @@ class TowerVaspFileQueue:
             raise FileExistsError(destination)
         os.replace(state_path, destination)
         claim.rmdir()
+        if reference.band_id:
+            owner = self._read_document(self._owner_path(reference.band_id))
+            write_atomic_yaml(
+                self._owner_path(reference.band_id),
+                {**owner, "active": False},
+                replace_existing=True,
+            )
 
     def mark_done(self, reference: TowerVaspTaskReference, worker_id: str) -> None:
         """성공 result commit 뒤 task를 terminal done으로 atomic 이동한다."""
 
+        if reference.band_id:
+            raise ValueError("native band tasks require an accepted commit receipt")
         epoch = time.time()
         self._move_claim_state(
             reference,
@@ -417,55 +793,56 @@ class TowerVaspFileQueue:
             or not reason
         ):
             raise ValueError("failure policy and reason must be valid")
-        epoch = time.time()
-        failed_reference = reference.after_failure(failure_category)
-        if failure_category == "calculation":
-            within_budget = (
-                failed_reference.calculation_failure_count
-                < maximum_calculation_attempts
+        with self._guard(reference):
+            epoch = time.time()
+            failed_reference = reference.after_failure(failure_category)
+            if failure_category == "calculation":
+                within_budget = (
+                    failed_reference.calculation_failure_count
+                    < maximum_calculation_attempts
+                )
+            elif failure_category == "infrastructure":
+                within_budget = (
+                    failed_reference.infrastructure_retry_count
+                    <= maximum_infrastructure_retries
+                )
+            else:
+                within_budget = False
+            can_retry = retryable and within_budget
+            if can_retry:
+                next_reference = failed_reference.next_attempt()
+                destination_state = "pending"
+                status = "pending"
+            else:
+                next_reference = failed_reference
+                destination_state = "failed"
+                status = "failed"
+            self._move_claim_state(
+                reference,
+                worker_id,
+                destination_state,
+                {
+                    "schema_version": 1,
+                    "status": status,
+                    "reference": asdict(next_reference),
+                    "last_worker_id": worker_id,
+                    "last_failure_epoch_s": epoch,
+                    "retryable": bool(can_retry),
+                    "failure_category": failure_category,
+                    "reason": reason,
+                },
             )
-        elif failure_category == "infrastructure":
-            within_budget = (
-                failed_reference.infrastructure_retry_count
-                <= maximum_infrastructure_retries
+            self._log_event(
+                worker_id,
+                {
+                    "event": "retry" if can_retry else "terminal_failed",
+                    "epoch_s": epoch,
+                    "task_id": reference.task_id,
+                    "attempt": reference.attempt,
+                    "failure_category": failure_category,
+                    "reason": reason,
+                },
             )
-        else:
-            within_budget = False
-        can_retry = retryable and within_budget
-        if can_retry:
-            next_reference = failed_reference.next_attempt()
-            destination_state = "pending"
-            status = "pending"
-        else:
-            next_reference = failed_reference
-            destination_state = "failed"
-            status = "failed"
-        self._move_claim_state(
-            reference,
-            worker_id,
-            destination_state,
-            {
-                "schema_version": 1,
-                "status": status,
-                "reference": asdict(next_reference),
-                "last_worker_id": worker_id,
-                "last_failure_epoch_s": epoch,
-                "retryable": bool(can_retry),
-                "failure_category": failure_category,
-                "reason": reason,
-            },
-        )
-        self._log_event(
-            worker_id,
-            {
-                "event": "retry" if can_retry else "terminal_failed",
-                "epoch_s": epoch,
-                "task_id": reference.task_id,
-                "attempt": reference.attempt,
-                "failure_category": failure_category,
-                "reason": reason,
-            },
-        )
 
     def recover_expired(
         self,
@@ -475,6 +852,7 @@ class TowerVaspFileQueue:
         now_epoch_s: float | None = None,
         recovery_callback: Callable[[dict[str, Any]], None] | None = None,
         expired_claim_action: Literal["retry", "fail"] = "retry",
+        job_dead: Callable[[dict[str, Any]], bool | dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], ...]:
         """만료된 claim을 인프라 중단으로 회수하고 audit용 record를 반환한다.
 
@@ -530,82 +908,169 @@ class TowerVaspFileQueue:
             if now - heartbeat <= lease_s:
                 continue
             reference = self._reference(document)
-            worker_id = str(document.get("worker_id", "unknown"))
-            status = str(document.get("status", "claimed"))
-            if status in {"done", "failed"}:
-                destination_state = status
-                next_reference = reference
-            else:
-                failed_reference = reference.after_failure("infrastructure")
+            with self._guard(reference):
+                try:
+                    current = self._read_document(state_path)
+                except FileNotFoundError:
+                    continue
+                if self._reference(current) != reference:
+                    continue
                 if (
-                    expired_claim_action == "retry"
-                    and failed_reference.infrastructure_retry_count
-                    <= maximum_infrastructure_retries
+                    now - float(current.get("heartbeat_epoch_s", claim_stat.st_mtime))
+                    <= lease_s
                 ):
-                    destination_state = "pending"
-                    next_reference = failed_reference.next_attempt()
+                    continue
+                document = current
+                if reference.band_id:
+                    owner_path = self._owner_path(reference.band_id)
+                    owner = (
+                        self._read_document(owner_path) if owner_path.exists() else None
+                    )
+                    never_launched = document.get("status") == "pending" or (
+                        owner is not None
+                        and owner.get("task_id") == reference.task_id
+                        and owner.get("claim_phase") == "preparing"
+                    )
+                    if never_launched:
+                        restored = replace(reference, attempt_id=None, generation=0)
+                        write_atomic_yaml(
+                            state_path,
+                            {
+                                "schema_version": 1,
+                                "status": "pending",
+                                "reference": asdict(restored),
+                                "reason": "interrupted_claim_before_launch",
+                            },
+                            replace_existing=True,
+                        )
+                        os.replace(
+                            state_path, self._state_file("pending", reference.task_id)
+                        )
+                        claim.rmdir()
+                        if (
+                            owner is not None
+                            and owner.get("task_id") == reference.task_id
+                        ):
+                            write_atomic_yaml(
+                                owner_path,
+                                {**owner, "active": False, "claim_phase": "abandoned"},
+                                replace_existing=True,
+                            )
+                        continue
+                if reference.band_id and str(document.get("status")) not in {
+                    "done",
+                    "failed",
+                }:
+                    owner = self._read_document(self._owner_path(reference.band_id))
+                    if (
+                        owner.get("task_id"),
+                        owner.get("generation"),
+                        owner.get("attempt_id"),
+                    ) != (
+                        reference.task_id,
+                        reference.generation,
+                        reference.attempt_id,
+                    ):
+                        raise PermissionError(
+                            "claim and band owner generation differ during recovery"
+                        )
+                    evidence = job_dead(document) if job_dead is not None else None
+                    verified = evidence is True or (
+                        isinstance(evidence, dict)
+                        and evidence.get("verified_dead") is True
+                        and evidence.get("pbs_job_id")
+                        == document.get("execution_provenance", {}).get("pbs_job_id")
+                    )
+                    if not verified:
+                        continue
+                    document = {**document, "job_death_evidence": evidence}
+                worker_id = str(document.get("worker_id", "unknown"))
+                status = str(document.get("status", "claimed"))
+                if status in {"done", "failed"}:
+                    destination_state = status
+                    next_reference = reference
                 else:
-                    destination_state = "failed"
-                    next_reference = failed_reference
-            reason = (
-                "expired_claim_abandoned_by_user"
-                if status not in {"done", "failed"}
-                and expired_claim_action == "fail"
-                else "expired_worker_lease"
-            )
-            recovered_document = {
-                "schema_version": 1,
-                "status": destination_state,
-                "reference": asdict(next_reference),
-                "last_worker_id": worker_id,
-                "last_failure_epoch_s": now,
-                "retryable": destination_state == "pending",
-                "failure_category": (
-                    "infrastructure" if status not in {"done", "failed"} else None
-                ),
-                "reason": reason,
-            }
-            recovery_record = None
-            if status not in {"done", "failed"}:
-                recovery_record = {
-                    "reference": asdict(reference),
-                    "next_reference": asdict(next_reference),
-                    "worker_id": worker_id,
-                    "execution_provenance": dict(
-                        document.get("execution_provenance") or {}
-                    ),
-                    "recovered_epoch_s": now,
+                    failed_reference = reference.after_failure("infrastructure")
+                    if (
+                        expired_claim_action == "retry"
+                        and failed_reference.infrastructure_retry_count
+                        <= maximum_infrastructure_retries
+                    ):
+                        destination_state = "pending"
+                        next_reference = failed_reference.next_attempt()
+                    else:
+                        destination_state = "failed"
+                        next_reference = failed_reference
+                reason = (
+                    "expired_claim_abandoned_by_user"
+                    if status not in {"done", "failed"}
+                    and expired_claim_action == "fail"
+                    else "expired_worker_lease"
+                )
+                recovered_document = {
+                    **document,
+                    "schema_version": 1,
+                    "status": destination_state,
+                    "reference": asdict(next_reference),
+                    "last_worker_id": worker_id,
+                    "last_failure_epoch_s": now,
                     "retryable": destination_state == "pending",
-                    "next_status": destination_state,
-                    "failure_category": "infrastructure",
+                    "failure_category": (
+                        "infrastructure" if status not in {"done", "failed"} else None
+                    ),
                     "reason": reason,
                 }
-                if recovery_callback is not None:
-                    recovery_callback(recovery_record)
-            try:
-                write_atomic_yaml(state_path, recovered_document, replace_existing=True)
-                destination = self._state_file(destination_state, reference.task_id)
-                if destination.exists():
-                    raise FileExistsError(destination)
-                os.replace(state_path, destination)
-                claim.rmdir()
-            except FileNotFoundError:
-                # lease는 지났지만 살아 있던 worker가 그 사이 terminal로 옮긴 경우입니다.
-                # worker의 전이가 정본이고, 위 recovery audit은 validate_terminal에서 대조됩니다.
-                continue
-            if worker_id != "unknown":
-                self._log_event(
-                    worker_id,
-                    {
-                        "event": "recovered",
-                        "epoch_s": now,
-                        "task_id": reference.task_id,
-                        "attempt": reference.attempt,
+                recovery_record = None
+                if status not in {"done", "failed"}:
+                    recovery_record = {
+                        "reference": asdict(reference),
+                        "next_reference": asdict(next_reference),
+                        "worker_id": worker_id,
+                        "execution_provenance": dict(
+                            document.get("execution_provenance") or {}
+                        ),
+                        "job_death_evidence": document.get("job_death_evidence"),
+                        "recovered_epoch_s": now,
+                        "retryable": destination_state == "pending",
                         "next_status": destination_state,
-                    },
-                )
-            if recovery_record is not None:
-                recovered.append(recovery_record)
+                        "failure_category": "infrastructure",
+                        "reason": reason,
+                    }
+                    if recovery_callback is not None:
+                        recovery_callback(recovery_record)
+                try:
+                    write_atomic_yaml(
+                        state_path, recovered_document, replace_existing=True
+                    )
+                    destination = self._state_file(destination_state, reference.task_id)
+                    if destination.exists():
+                        raise FileExistsError(destination)
+                    os.replace(state_path, destination)
+                    claim.rmdir()
+                    if reference.band_id:
+                        owner = self._read_document(self._owner_path(reference.band_id))
+                        write_atomic_yaml(
+                            self._owner_path(reference.band_id),
+                            {**owner, "active": False},
+                            replace_existing=True,
+                        )
+                except FileNotFoundError:
+                    # lease는 지났지만 살아 있던 worker가 그 사이 terminal로 옮긴 경우입니다.
+                    # worker의 전이가 정본이고, 위 recovery audit은 validate_terminal에서 대조됩니다.
+                    continue
+                if worker_id != "unknown":
+                    self._log_event(
+                        worker_id,
+                        {
+                            "event": "recovered",
+                            "epoch_s": now,
+                            "task_id": reference.task_id,
+                            "attempt": reference.attempt,
+                            "next_status": destination_state,
+                        },
+                    )
+                if recovery_record is not None:
+                    recovered.append(recovery_record)
         return tuple(recovered)
 
     def _state_identifiers(self) -> dict[str, set[str]]:
@@ -684,7 +1149,9 @@ class TowerVaspFileQueue:
             receipt.get("task_count") != len(all_ids)
             or receipt.get("task_ids_sha256") != digest
         ):
-            raise ValueError("terminal queue task set differs from registration receipt")
+            raise ValueError(
+                "terminal queue task set differs from registration receipt"
+            )
         return {
             "done": frozenset(terminal_task_ids["done"]),
             "failed": frozenset(terminal_task_ids["failed"]),

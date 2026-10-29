@@ -212,3 +212,29 @@ collision 이동량과 seed를 기록한다. `rebuild_from_provenance()`는 RNG�
 
 Legacy와 비교할 때는 사용자가 선택한 원칙에 따라 stochastic 좌표의 byte-level 동일성을 요구하지
 않는다. site coverage, tag, 원자간 거리, 분포와 생성 개수 등 물리적 동등성을 회귀 기준으로 삼는다.
+
+
+## 의도한 반응 결합 변화의 별도 판정 (2026-10-27)
+
+`assess_adsorption_anomaly`의 code 0–4와 기존 기본값은 바꾸지 않는다.
+`BondPolicy`/`check_reaction`은 raw anomaly를 보존하면서 의도한 반응의 적합성을 별도로 판정한다.
+`BondPolicy.from_mapping`은 YAML의 `allowed_breaks`, `allowed_forms`, `required_bonds`,
+`forbidden_bonds`(고유 string UID pair 배열)와 `fragments`(FS UID 그룹 배열)를 검사한다.
+선언된 fragment는 주어진 경우 모든 tag=2 원자를 정확히 분할해야 한다.
+
+`check_reaction(initial, final, policy=..., state="is"|"fs"|"ts", config=...)`는 같은 순서의
+고유 문자열 `atom_uid` 배열을 요구한다. IS는 초기 결합 정체성을 유지해야 하며, FS는 선언한
+절단/형성이 완료되어야 한다. TS에는 FS의 완전 절단을 강제하지 않는다. 필수 결합 손실,
+선언하지 않은 결합 변화, fragment 탈리, 잠입, 표면 이상은 실패 사유로 남긴다.
+
+`ReactionCheck`는 `valid`, `violations`, 원래 `raw` anomaly, UID별 초기/최종/절단/형성 결합과
+fragment별 접촉 근거를 함께 반환한다. FS는 선언한 fragment별 부착을 검사하므로 한 원자만
+붙어 있고 다른 fragment가 탈리된 경우 기존 전역 최소 접촉의 한계를 보완한다. TS/IS는 아직
+연결된 결합 그래프의 fragment 단위로 검사한다. raw DISSOCIATED를 전역 무시하는 구현은 없다.
+거리 문턱과 반지름 정책은 기존 `AdsorptionAnomalyConfig`가 소유하며 화학종별 규칙은 프로젝트 YAML에 둔다.
+
+
+표면 relaxation을 명시적으로 허용한 실행은 `check_reaction`에 같은 `mobility_mask`와
+기하 설정의 `position_tolerance_A`를 넘긴다. mobile substrate가 있는 경우 재구성 raw code 4는
+보존하되 그 코드만으로 반응을 거부하지 않는다. mask 밖 원자의 좌표 변화는
+`fixed_coordinates_changed`로 실패한다. 이 옵션을 생략하면 기존 엄격한 표면 판정이 유지된다.

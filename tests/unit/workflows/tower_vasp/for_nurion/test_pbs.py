@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
 from arcas.workflows.tower_vasp.for_nurion.pbs import (
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
 
 
 def _executable(path: Path, body: str) -> Path:
@@ -126,3 +126,86 @@ def test_short_pbs_names_keep_worker_and_controller_roles_distinct() -> None:
     assert worker != controller
     assert "worker" in worker
     assert "ctrl" in controller
+
+
+def test_native_job_death_requires_exact_history_and_allocation_cleanup(tmp_path):
+    from arcas.workflows.tower_vasp.for_nurion.pbs import job_dead
+
+    qstat = _executable(
+        tmp_path / "qstat",
+        "cat <<'EOF'\nJob Id: 123.server\n    job_state = F\n    Exit_status = 0\nEOF\n",
+    )
+    observed = job_dead(qstat, "123.server")
+    assert observed["terminal"] and not observed["verified_dead"]
+    assert not job_dead(
+        qstat,
+        "different.server",
+        cleanup={
+            "pbs_job_id": "123.server",
+            "ranks_gone": True,
+            "scope": "pbs_allocation",
+        },
+    )["verified_dead"]
+    assert not job_dead(
+        qstat,
+        "123.server",
+        cleanup={
+            "pbs_job_id": "different.server",
+            "ranks_gone": True,
+            "scope": "pbs_allocation",
+        },
+    )["verified_dead"]
+    assert not job_dead(
+        qstat,
+        "123.server",
+        cleanup={
+            "pbs_job_id": "123.server",
+            "ranks_gone": True,
+            "scope": "local_process_group",
+        },
+    )["verified_dead"]
+    proof = job_dead(
+        qstat,
+        "123.server",
+        cleanup={
+            "pbs_job_id": "123.server",
+            "ranks_gone": True,
+            "scope": "pbs_allocation",
+            "site_test": "verified",
+        },
+    )
+    assert proof["verified_dead"] and proof["cleanup"]["site_test"] == "verified"
+
+
+def test_missing_or_active_scheduler_job_never_proves_mpi_shutdown(tmp_path):
+    from arcas.workflows.tower_vasp.for_nurion.pbs import job_dead
+
+    missing = _executable(tmp_path / "missing", "exit 153\n")
+    assert job_dead(missing, "123.server")["reason"] == "scheduler_history_unknown"
+    active = _executable(
+        tmp_path / "active",
+        "cat <<'EOF'\nJob Id: 123.server\n    job_state = E\n    Exit_status = 0\nEOF\n",
+    )
+    assert not job_dead(
+        active,
+        "123.server",
+        cleanup={
+            "pbs_job_id": "123.server",
+            "ranks_gone": True,
+            "scope": "pbs_allocation",
+        },
+    )["verified_dead"]
+
+
+def test_controller_shutdown_proof_cannot_release_a_worker_allocation(tmp_path):
+    from arcas.workflows.tower_vasp.for_nurion.pbs import job_dead
+
+    qstat = _executable(
+        tmp_path / "qstat",
+        "cat <<'EOF'\nJob Id: 123.server\n    job_state = F\n    Exit_status = 0\nEOF\n",
+    )
+    proof = {"pbs_job_id": "123.server", "ranks_gone": True, "scope": "controller"}
+    assert not job_dead(qstat, "123.server", cleanup=proof)["verified_dead"]
+    assert job_dead(qstat, "123.server", cleanup=proof, role="controller")[
+        "verified_dead"
+    ]

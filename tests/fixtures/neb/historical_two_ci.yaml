@@ -1,0 +1,49 @@
+# 고정 cell 경로의 시작 profile이며 화학 정확도 보증값은 아니다.
+schema_version: 1
+protocol_id: fixed-cell-idpp-mdmin-cineb-v1
+n_images_total: 10
+method: improvedtangent
+spring_eV_A2: 0.1
+endpoint_fmax_eV_A: 0.04
+# 경로 선택과 별개의 부동소수점 무결성 tolerance.
+cell_tolerance_A: 1.0e-8
+position_tolerance_A: 1.0e-8
+duplicate_tolerance_A: 1.0e-10
+periodic_branch_tolerance_A: 1.0e-8
+# Same-method re-evaluation diagnostics; not chemical accuracy or convergence gates.
+evaluation_energy_tolerance_eV: 1.0e-6
+evaluation_force_tolerance_eV_A: 1.0e-5
+periodic_policy: explicit
+idpp_enabled: true
+idpp_on_seed: false
+idpp_mic: true
+continue_on_step_limit: true
+# 완료된 optimizer step 단위. 초기/단계 종료/최종은 항상 기록.
+trajectory_interval_steps: 1
+checkpoint_interval_steps: 10
+idpp:
+  stage_id: idpp
+  stage_type: idpp
+  fmax_eV_A: 0.1
+  max_steps: 500
+  dt: 0.2
+  maxstep_A: 0.2
+stages:
+  - stage_id: ordinary
+    stage_type: ordinary
+    fmax_eV_A: 0.1
+    max_steps: 1200
+    dt: 0.05
+    maxstep_A: 0.2
+  - stage_id: climbing_1
+    stage_type: climbing
+    fmax_eV_A: 0.06
+    max_steps: 1500
+    dt: 0.05
+    maxstep_A: 0.2
+  - stage_id: climbing_2
+    stage_type: climbing
+    fmax_eV_A: 0.05
+    max_steps: 1000
+    dt: 0.02
+    maxstep_A: 0.2

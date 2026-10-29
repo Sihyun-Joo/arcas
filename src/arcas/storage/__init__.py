@@ -29,12 +29,14 @@ from arcas.storage.hull_reference_repository import (
     hull_system_name,
     subsystem_names,
 )
+from arcas.storage.neb_repository import NEBRunRepository
 from arcas.storage.property_repository import (
     LEGACY_MIXED_PBC,
     PropertyRepository,
     StageCoverage,
 )
 from arcas.storage.structure_repository import AseStructureRepository
+from arcas.storage.vasp_neb_repository import BandRepository
 
 __all__ = [
     "AdsorbateReferenceEnergy",
@@ -63,3 +65,7 @@ __all__ = [
     "subsystem_names",
     "write_atomic_yaml",
 ]
+
+__all__ += ["NEBRunRepository"]
+
+__all__ += ["BandRepository"]

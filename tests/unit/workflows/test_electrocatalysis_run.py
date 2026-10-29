@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import yaml
 import pytest
+import yaml
 
 from arcas.workflows.electrocatalysis_run import run_electrocatalysis
 
@@ -71,10 +71,7 @@ def test_run_electrocatalysis_writes_one_compact_yaml_and_one_3x2_plot(
         (0.02, 0.02, "bottom"),
     ]
     assert all("U_L" not in text for text in annotation_texts)
-    assert all(
-        "$U_{\\mathrm{L}}$" in text
-        for text in annotation_texts[2:]
-    )
+    assert all("$U_{\\mathrm{L}}$" in text for text in annotation_texts[2:])
     # 합성 입력에서 OER 두 조건의 PDS는 세 번째 단계, ORR solv/nonsolv의 PDS는 각각
     # 네 번째/세 번째 단계다. 화살표 시작·끝 x좌표로 실제 connector 선택까지 고정한다.
     assert [(start[0], end[0]) for start, end, _ in pds_arrows] == [
@@ -84,7 +81,8 @@ def test_run_electrocatalysis_writes_one_compact_yaml_and_one_3x2_plot(
         (2.31, 2.69),
     ]
     assert all(
-        arrow == {
+        arrow
+        == {
             "arrowstyle": "-|>",
             "color": "red",
             "linewidth": 2.0,
@@ -117,6 +115,49 @@ def test_run_electrocatalysis_writes_one_compact_yaml_and_one_3x2_plot(
     assert all(
         "overpotential_V" not in document["free_energy_paths"][reaction][correction]
         for reaction in ("her", "oer", "orr")
+        for correction in ("solv", "nonsolv")
+    )
+
+
+def test_run_electrocatalysis_without_hydrogen_writes_2x2_plot_and_her_free_yaml(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """H가 없으면 HER 행·키만 빠지고 나머지 저장 계약은 그대로여야 한다."""
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot as plt
+
+    original_subplots = plt.subplots
+    axes_shapes: list[tuple[int, ...]] = []
+
+    def recording_subplots(*args, **kwargs):
+        figure, axes = original_subplots(*args, **kwargs)
+        axes_shapes.append(tuple(axes.shape))
+        return figure, axes
+
+    monkeypatch.setattr(plt, "subplots", recording_subplots)
+    output = tmp_path / "electrocatalysis"
+    result = run_electrocatalysis(
+        {"O": 2.0, "OH": 1.0, "OOH": 3.5},
+        output_directory=output,
+        method_id="oc20-d3",
+    )
+
+    assert axes_shapes == [(2, 2)]
+    assert (output / "free_energy_diagram.png").stat().st_size > 0
+    document = yaml.safe_load(
+        (output / "electrocatalysis_result.yaml").read_text(encoding="utf-8")
+    )
+    assert list(document["inputs"]["adsorption_energies_eV"]) == ["O", "OH", "OOH"]
+    assert document["overpotentials"] == result.overpotentials()
+    assert not any("her" in name for name in document["overpotentials"])
+    assert set(document["free_energy_paths"]) == {"oer", "orr"}
+    assert all(
+        list(document["corrected_adsorption_free_energies_eV"][correction])
+        == ["O", "OH", "OOH"]
         for correction in ("solv", "nonsolv")
     )
 

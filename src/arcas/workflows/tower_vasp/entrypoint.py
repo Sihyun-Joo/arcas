@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from arcas.config.loader import load_yaml_mapping
 from arcas.storage import write_atomic_yaml
 from arcas.workflows.tower_vasp.configuration import load_campaign_tower_vasp_config
 from arcas.workflows.tower_vasp.energy_force.preparation import (
@@ -15,19 +16,19 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.single_point import (
-    finalize_tower_vasp_single_point_campaign,
+from arcas.workflows.tower_vasp.for_nurion.controller import (
+    resubmit_tower_vasp_controller_after_failure,
+    run_tower_vasp_controller,
 )
 from arcas.workflows.tower_vasp.for_nurion.submission import (
     resume_tower_vasp_campaign,
     run_tower_vasp_campaign,
     submit_tower_vasp_campaign,
 )
-from arcas.workflows.tower_vasp.for_nurion.controller import (
-    resubmit_tower_vasp_controller_after_failure,
-    run_tower_vasp_controller,
-)
 from arcas.workflows.tower_vasp.for_nurion.worker import run_tower_vasp_worker
+from arcas.workflows.tower_vasp.single_point import (
+    finalize_tower_vasp_single_point_campaign,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,9 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         create = subparsers.add_parser(
             "create-bundle",
-            help="현재 서버에서 ReferencePool 기반 VASP bundle을 만듭니다.",
+            help="현재 서버에서 구조 입력 또는 native NEB 설정으로 VASP bundle을 만듭니다.",
         )
         create.add_argument("--config", required=True)
+        create.add_argument("--campaign", help="native NEB prepared campaign directory")
+        create.add_argument("--nurion-config", help="native NEB runtime template")
+        create.add_argument("--output", help="native NEB bundle tgz path")
         submit_bundle = subparsers.add_parser(
             "submit-bundle",
             help="누리온에서 bundle을 검증하고 최초 controller를 제출합니다.",
@@ -77,7 +81,36 @@ def main(argv: list[str] | None = None) -> int:
         )
     arguments = parser.parse_args(arguments_list)
     if arguments.command == "create-bundle":
-        print(create_energy_force_vasp_bundle(config_path=arguments.config))
+        source = Path(arguments.config).expanduser().resolve()
+        if (
+            source.is_file()
+            and load_yaml_mapping(source).get("calculation_type") == "neb"
+        ):
+            if arguments.campaign is None:
+                raise ValueError("native NEB create-bundle requires --campaign")
+            from arcas.workflows.tower_vasp.bundle import create_nurion_bundle
+            from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
+            from arcas.workflows.tower_vasp.neb import prepare_neb
+
+            campaign = prepare_neb(
+                source, arguments.campaign, nurion_config_path=arguments.nurion_config
+            )
+            config = TowerVaspConfig.from_yaml_paths(
+                campaign_config_path=campaign / "configs/campaign.yaml",
+                nurion_config_path=campaign / "configs/nurion_template.yaml",
+                vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
+                method_registry_path=campaign / "configs/calculation_methods.yaml",
+            )
+            output = (
+                Path(arguments.output)
+                if arguments.output
+                else campaign.with_suffix(".tgz")
+            )
+            print(create_nurion_bundle(campaign, output, config))
+        else:
+            if arguments.campaign or arguments.nurion_config or arguments.output:
+                raise ValueError("native-only options require calculation_type=neb")
+            print(create_energy_force_vasp_bundle(config_path=arguments.config))
         return 0
     if arguments.command == "submit-bundle":
         print(
@@ -106,7 +139,11 @@ def main(argv: list[str] | None = None) -> int:
         run_tower_vasp_worker(campaign, arguments.worker_id, config)
         return 0
     if arguments.command == "_finalize":
-        if config.calculation_type == "vasp_single_point":
+        if config.neb is not None:
+            from arcas.workflows.tower_vasp.neb import finalize_neb
+
+            finalize_neb(campaign)
+        elif config.calculation_type == "vasp_single_point":
             finalize_tower_vasp_single_point_campaign(campaign, config)
         else:
             finalize_energy_force_validation(campaign, config)
@@ -125,7 +162,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         status = run_tower_vasp_controller(campaign, config)
         if status == "complete":
-            if config.calculation_type == "vasp_single_point":
+            if config.neb is not None:
+                from arcas.workflows.tower_vasp.neb import finalize_neb
+
+                finalize_neb(campaign)
+            elif config.calculation_type == "vasp_single_point":
                 finalize_tower_vasp_single_point_campaign(campaign, config)
             else:
                 finalize_energy_force_validation(campaign, config)

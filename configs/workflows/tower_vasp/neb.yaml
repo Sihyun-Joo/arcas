@@ -1,0 +1,87 @@
+schema_version: 1
+calculation_type: neb
+campaign_id: native_neb
+parent_band: null
+source:
+  type: endpoint_manifest
+  manifest: null
+  elements: []
+calculation:
+  backend: vasp_vtst
+  method_id: oc20-d3
+  vasp_protocol_config: null
+  endpoint_policy: require_converged
+  mobility: from_manifest
+  surface_relaxation: {enabled: false}
+  endpoints:
+    relaxation_enabled: true
+    fmax_eV_A: 0.03
+    max_steps: 500
+    optimizer: conjugate_gradient
+    optimizer_parameters: {POTIM: 0.50}
+  neb:
+    n_images_total: 10
+    cell_policy: fixed
+    seed_policy: regenerate_idpp_from_dft_endpoints
+    interpolation:
+      method: idpp
+      apply_to_supplied_seed: false
+      fmax_eV_A: 0.10
+      max_steps: 500
+      mic: true
+      dt: null
+      maxstep_A: null
+      method_name: null
+    spring_eV_A2: 5.0
+    ordinary:
+      enabled: true
+      fmax_eV_A: 0.03
+      max_steps: 500
+      optimizer: quick_min
+      optimizer_parameters: {TIMESTEP: 0.10}
+      max_move_A: 0.20
+    climbing:
+      enabled: true
+      fmax_eV_A: 0.03
+      max_steps: 500
+      optimizer: quick_min
+      optimizer_parameters: {TIMESTEP: 0.10}
+      max_move_A: 0.20
+validation:
+  raw_force_thresholds: from_stage_fmax
+  cell_tolerance_A: 1.0e-8
+  fixed_position_tolerance_A: 1.0e-8
+  poscar_roundtrip_tolerance_A: 1.0e-8
+  # 출력 좌표 재평가용 초기 energy tolerance이며 EDIFF에서 도출한 보장이 아닙니다.
+  # 사용자가 조절할 수 있고 실제 VTST/site pilot에서 차이를 확인해야 합니다.
+  matched_energy_tolerance_eV: 1.0e-4
+  # OUTCAR TOTAL-FORCE 좌표 출력(소수점 5자리)의 반올림을 수용합니다.
+  native_output_position_tolerance_A: 1.0e-5
+  minimum_pair_distance_fraction_of_covalent_sum: 0.50
+  maximum_adjacent_mobile_displacement_A: 2.0
+  energy_order_tolerance_eV: 1.0e-5
+  duplicate_tolerance_A: null
+  periodic_branch_tolerance_A: null
+  periodic_policy: null
+  final_force_evidence: raw_or_matched_static
+  # 실제 raw force 여부는 검증한 binary capability가 소유합니다.
+  raw_force_source: unknown
+  require_reaction_identity: true
+  reaction_rules_config: null
+analysis:
+  primary_energy_kind: free_energy_eV
+  also_report_energy_kinds: [e0_energy_eV]
+  maximum_barrier_energy_convention_difference_eV: 0.02
+outputs:
+  trajectory_interval_steps: 1
+  checkpoint_interval_steps: 10
+  always_save_initial_stage_final_and_final: true
+  plot_formats: [png, svg]
+  path_plot: actual_images
+  free_energy_diagram: {enabled: false, ts_connector: quadratic_arch}
+restart:
+  policy: committed_band_warm_start
+  reuse_complete_wavecar_if_compatible: false
+  reuse_complete_chgcar_if_compatible: false
+  allow_changed_physics: false
+  unknown_budget_policy: block

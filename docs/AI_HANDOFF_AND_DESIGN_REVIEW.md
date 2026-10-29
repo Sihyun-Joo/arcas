@@ -781,10 +781,10 @@ workflow에는 전기화학 수식을 복제하지 않는다. OER은 표준 4전
 
 ### 현재 공개 계약
 
-- 입력은 같은 method와 같은 adsorbate reference set에서 얻은 `H`, `O`, `OH`, `OOH` 네
-  흡착에너지(eV)를 정확히 모두 가진 mapping이다.
-- 출력은 HER/OER/ORR × solv/nonsolv의 여섯 과전압(V)과 여섯 자유에너지 경로다.
-- `result.overpotentials()`로 여섯 과전압을, `result.path("oer", "solv")`처럼 한 경로를 조회한다.
+- 입력은 같은 method와 같은 adsorbate reference set에서 얻은 `O`, `OH`, `OOH` 흡착에너지(eV)를
+  반드시 가진 mapping이다. `H`는 선택이며 없으면 HER만 빠진다(2026-10-16).
+- 출력은 (HER/)OER/ORR × solv/nonsolv의 과전압(V)과 자유에너지 경로다. H가 있으면 여섯, 없으면 넷.
+- `result.overpotentials()`로 존재하는 과전압을, `result.path("oer", "solv")`처럼 한 경로를 조회한다.
 - 한 경로는 0 V 상태·단계 자유에너지, 전위 기울기, PDS, limiting potential과 지정 전위의
   상태 자유에너지를 제공한다.
 - 출력 디렉터리에 결과 YAML이나 PNG가 이미 있으면 덮어쓰지 않고 중단한다.

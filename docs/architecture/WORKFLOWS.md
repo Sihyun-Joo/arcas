@@ -209,11 +209,11 @@ results, failures = run_energy_above_hull(
 ## 6. `electrocatalysis` — 저장된 흡착에너지에서 과전압과 diagram 만들기
 
 ```text
-H/O/OH/OOH E_ads
+O/OH/OOH (+ 선택 H) E_ads
  → configs/properties/electrocatalysis.yaml 보정
  → G_ads = E_ads + G_corr
- → HER/OER/ORR 과전압                         properties.electrocatalysis
- → 결과 YAML + 3×2 free-energy diagram        workflows.electrocatalysis_run
+ → (HER/)OER/ORR 과전압                       properties.electrocatalysis
+ → 결과 YAML + 반응 수 × 2 free-energy diagram  workflows.electrocatalysis_run
 ```
 
 ### 물리 정의의 단일 소유자
@@ -236,10 +236,12 @@ G_ads,X = E_ads,X + G_corr,X
   에너지와 전위 기울기를 함께 역변환한다. 과전압은 `η_ORR = U_eq - U_L`이다.
 
 기본 평형전위는 HER 0 V, OER/ORR 1.23 V이며 보정값·수치 허용오차와 함께
-`configs/properties/electrocatalysis.yaml`에서 읽는다. 현재 ARCAS 공개 API는 `H`, `O`, `OH`,
-`OOH` 네 흡착에너지를 **정확히 모두** 요구하고 solv/nonsolv의 HER/OER/ORR 여섯 경로를 한 번에
-계산한다. 네 값은 반드시 같은 calculation method와 같은 adsorbate reference set에서 나와야
-한다.
+`configs/properties/electrocatalysis.yaml`에서 읽는다. 현재 ARCAS 공개 API는 `O`, `OH`, `OOH`
+세 흡착에너지를 **반드시** 요구하고 `H`는 **선택**이다. H가 있으면 solv/nonsolv의 HER/OER/ORR
+여섯 경로를, 없으면 OER/ORR 네 경로만 계산한다. H가 없을 때 `result.reactions`는
+`("oer", "orr")`, 두 HER 과전압 필드는 `None`이며 `overpotentials()`와 결과 YAML에는 HER 키
+자체가 없다. OER/ORR 결과는 H 유무와 무관하게 같다. 값들은 반드시 같은 calculation method와
+같은 adsorbate reference set에서 나와야 한다.
 
 ### 공개 API와 결과 조회
 
@@ -261,8 +263,8 @@ print(oer_solv.step_free_energies_at_zero_V_eV)
 print(oer_solv.free_energies_at_potential(1.23))
 ```
 
-`ElectrocatalysisResult`는 여섯 과전압과 여섯 `ReactionFreeEnergyPath`를 가진 immutable 결과
-객체다. `path(reaction, correction)`으로 한 경로를 고르면 상태 이름, 0 V 상태·단계 자유에너지,
+`ElectrocatalysisResult`는 존재하는 반응의 과전압과 `ReactionFreeEnergyPath`(H가 있으면 여섯,
+없으면 넷)를 가진 immutable 결과 객체다. `reactions`가 어떤 반응이 있는지를 한 곳에서 알려 준다. `path(reaction, correction)`으로 한 경로를 고르면 상태 이름, 0 V 상태·단계 자유에너지,
 전위 기울기, PDS, `U_L`, 과전압을 조회할 수 있다. `free_energies_at_potential(U)`는 기록된 전위
 기울기를 이용해 지정 전위의 상태 자유에너지를 반환한다.
 
@@ -272,7 +274,7 @@ print(oer_solv.free_energies_at_potential(1.23))
 
 ```text
 electrocatalysis_result.yaml  입력 E_ads, correction, provenance, 과전압, 단계별 자유에너지
-free_energy_diagram.png       HER/OER/ORR × solv/nonsolv 3×2 panel
+free_energy_diagram.png       (HER/)OER/ORR × solv/nonsolv panel (H가 있으면 3×2, 없으면 2×2)
 ```
 
 이미 둘 중 하나라도 존재하면 덮어쓰지 않고 `FileExistsError`를 낸다. 별도 plot metadata를 만들지
@@ -283,7 +285,9 @@ free_energy_diagram.png       HER/OER/ORR × solv/nonsolv 3×2 panel
 아래로 진행하는 ORR의 왼쪽 아래에 둔다. OER/ORR 평형전위 경로의 PDS 연결만 빨간색 반응 방향
 화살표로 바꾼다. 이 화살표와 점선은 transition-state barrier가 아니라 상태 사이의 연결 및 PDS
 강조다. 그림 크기·글꼴·범례·설명문 위치·PDS 화살표 스타일은 모두
-`electrocatalysis.yaml`에서 변경할 수 있다.
+`electrocatalysis.yaml`에서 변경할 수 있다. 그림 크기는 행 수와 무관하게 `figure_size_inches`를
+그대로 쓴다. 코드가 행 수에 따른 크기 규칙을 만들지 않으므로, 2×2에 맞는 크기가 필요하면 호출자가
+다른 설정을 `config=`로 넘긴다.
 
 ## 7. property 저장 — stage 분리 + 조회 시 합성
 
@@ -498,8 +502,35 @@ electrocatalysis unit test는 다음 계약을 별도로 고정한다.
 - ORR 상태·단계·전위 기울기가 OER의 정확한 역경로인지
 - OER 네 단계의 합이 `4 × U_eq`인지
 - 동일 입력에서 결정론적인 3×2 그림과 결과 YAML을 만드는지
+- `H`를 생략하면 HER만 빠지고(2×2 그림, HER 키 없는 YAML) OER/ORR 경로는 바뀌지 않는지
 - OER/ORR 평형전위 PDS 화살표의 방향과 `$U_{\mathrm{L}}$` 표기
 - 기존 결과 파일을 덮어쓰지 않는지
 
 실제 LeMAT bulk 1개(`Ga2Rh10Zr4`)로 19 Miller × termination = 248면이 실패 0으로 통과하는
 것을 확인했다. 실제 SevenNet 수치는 GPU 실증 단계에서 별도로 검증한다.
+
+## Generic NEB workflow (2026-10-24)
+
+`workflows.neb_run.run_neb()`는 endpoint 확인, 수치 엔진 호출, properties 분석, repository 저장과
+PNG/SVG 출력을 연결합니다. 물리 장벽 산술은 `properties.reaction_path`, optimizer는
+`calculations.neb.execution`이 소유합니다. `plot_reaction_energy_diagram()`은 사용자가 전달한
+공통 기준 IS/TS/FS 높이를 포물선 모양으로 연결하는 표시 함수이며 CHE 보정을 계산하지 않습니다.
+사용 예제·상태 의미·resume 계약은 [NEB](NEB.md)를 참고하십시오.
+
+
+## Native band와 공통 반응 경로 출력 (2026-10-27)
+
+native VASP의 endpoint/ordinary/CI/검증 task 순서는 Tower가 소유하고,
+`calculations`는 반응별 anomaly나 장벽 공식을 import하지 않는다.
+동일 원자 UID와 고정 cell/mask는 backend 중립 `prepare_band`/`validate_band`를 재사용한다.
+세부 task·부모 commit·재시작 계약은 [TOWER_VASP_NEB.md](TOWER_VASP_NEB.md)를 따른다.
+
+그림은 `reaction_path_report.export_report(summary, history, output_directory=..., config=...)`가
+`ReactionPathSummary` 또는 같은 mapping과 scalar 수렴 기록만 받아 CSV/PNG/SVG로 출력한다.
+`history`는 `stage_id`, `step`, `residual`을 담으며 IDPP 목적함수는 여기에 섞지 않는다.
+`plot_path`, `plot_convergence`, `plot_diagram`을 별도로 호출할 수도 있다. 공통 설정은 기존
+`ReactionPathConfig`이며 새 report는 executor, 모델, scheduler나 NEB 실행 workflow를 import하지 않는다.
+
+기존 `neb_run.plot_reaction_energy_diagram`과 `regenerate_neb_outputs`는 호환 wrapper/adapter로 남는다.
+실제 이미지의 에너지 profile은 관측 점을 표시한다. supplied 상태·TS 높이의 도식만
+`plot_diagram`에서 두 포물선 가지로 연결한다. 곡률과 가로축은 반응 속도 또는 새로운 TS 검증을 뜻하지 않는다.

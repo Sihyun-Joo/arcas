@@ -42,8 +42,11 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
         config.energy_force.base_seed = 1  # type: ignore[misc]
 
 
-def test_tower_loads_explicit_contact_yaml_and_preserves_archival_settings(tmp_path) -> None:
+def test_tower_loads_explicit_contact_yaml_and_preserves_archival_settings(
+    tmp_path,
+) -> None:
     from arcas.adsorption.adsorption_config import AdsorptionAnomalyConfig
+
     settings = AdsorptionAnomalyConfig.from_yaml().to_dict()
     settings["desorption_contact_multiplier"] = 1.6
     path = tmp_path / "anomalies.yaml"
@@ -168,7 +171,9 @@ def test_generic_campaign_config_rejects_unknown_or_extra_contract(tmp_path) -> 
         TowerVaspCampaignConfig.from_yaml(path)
 
 
-def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(tmp_path) -> None:
+def test_vasp_bundle_config_resolves_relative_paths_and_freezes_targets(
+    tmp_path,
+) -> None:
     """workspace YAML 상대경로와 표본 mapping을 실행 시작 시 한 번 고정한다."""
 
     pool = tmp_path / "pool"
@@ -379,7 +384,9 @@ def test_vasp_protocol_path_prefers_snapshot_convention(tmp_path) -> None:
 
     default_config = EnergyForceValidationConfig.from_yaml()
     # 규칙 2: 관례 파일이 없으면 선언 경로 → 기본 oc20 protocol 파일.
-    assert default_config.resolved_vasp_protocol_path().name == "oc20_rpbe_d3_static.yaml"
+    assert (
+        default_config.resolved_vasp_protocol_path().name == "oc20_rpbe_d3_static.yaml"
+    )
 
     snapshot_directory = tmp_path / "configs"
     snapshot_directory.mkdir()
@@ -464,7 +471,9 @@ def test_structure_db_source_loads_without_sampling_sections(tmp_path) -> None:
     """
 
     path = tmp_path / "energy_force.yaml"
-    write_atomic_yaml(path, _structure_db_energy_force_document(), replace_existing=False)
+    write_atomic_yaml(
+        path, _structure_db_energy_force_document(), replace_existing=False
+    )
     config = EnergyForceValidationConfig.from_yaml(path)
 
     assert config.source_type == "structure_db"
@@ -477,8 +486,6 @@ def test_structure_db_source_loads_without_sampling_sections(tmp_path) -> None:
 
 def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> None:
     """bulk 갈래의 거부 동작을 고정한다: 절 혼입·TTF·미지 type은 조용히 넘기지 않는다."""
-
-    import yaml
 
     document = _structure_db_energy_force_document()
     with_sampling = {**document, "sampling": {"base_seed": 1}}
@@ -502,7 +509,9 @@ def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> No
         EnergyForceValidationConfig.from_yaml(path)
 
 
-def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(tmp_path) -> None:
+def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(
+    tmp_path,
+) -> None:
     """Nurion schema 5는 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
 
     import yaml
@@ -538,3 +547,298 @@ def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(tmp_pat
         NurionConfig.from_yaml(variant(drop_gamma))
     with pytest.raises(ValueError, match="distinct"):
         NurionConfig.from_yaml(variant(same_names))
+
+
+def _neb_yaml(tmp_path, mutate=None):
+    import yaml
+
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+
+    document = load_yaml_mapping(default_config_path("workflows/tower_vasp/neb.yaml"))
+    if mutate is not None:
+        mutate(document)
+    path = tmp_path / "neb.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+    return path
+
+
+def test_native_neb_root_uses_neutral_geometry_and_dedicated_runtime(tmp_path):
+    path = _neb_yaml(tmp_path)
+    config = TowerVaspConfig.from_yaml_paths(campaign_config_path=path)
+    assert config.calculation_type == "vasp_neb"
+    assert config.neb is not None and config.energy_force_workflow is None
+    assert config.neb.band.n_images_total == 10
+    assert config.neb.geometry().n_images_total == 10
+    assert config.neb.idpp().method == "improvedtangent"
+    assert config.neb.document["calculation"]["surface_relaxation"]["enabled"] is False
+    assert config.nurion.neb["resources"]["NCORE"] == 4
+    assert config.nurion.neb["maximum_active_band_jobs"] == 1
+    assert config.nurion.to_dict()["schema_version"] == 6
+    assert {
+        name for name, queue in config.nurion.queues.items() if queue["enabled"]
+    } == {"flat"}
+    with pytest.raises(TypeError):
+        config.neb.document["calculation"]["surface_relaxation"]["enabled"] = True
+    assert config.neb.resolve("inputs/IS.traj") == tmp_path / "inputs/IS.traj"
+
+
+def test_native_ordinary_only_and_ci_parent_are_distinct_configurations(tmp_path):
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    ordinary = _neb_yaml(
+        tmp_path,
+        lambda doc: doc["calculation"]["neb"]["climbing"].update(enabled=False),
+    )
+    assert not NebCampaign.from_yaml(ordinary).band.climbing.enabled
+    ordinary.unlink()
+
+    def followup(doc):
+        doc["calculation"]["neb"]["ordinary"]["enabled"] = False
+        doc["parent_band"] = {
+            "repository": "previous",
+            "commit_id": "ordinary_1",
+            "manifest_sha256": "f" * 64,
+        }
+
+    parent_path = _neb_yaml(tmp_path, followup)
+    child = NebCampaign.from_yaml(parent_path)
+    assert child.parent.repository == tmp_path / "previous"
+    assert child.parent.commit_id == "ordinary_1"
+    assert child.band.climbing.enabled and not child.band.ordinary.enabled
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda doc: doc.update(schema_version=True),
+        lambda doc: doc.update(unknown="rejected"),
+        lambda doc: doc["calculation"]["neb"]["ordinary"].update(enabled="false"),
+        lambda doc: doc["calculation"]["neb"]["ordinary"].update(fmax_eV_A=True),
+        lambda doc: doc["calculation"]["neb"]["ordinary"].update(max_steps=1.2),
+        lambda doc: doc["calculation"]["surface_relaxation"].update(enabled="true"),
+        lambda doc: doc["calculation"]["neb"]["interpolation"].update(
+            fmax_eV_A=float("nan")
+        ),
+        lambda doc: doc["calculation"]["neb"]["interpolation"].update(dt=True),
+        lambda doc: doc["validation"].update(fixed_position_tolerance_A=float("inf")),
+        lambda doc: doc["validation"].update(periodic_policy="guess"),
+        lambda doc: doc["analysis"].update(
+            maximum_barrier_energy_convention_difference_eV=float("nan")
+        ),
+        lambda doc: doc["outputs"].update(trajectory_interval_steps=True),
+        lambda doc: doc["outputs"]["free_energy_diagram"].update(enabled="false"),
+        lambda doc: doc["restart"].update(allow_changed_physics=True),
+        lambda doc: doc["source"].update(elements=["Pt", "Pt"]),
+        lambda doc: doc["source"].update(manifest=False),
+    ],
+)
+def test_native_neb_rejects_unknown_bool_nan_and_wrong_field_types(tmp_path, change):
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    path = _neb_yaml(tmp_path, change)
+    with pytest.raises((TypeError, ValueError)):
+        NebCampaign.from_yaml(path)
+
+
+def test_native_neb_requires_stage_and_ci_only_parent(tmp_path):
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    def no_stages(doc):
+        for name in ("ordinary", "climbing"):
+            doc["calculation"]["neb"][name]["enabled"] = False
+
+    path = _neb_yaml(tmp_path, no_stages)
+    with pytest.raises(ValueError, match="at least one"):
+        NebCampaign.from_yaml(path)
+    path.unlink()
+    path = _neb_yaml(
+        tmp_path,
+        lambda doc: doc["calculation"]["neb"]["ordinary"].update(enabled=False),
+    )
+    with pytest.raises(ValueError, match="CI-only"):
+        NebCampaign.from_yaml(path)
+
+
+def test_native_neb_rejects_static_protocol_and_energy_force_config_paths(tmp_path):
+    from arcas.config.loader import default_config_path
+
+    path = _neb_yaml(tmp_path)
+    with pytest.raises(ValueError, match="native electronic"):
+        TowerVaspConfig.from_yaml_paths(
+            campaign_config_path=path,
+            vasp_protocol_config_path=default_config_path(
+                "calculations/vasp/oc20_rpbe_d3_static.yaml"
+            ),
+        )
+    with pytest.raises(ValueError, match="energy-force-only"):
+        TowerVaspConfig.from_yaml_paths(
+            campaign_config_path=path, anomaly_config_path=tmp_path / "unused"
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda doc: doc["neb_runtime"].update(unknown=True),
+        lambda doc: doc["neb_runtime"].update(maximum_active_band_jobs=True),
+        lambda doc: doc["neb_runtime"].update(
+            maximum_same_failure_retries_without_diagnosis=False
+        ),
+        lambda doc: doc["neb_runtime"]["resources"].update(NCORE=True),
+        lambda doc: doc["neb_runtime"]["resources"].update(NPAR=2),
+        lambda doc: doc["artifacts"].update(remove_successful_work_directory=True),
+        lambda doc: doc.update(schema_version=5),
+    ],
+)
+def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
+    import yaml
+
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+    from arcas.workflows.tower_vasp.configuration import NurionConfig
+
+    document = load_yaml_mapping(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    change(document)
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+    with pytest.raises((TypeError, ValueError)):
+        NurionConfig.from_yaml(path)
+
+
+def test_native_runtime_schema5_stays_compatible_and_rank_image_mismatch_fails(
+    tmp_path,
+):
+    from arcas.workflows.tower_vasp.configuration import NurionConfig
+
+    assert NurionConfig.from_yaml().neb is None
+    path = _neb_yaml(
+        tmp_path, lambda doc: doc["calculation"]["neb"].update(n_images_total=9)
+    )
+    with pytest.raises(ValueError, match="divisible by moving"):
+        TowerVaspConfig.from_yaml_paths(campaign_config_path=path)
+
+
+def test_parent_band_direct_constructor_cannot_bypass_identity_validation(tmp_path):
+    from arcas.workflows.tower_vasp.configuration import ParentBand
+
+    with pytest.raises(ValueError):
+        ParentBand(tmp_path, "../unsafe", "a" * 64)
+    with pytest.raises(ValueError):
+        ParentBand(tmp_path, "parent", "bad")
+
+
+@pytest.mark.parametrize(
+    "section,key", [("controller", "mpiprocs"), ("worker", "maximum_tasks_per_worker")]
+)
+def test_native_runtime_does_not_coerce_bool_resources(tmp_path, section, key):
+    import yaml
+
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+    from arcas.workflows.tower_vasp.configuration import NurionConfig
+
+    document = load_yaml_mapping(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    document[section][key] = True
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(document))
+    with pytest.raises(TypeError, match="integers"):
+        NurionConfig.from_yaml(path)
+
+
+def test_root_neb_child_cannot_be_mixed_into_legacy_campaign(tmp_path):
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    neb = NebCampaign.from_yaml(_neb_yaml(tmp_path))
+    legacy = TowerVaspConfig.from_yaml_paths()
+    with pytest.raises(ValueError, match="non-NEB"):
+        replace(legacy, neb=neb)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda doc: doc["restart"].update(reuse_complete_wavecar_if_compatible=True),
+        lambda doc: doc["restart"].update(reuse_complete_chgcar_if_compatible=True),
+        lambda doc: doc["outputs"]["free_energy_diagram"].update(enabled=True),
+        lambda doc: doc["validation"].update(require_reaction_identity=False),
+    ],
+)
+def test_native_v1_rejects_modes_without_a_supported_implementation(tmp_path, change):
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    path = _neb_yaml(tmp_path, change)
+    with pytest.raises(ValueError):
+        NebCampaign.from_yaml(path)
+
+
+def test_native_campaign_roundtrip_override_resolves_once_without_changing_static(
+    tmp_path,
+):
+    """campaign tolerance가 writer의 typed protocol에 실제 전달되고 원본 protocol은 보존된다."""
+    from arcas.calculations.vasp.vasp_config import VaspProtocolConfig
+    from arcas.config.checksums import file_sha256
+    from arcas.config.loader import default_config_path
+
+    path = _neb_yaml(
+        tmp_path,
+        lambda doc: doc["validation"].update(poscar_roundtrip_tolerance_A=0.0002),
+    )
+    source = default_config_path("calculations/vasp/oc20_rpbe_d3_neb.yaml")
+    digest = file_sha256(source)
+    base = VaspProtocolConfig.from_yaml(source)
+    resolved = TowerVaspConfig.from_yaml_paths(campaign_config_path=path)
+    assert resolved.vasp_protocol.poscar_roundtrip_tolerance_A == 0.0002
+    assert resolved.neb.document["validation"]["poscar_roundtrip_tolerance_A"] == 0.0002
+    assert resolved.vasp_protocol.source_path == source
+    assert resolved.vasp_protocol.source_sha256 == digest == file_sha256(source)
+    assert base.poscar_roundtrip_tolerance_A != 0.0002
+    legacy = TowerVaspConfig.from_yaml_paths()
+    static_source = VaspProtocolConfig.from_yaml(legacy.vasp_protocol.source_path)
+    assert (
+        legacy.vasp_protocol.poscar_roundtrip_tolerance_A
+        == static_source.poscar_roundtrip_tolerance_A
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda doc: doc["analysis"].update(also_report_energy_kinds=[]),
+        lambda doc: doc["validation"].update(raw_force_source="raw"),
+        lambda doc: doc["validation"].update(raw_force_source="verified_raw"),
+        lambda doc: doc["validation"].update(raw_force_source="matched_static"),
+        lambda doc: doc["validation"].update(matched_energy_tolerance_eV=float("nan")),
+        lambda doc: doc["validation"].update(native_output_position_tolerance_A=0),
+    ],
+)
+def test_native_rejects_ignored_policy_and_invalid_matched_evidence_settings(
+    tmp_path, change
+):
+    """지원하지 않는 정책을 묵살하거나 출력 정밀도를 fixed tolerance와 혼동하지 않는다."""
+    from arcas.workflows.tower_vasp.configuration import NebCampaign
+
+    path = _neb_yaml(tmp_path, change)
+    with pytest.raises((TypeError, ValueError)):
+        NebCampaign.from_yaml(path)
+
+
+@pytest.mark.parametrize(
+    "key", ["maximum_calculation_attempts", "maximum_infrastructure_retries"]
+)
+def test_native_runtime_rejects_ambiguous_retry_owners(tmp_path, key):
+    """queue 회수와 native worker의 retry 한도가 다르면 실행 전에 거부한다."""
+    import yaml
+
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+    from arcas.workflows.tower_vasp.configuration import NurionConfig
+
+    document = load_yaml_mapping(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    document["neb_runtime"][key] = document["worker"][key] + 1
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(document))
+    with pytest.raises(ValueError, match="must equal worker"):
+        NurionConfig.from_yaml(path)

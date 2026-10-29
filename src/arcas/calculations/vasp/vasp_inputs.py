@@ -9,7 +9,6 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 from ase.io import read
-
 from pymatgen.io.ase import AseAtomsAdaptor
 from pymatgen.io.vasp.inputs import Kpoints
 
@@ -57,7 +56,9 @@ def _find_potcar_component(potcar_root: Path, variant: str) -> Path:
         if candidate.is_file():
             return candidate.resolve()
     tried = ", ".join(str(path) for path in candidates)
-    raise FileNotFoundError(f"POTCAR component {variant!r} was not found; tried={tried}")
+    raise FileNotFoundError(
+        f"POTCAR component {variant!r} was not found; tried={tried}"
+    )
 
 
 def _potcar_title(path: Path) -> str:
@@ -188,7 +189,11 @@ def make_right_handed_cell_copy(
     atoms = structure.to_atoms()
     cell = np.asarray(atoms.cell.array, dtype=float)
     positions = np.asarray(atoms.positions, dtype=float)
-    if cell.shape != (3, 3) or not np.isfinite(cell).all() or not np.isfinite(positions).all():
+    if (
+        cell.shape != (3, 3)
+        or not np.isfinite(cell).all()
+        or not np.isfinite(positions).all()
+    ):
         raise ValueError("structure cell and Cartesian positions must be finite")
     determinant = float(np.linalg.det(cell))
     if abs(determinant) < protocol.minimum_abs_cell_volume_A3:
@@ -218,12 +223,14 @@ def _format_incar_value(value: Any) -> str:
     return str(value)
 
 
-def _write_incar(path: Path, protocol: VaspProtocolConfig) -> None:
+def _write_incar(
+    path: Path, protocol: VaspProtocolConfig, *, incar: Mapping[str, Any] | None = None
+) -> None:
     """YAML에 실제로 있는 INCAR tag만 이름순으로 쓴다."""
 
     lines = [
         f"{name} = {_format_incar_value(value)}"
-        for name, value in sorted(protocol.incar.items())
+        for name, value in sorted((protocol.incar if incar is None else incar).items())
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -271,7 +278,9 @@ def _reciprocal_density_kpoints(
     grid = tuple(int(value) for value in kpoints.kpts[0])
     if len(grid) != 3 or tuple(float(v) for v in kpoints.kpts_shift) != (0.0, 0.0, 0.0):
         raise RuntimeError("pymatgen returned an unexpected automatic KPOINTS shape")
-    centering = "Gamma" if kpoints.style == Kpoints.supported_modes.Gamma else "Monkhorst-Pack"
+    centering = (
+        "Gamma" if kpoints.style == Kpoints.supported_modes.Gamma else "Monkhorst-Pack"
+    )
     return (grid[0], grid[1], grid[2]), centering
 
 
@@ -319,7 +328,9 @@ def _validated_snapshot_components(
             raise ValueError("POTCAR snapshot components must be mappings")
         symbol = str(raw.get("symbol", ""))
         if not symbol or symbol in by_symbol:
-            raise ValueError("POTCAR snapshot component symbols must be non-empty and unique")
+            raise ValueError(
+                "POTCAR snapshot component symbols must be non-empty and unique"
+            )
         by_symbol[symbol] = raw
     missing_symbols = sorted(set(symbols).difference(by_symbol))
     if missing_symbols:
@@ -347,12 +358,15 @@ def _validated_snapshot_components(
     # campaign snapshot은 전체 campaign 원소의 합집합입니다. 개별 task의 POSCAR species
     # 순서/부분집합으로 다시 연결한 hash는 여기서 새로 계산해 input record에 남깁니다.
     snapshot_order = tuple(by_symbol)
-    if snapshot_order == symbols and potcar_snapshot.get("concatenated_sha256") != concatenated_sha256:
+    if (
+        snapshot_order == symbols
+        and potcar_snapshot.get("concatenated_sha256") != concatenated_sha256
+    ):
         raise ValueError("concatenated POTCAR hash does not match campaign snapshot")
     return tuple(paths), tuple(components), concatenated_sha256
 
 
-def write_vasp_single_point_inputs(
+def write_inputs(
     structure: AtomicStructure,
     output_directory: str | Path,
     protocol: VaspProtocolConfig,
@@ -360,6 +374,7 @@ def write_vasp_single_point_inputs(
     potcar_root: str | Path,
     potcar_snapshot: Mapping[str, Any],
     source_to_comparison_cell_basis_permutation: tuple[int, int, int],
+    incar: Mapping[str, Any] | None = None,
 ) -> VaspInputRecord:
     """구조 한 건의 POSCAR/INCAR/KPOINTS/POTCAR를 작성한다.
 
@@ -399,6 +414,33 @@ def write_vasp_single_point_inputs(
 
     if not isinstance(structure, AtomicStructure):
         raise TypeError("structure must be an ARCAS AtomicStructure")
+    if incar is not None:
+        if protocol.protocol_type != "oc20-rpbe-d3-neb":
+            raise ValueError("dynamic INCAR is reserved for native NEB protocol")
+        if any(
+            tag not in incar or incar[tag] != value
+            for tag, value in protocol.incar.items()
+        ):
+            raise ValueError("dynamic INCAR cannot change electronic protocol tags")
+        allowed = {
+            "IMAGES",
+            "LCLIMB",
+            "ICHAIN",
+            "IBRION",
+            "POTIM",
+            "ISIF",
+            "IOPT",
+            "SPRING",
+            "EDIFFG",
+            "NSW",
+            "TIMESTEP",
+            "MAXMOVE",
+            "NCORE",
+            "KPAR",
+            "NPAR",
+        }
+        if set(incar) - set(protocol.incar) - allowed:
+            raise ValueError("unsupported dynamic native INCAR tags")
     output = Path(output_directory).expanduser().resolve()
     if not output.is_dir():
         raise FileNotFoundError(f"VASP output directory does not exist: {output}")
@@ -418,7 +460,9 @@ def write_vasp_single_point_inputs(
 
     poscar_to_arcas = tuple(int(index) for index in structure.vasp_atom_order())
     arcas_to_poscar_array = np.empty(len(structure), dtype=int)
-    arcas_to_poscar_array[np.asarray(poscar_to_arcas, dtype=int)] = np.arange(len(structure))
+    arcas_to_poscar_array[np.asarray(poscar_to_arcas, dtype=int)] = np.arange(
+        len(structure)
+    )
     arcas_to_poscar = tuple(int(value) for value in arcas_to_poscar_array)
     sorted_atoms = atoms[list(poscar_to_arcas)]
     sorted_symbols = tuple(sorted_atoms.get_chemical_symbols())
@@ -427,20 +471,26 @@ def write_vasp_single_point_inputs(
     root = Path(potcar_root).expanduser().resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"POTCAR root is not a directory: {root}")
-    component_paths, components, expected_potcar_sha256 = _validated_snapshot_components(
-        species,
-        protocol,
-        root,
-        potcar_snapshot,
+    component_paths, components, expected_potcar_sha256 = (
+        _validated_snapshot_components(
+            species,
+            protocol,
+            root,
+            potcar_snapshot,
+        )
     )
 
     # 공통 writer는 확장자가 없는 이름에 .vasp를 붙입니다. 검증된 writer를 복제하지
     # 않고 임시 이름으로 호출한 뒤 VASP 표준 파일명 POSCAR로 원자적으로 바꿉니다.
-    temporary_poscar = structure.write_vasp(output / "POSCAR.vasp", direct=True, sort=True)
+    temporary_poscar = structure.write_vasp(
+        output / "POSCAR.vasp", direct=True, sort=True
+    )
     poscar = output / "POSCAR"
     os.replace(temporary_poscar, poscar)
-    _write_incar(output / "INCAR", protocol)
-    kpoint_grid, kpoint_centering = _write_kpoints(output / "KPOINTS", structure, protocol)
+    _write_incar(output / "INCAR", protocol, incar=incar)
+    kpoint_grid, kpoint_centering = _write_kpoints(
+        output / "KPOINTS", structure, protocol
+    )
     # shift는 writer가 항상 0 0 0을 쓰므로 grid만 보면 되지만, 계약은 "단일 k-point"다.
     is_gamma_only = kpoint_grid == (1, 1, 1)
     if is_gamma_only and int(protocol.incar.get("KPAR", 1)) > 1:
@@ -456,10 +506,16 @@ def write_vasp_single_point_inputs(
     tolerance = protocol.poscar_roundtrip_tolerance_A
     if not np.array_equal(restored.numbers, sorted_atoms.numbers):
         raise RuntimeError("POSCAR atomic numbers changed during round trip")
-    if not np.allclose(restored.cell.array, sorted_atoms.cell.array, rtol=0.0, atol=tolerance):
+    if not np.allclose(
+        restored.cell.array, sorted_atoms.cell.array, rtol=0.0, atol=tolerance
+    ):
         raise RuntimeError("POSCAR cell changed beyond round-trip tolerance")
-    if not np.allclose(restored.positions, sorted_atoms.positions, rtol=0.0, atol=tolerance):
-        raise RuntimeError("POSCAR Cartesian positions changed beyond round-trip tolerance")
+    if not np.allclose(
+        restored.positions, sorted_atoms.positions, rtol=0.0, atol=tolerance
+    ):
+        raise RuntimeError(
+            "POSCAR Cartesian positions changed beyond round-trip tolerance"
+        )
     actual_potcar_sha256 = file_sha256(output / "POTCAR")
     if actual_potcar_sha256 != expected_potcar_sha256:
         raise RuntimeError("written POTCAR hash differs from preflight snapshot")
@@ -484,4 +540,34 @@ def write_vasp_single_point_inputs(
         incar_sha256=file_sha256(output / "INCAR"),
         kpoints_sha256=file_sha256(output / "KPOINTS"),
         potcar_sha256=actual_potcar_sha256,
+    )
+
+
+def write_vasp_single_point_inputs(
+    structure: AtomicStructure,
+    output_directory: str | Path,
+    protocol: VaspProtocolConfig,
+    *,
+    potcar_root: str | Path,
+    potcar_snapshot: Mapping[str, Any],
+    source_to_comparison_cell_basis_permutation: tuple[int, int, int],
+) -> VaspInputRecord:
+    """static 계약을 보존한 공통 writer 진입점.
+
+    입력값/기능
+    -----------
+    기존 static 호출의 입력을 그대로 받되 native NEB protocol의 오용은 거부합니다.
+    반환값/오류
+    -----------
+    입력 신원 record 또는 공통 writer 검증 오류를 반환합니다.
+    """
+    if protocol.protocol_type == "oc20-rpbe-d3-neb":
+        raise ValueError("native NEB protocol requires write_band or write_endpoint")
+    return write_inputs(
+        structure,
+        output_directory,
+        protocol,
+        potcar_root=potcar_root,
+        potcar_snapshot=potcar_snapshot,
+        source_to_comparison_cell_basis_permutation=source_to_comparison_cell_basis_permutation,
     )

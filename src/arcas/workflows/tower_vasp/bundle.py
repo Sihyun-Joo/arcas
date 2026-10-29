@@ -17,7 +17,6 @@ import yaml
 from arcas.config.checksums import file_sha256
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
-
 _BOOTSTRAP_NURION_YAML_MAX_BYTES = 1024 * 1024
 
 
@@ -28,7 +27,11 @@ def find_arcas_git_repository(start: str | Path | None = None) -> Path:
     ``.git``이 없는 설치본은 commit 일치를 증명할 수 없으므로 명확히 거부합니다.
     """
 
-    origin = Path(__file__).resolve() if start is None else Path(start).expanduser().resolve()
+    origin = (
+        Path(__file__).resolve()
+        if start is None
+        else Path(start).expanduser().resolve()
+    )
     candidates = (origin, *origin.parents) if origin.is_dir() else origin.parents
     for candidate in candidates:
         if (candidate / "pyproject.toml").is_file() and (candidate / ".git").exists():
@@ -39,7 +42,9 @@ def find_arcas_git_repository(start: str | Path | None = None) -> Path:
     )
 
 
-def read_clean_arcas_git_identity(repository_directory: str | Path) -> dict[str, object]:
+def read_clean_arcas_git_identity(
+    repository_directory: str | Path,
+) -> dict[str, object]:
     """clean ARCAS checkout의 commit·origin remote·branch를 읽는다.
 
     이 함수는 Git을 변경하지 않습니다. dirty source를 허용하면 같은 commit ID가 서로 다른
@@ -172,7 +177,9 @@ def copy_arcas_source_snapshot(
     destination = Path(destination_directory).expanduser().resolve()
     identity = read_clean_arcas_git_identity(repository)
     if identity["commit"] != expected_commit:
-        raise RuntimeError("ARCAS source snapshot commit differs from campaign manifest")
+        raise RuntimeError(
+            "ARCAS source snapshot commit differs from campaign manifest"
+        )
     completed = subprocess.run(
         ["git", "ls-files", "-z", "--", "src/arcas"],
         cwd=repository,
@@ -180,9 +187,7 @@ def copy_arcas_source_snapshot(
         capture_output=True,
     )
     relative_paths = tuple(
-        Path(value.decode("utf-8"))
-        for value in completed.stdout.split(b"\0")
-        if value
+        Path(value.decode("utf-8")) for value in completed.stdout.split(b"\0") if value
     )
     if not relative_paths:
         raise RuntimeError("Git has no tracked src/arcas files")
@@ -212,9 +217,7 @@ def copy_arcas_source_snapshot(
         return destination, entries
     if destination.exists() or metadata_path.exists():
         raise RuntimeError("ARCAS runtime source snapshot is incomplete")
-    temporary = Path(
-        tempfile.mkdtemp(prefix=".arcas-source-", dir=destination.parent)
-    )
+    temporary = Path(tempfile.mkdtemp(prefix=".arcas-source-", dir=destination.parent))
     try:
         for source_relative in relative_paths:
             relative = source_relative.relative_to("src")
@@ -322,7 +325,9 @@ def _read_checksum_lines(bundle_directory: Path) -> dict[str, str]:
     if not path.is_file():
         raise FileNotFoundError(path)
     values: dict[str, str] = {}
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), 1
+    ):
         if not line.strip():
             continue
         parts = line.split("  ", 1)
@@ -358,9 +363,16 @@ def verify_nurion_bundle(
 
     root = Path(bundle_directory).expanduser().resolve()
     manifest = yaml.safe_load((root / "manifest.yaml").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {1, 2}:
+    if not isinstance(manifest, dict) or manifest.get("schema_version") not in {
+        1,
+        2,
+        3,
+    }:
         raise ValueError("invalid Tower VASP manifest")
     is_generic = manifest.get("schema_version") == 2
+    is_neb = manifest.get("schema_version") == 3
+    if is_neb and manifest.get("calculation_type") != "vasp_neb":
+        raise ValueError("native manifest calculation_type must be vasp_neb")
     common_required = (
         "manifest.yaml",
         "configs/nurion_template.yaml",
@@ -387,6 +399,16 @@ def verify_nurion_bundle(
             "provenance/input_hashes.yaml",
         )
     )
+    if is_neb:
+        required = common_required + (
+            "configs/campaign.yaml",
+            "inputs/neb_cases.yaml",
+            "provenance/input_hashes.yaml",
+        )
+        if any(path.name == "POTCAR" for path in root.rglob("*")):
+            raise ValueError(
+                "POTCAR contents cannot be distributed in a native NEB bundle"
+            )
     missing = [name for name in required if not (root / name).exists()]
     if missing:
         raise ValueError(f"Tower VASP bundle is missing required paths: {missing}")
@@ -404,9 +426,7 @@ def verify_nurion_bundle(
             f"(found: {protocol_snapshots})"
         )
     checksums = _read_checksum_lines(root)
-    actual_files = {
-        path.relative_to(root).as_posix() for path in _campaign_files(root)
-    }
+    actual_files = {path.relative_to(root).as_posix() for path in _campaign_files(root)}
     checksum_paths = set(checksums)
     paths_match = (
         checksum_paths.issubset(actual_files)
@@ -449,8 +469,37 @@ def verify_nurion_bundle(
         task_ids.extend(pq.read_table(path, columns=["task_id"])["task_id"].to_pylist())
     if len(task_ids) != len(set(task_ids)):
         raise ValueError("Tower VASP bundle contains duplicate task_id values")
-    if is_generic and len(task_ids) != int(manifest.get("task_count", -1)):
-        raise ValueError("generic Tower VASP manifest task_count differs from task table")
+    if (is_generic or is_neb) and len(task_ids) != int(manifest.get("task_count", -1)):
+        raise ValueError(
+            "generic Tower VASP manifest task_count differs from task table"
+        )
+    if is_neb:
+        rows = [row for path in task_paths for row in pq.read_table(path).to_pylist()]
+        allowed = {
+            "endpoint_relaxation",
+            "ordinary_neb",
+            "climbing_neb",
+            "force_validation",
+            "ordinary",
+            "climbing",
+            "parent_import",
+        }
+        for row in rows:
+            if (
+                row.get("task_kind") not in allowed
+                or not row.get("band_id")
+                or not row.get("stage_id")
+            ):
+                raise ValueError("native task identity is incomplete")
+            reference = Path(str(row["input_part_reference"]))
+            if reference.is_absolute() or ".." in reference.parts:
+                raise ValueError("native task payload must stay inside its bundle")
+            payload = (root / reference).resolve()
+            if not payload.is_relative_to(root) or not payload.is_file():
+                raise ValueError("native task payload is missing or escapes bundle")
+            for parent in row.get("parent_task_ids") or []:
+                if parent not in set(task_ids):
+                    raise ValueError("native task references an absent parent task")
     if is_generic:
         prepared_paths = sorted(
             (root / "inputs/prepared_structures").glob("part-*.parquet")
@@ -533,8 +582,12 @@ def create_nurion_bundle(
     handle.close()
     try:
         with temporary.open("wb") as raw:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
-                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+            with gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw, mtime=0
+            ) as compressed:
+                with tarfile.open(
+                    fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT
+                ) as archive:
                     for path in sorted([root, *root.rglob("*")]):
                         relative = path.relative_to(root.parent).as_posix()
                         info = archive.gettarinfo(str(path), arcname=relative)
@@ -548,7 +601,9 @@ def create_nurion_bundle(
                                 archive.addfile(info, source)
                         else:
                             archive.addfile(info)
-        extracted_parent = Path(tempfile.mkdtemp(prefix=".verify-bundle-", dir=output.parent))
+        extracted_parent = Path(
+            tempfile.mkdtemp(prefix=".verify-bundle-", dir=output.parent)
+        )
         try:
             extracted = extract_nurion_bundle(temporary, extracted_parent)
             verify_nurion_bundle(extracted)
@@ -579,9 +634,13 @@ def _write_artifact_archive(
                 for root in artifact_directories:
                     for path in (root, *sorted(root.rglob("*"))):
                         if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                            raise ValueError(f"unsupported success artifact type: {path}")
+                            raise ValueError(
+                                f"unsupported success artifact type: {path}"
+                            )
                         relative = Path("artifacts") / path.relative_to(root.parent)
-                        info = archive.gettarinfo(str(path), arcname=relative.as_posix())
+                        info = archive.gettarinfo(
+                            str(path), arcname=relative.as_posix()
+                        )
                         info.uid = 0
                         info.gid = 0
                         info.uname = ""
@@ -609,16 +668,22 @@ def _pack_success_artifacts(
     destination.mkdir(exist_ok=True)
     if any(destination.iterdir()):
         raise FileExistsError(f"artifact archive directory is not empty: {destination}")
-    artifact_directories = tuple(sorted(path for path in source.iterdir() if path.is_dir()))
+    artifact_directories = tuple(
+        sorted(path for path in source.iterdir() if path.is_dir())
+    )
     unexpected = [path.name for path in source.iterdir() if not path.is_dir()]
     if unexpected:
-        raise ValueError(f"unexpected files in success artifact directory: {unexpected[:5]}")
+        raise ValueError(
+            f"unexpected files in success artifact directory: {unexpected[:5]}"
+        )
     expected = {(campaign / relative).resolve() for relative in expected_artifact_paths}
     actual = {path.resolve() for path in artifact_directories}
     if actual != expected or any(
         not path.is_relative_to(source.resolve()) for path in expected
     ):
-        raise ValueError("successful VASP results and artifact directories do not match")
+        raise ValueError(
+            "successful VASP results and artifact directories do not match"
+        )
     archive_records = []
     for start in range(0, len(artifact_directories), tasks_per_archive):
         members = artifact_directories[start : start + tasks_per_archive]
@@ -731,9 +796,15 @@ def extract_nurion_bundle(
         safe_paths = [_safe_member_path(member.name) for member in members]
         roots = {path.parts[0] for path in safe_paths}
         if len(roots) != 1:
-            raise ValueError("Tower VASP archive must contain exactly one top-level directory")
+            raise ValueError(
+                "Tower VASP archive must contain exactly one top-level directory"
+            )
         for member in members:
-            if member.issym() or member.islnk() or not (member.isdir() or member.isfile()):
+            if (
+                member.issym()
+                or member.islnk()
+                or not (member.isdir() or member.isfile())
+            ):
                 raise ValueError(f"unsupported archive member type: {member.name}")
         template_members = [
             member
@@ -773,7 +844,9 @@ def extract_nurion_bundle(
             # 고정된 파일이 그대로인지 모두 검사하되 정상 runtime 산출물의 존재는 허용합니다.
             verify_nurion_bundle(final, allow_runtime_files=True)
             return final
-        temporary_root = Path(tempfile.mkdtemp(prefix=".extract-tower-vasp-", dir=parent))
+        temporary_root = Path(
+            tempfile.mkdtemp(prefix=".extract-tower-vasp-", dir=parent)
+        )
         try:
             for member, safe_path in zip(members, safe_paths, strict=True):
                 destination = temporary_root.joinpath(*safe_path.parts)

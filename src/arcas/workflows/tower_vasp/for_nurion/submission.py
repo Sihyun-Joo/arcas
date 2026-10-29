@@ -62,7 +62,9 @@ def _snapshot_nurion_config(
     if provenance_path.is_file():
         existing = yaml.safe_load(provenance_path.read_text(encoding="utf-8"))
         if existing != document:
-            raise RuntimeError("Nurion runtime configuration provenance is inconsistent")
+            raise RuntimeError(
+                "Nurion runtime configuration provenance is inconsistent"
+            )
     else:
         write_atomic_yaml(provenance_path, document, replace_existing=False)
     return snapshot_config
@@ -73,7 +75,9 @@ def _required_executable(value: str | Path, name: str) -> Path:
 
     path = Path(value).expanduser().resolve()
     if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
-        raise FileNotFoundError(f"Nurion {name} executable is missing/not executable: {path}")
+        raise FileNotFoundError(
+            f"Nurion {name} executable is missing/not executable: {path}"
+        )
     return path
 
 
@@ -185,7 +189,9 @@ def _verified_recovery_checkout(campaign: Path) -> tuple[Path, dict[str, object]
     arcas_path = Path(arcas.__file__).resolve()
     repository = find_arcas_git_repository(arcas_path)
     if not arcas_path.is_relative_to((repository / "src/arcas").resolve()):
-        raise RuntimeError("resume-campaign requires ARCAS from the active Git checkout")
+        raise RuntimeError(
+            "resume-campaign requires ARCAS from the active Git checkout"
+        )
     actual = read_clean_arcas_git_identity(repository)
     if git_remote_repository_name(str(actual["remote_url"])) != (
         git_remote_repository_name(str(expected.get("remote_url", "")))
@@ -204,7 +210,9 @@ def _next_runtime_generation(campaign: Path) -> int:
             try:
                 observed.append(int(path.stem.removeprefix("generation-")))
             except ValueError as exc:
-                raise ValueError(f"invalid runtime generation filename: {path}") from exc
+                raise ValueError(
+                    f"invalid runtime generation filename: {path}"
+                ) from exc
     return max((1, *observed)) + 1
 
 
@@ -216,9 +224,13 @@ def _create_recovery_runtime_generation(
 ) -> tuple[int, TowerVaspConfig, dict[str, Any]]:
     """새 코드·누리온 YAML·runtime 신원을 기존 generation과 분리해 고정한다."""
 
-    source_document = yaml.safe_load(source_config.source_path.read_text(encoding="utf-8"))
-    if not isinstance(source_document, dict) or source_document.get("schema_version") != 5:
-        raise ValueError("resume-campaign requires a Nurion schema_version 5 YAML")
+    source_document = yaml.safe_load(
+        source_config.source_path.read_text(encoding="utf-8")
+    )
+    if not isinstance(source_document, dict) or source_document.get(
+        "schema_version"
+    ) not in {5, 6}:
+        raise ValueError("resume-campaign requires a Nurion schema_version 5 or 6 YAML")
     original_path = campaign / "provenance/runtime_snapshot.yaml"
     original = yaml.safe_load(original_path.read_text(encoding="utf-8"))
     if (
@@ -233,7 +245,9 @@ def _create_recovery_runtime_generation(
     ):
         raise RuntimeError("recovery cannot change the campaign Python executable")
     if Path(sys.executable).resolve() != configured_python:
-        raise RuntimeError("resume-campaign is not running with configured Nurion Python")
+        raise RuntimeError(
+            "resume-campaign is not running with configured Nurion Python"
+        )
     if not _same_resolved_runtime_path(
         str(source_config.runtime["mpi_launcher"]),
         str(original["mpi_launcher"]),
@@ -286,17 +300,22 @@ def _create_recovery_runtime_generation(
             config_path.unlink(missing_ok=True)
         shutil.rmtree(source_root, ignore_errors=True)
         raise
-    return generation, generation_config, {
-        **runtime,
-        "runtime_snapshot_path": str(runtime_path),
-        "nurion_config_path": str(config_path),
-    }
+    return (
+        generation,
+        generation_config,
+        {
+            **runtime,
+            "runtime_snapshot_path": str(runtime_path),
+            "nurion_config_path": str(config_path),
+        },
+    )
 
 
 def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
     """실제 누리온 runtime/POTCAR/PBS 신원을 검사하고 snapshot을 원자적으로 고정한다."""
 
     import shutil as system_shutil
+
     from ase.data import chemical_symbols
 
     arcas_repository, arcas_git = _verified_arcas_checkout(campaign)
@@ -317,9 +336,7 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         str(config.nurion.runtime["mpi_launcher"]), "MPI launcher"
     )
     vasp_binaries = _resolved_vasp_binaries(config.nurion)
-    potcar_environment = str(
-        config.nurion.runtime["potcar_root_environment_variable"]
-    )
+    potcar_environment = str(config.nurion.runtime["potcar_root_environment_variable"])
     if potcar_environment not in os.environ:
         raise RuntimeError(
             f"Nurion preflight requires environment variable {potcar_environment!r}"
@@ -341,14 +358,22 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         ) from exc
 
     repository = VaspValidationRepository.open_existing(campaign)
-    atomic_numbers = sorted(
-        {
-            int(number)
-            for row in repository.read_prepared_frames().to_pylist()
-            for number in row["atomic_numbers"]
-        }
-    )
-    symbols = [chemical_symbols[number] for number in atomic_numbers]
+    capability_sha256 = None
+    if getattr(config, "neb", None) is not None:
+        from arcas.workflows.tower_vasp.neb import check_capabilities, neb_symbols
+
+        symbols = list(neb_symbols(campaign))
+        check_capabilities(campaign, config, vasp_binaries)
+        capability_sha256 = file_sha256(campaign / "provenance/neb_capabilities.yaml")
+    else:
+        atomic_numbers = sorted(
+            {
+                int(number)
+                for row in repository.read_prepared_frames().to_pylist()
+                for number in row["atomic_numbers"]
+            }
+        )
+        symbols = [chemical_symbols[number] for number in atomic_numbers]
     potcar_snapshot = build_potcar_snapshot(
         symbols,
         config.vasp_protocol,
@@ -397,6 +422,8 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
             )
         },
     }
+    if capability_sha256 is not None:
+        runtime_snapshot["neb_capabilities_sha256"] = capability_sha256
     runtime_path = campaign / "provenance/runtime_snapshot.yaml"
     if runtime_path.exists():
         existing = yaml.safe_load(runtime_path.read_text(encoding="utf-8"))
@@ -419,6 +446,11 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
         TowerVaspTaskReference,
     )
 
+    if getattr(config, "neb", None) is not None:
+        from arcas.workflows.tower_vasp.neb import register_neb
+
+        register_neb(campaign, config)
+        return
     queue = TowerVaspFileQueue(
         campaign,
         shard_count=int(config.nurion.worker["queue_state_shard_count"]),
@@ -489,7 +521,9 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
                     )
                     return campaign
                 if len(matches) > 1:
-                    raise RuntimeError("multiple controller jobs match ambiguous submission")
+                    raise RuntimeError(
+                        "multiple controller jobs match ambiguous submission"
+                    )
                 if time.time() >= deadline:
                     write_atomic_yaml(
                         submission_path,
@@ -500,7 +534,9 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
                         "controller submission remains ambiguous; refusing duplicate qsub"
                     )
                 time.sleep(interval)
-        raise RuntimeError(f"Tower VASP submission is not resumable: {state.get('status')}")
+        raise RuntimeError(
+            f"Tower VASP submission is not resumable: {state.get('status')}"
+        )
 
     jobs = query_nurion_jobs(str(runtime["qstat_executable"]), user=getpass.getuser())
     selected_queue = select_nurion_controller_queue(jobs, config)
@@ -519,9 +555,7 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
             job_name=job_name,
             queue_name=selected_queue,
             account=str(config.nurion.pbs["account"]),
-            core_dump_limit_blocks=int(
-                config.nurion.pbs["core_dump_limit_blocks"]
-            ),
+            core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
             queue=config.nurion.queues[selected_queue],
             controller_resources=controller_resources,
             module_loads=config.nurion.runtime["module_loads"],
@@ -580,8 +614,10 @@ def resume_tower_vasp_campaign(
     """
 
     from arcas.workflows.tower_vasp.for_nurion.controller import (
+        _claim_dead,
+        _native_occupied,
+        _recovery_audit,
         _submit_next_controller,
-        _write_recovered_claim_failures,
         make_tower_vasp_job_name,
         select_nurion_controller_queue,
     )
@@ -643,7 +679,9 @@ def resume_tower_vasp_campaign(
     try:
         resume_claim.mkdir()
     except FileExistsError as exc:
-        raise RuntimeError("another resume-campaign process owns this campaign") from exc
+        raise RuntimeError(
+            "another resume-campaign process owns this campaign"
+        ) from exc
     try:
         generation, config, runtime = _create_recovery_runtime_generation(
             campaign,
@@ -656,21 +694,37 @@ def resume_tower_vasp_campaign(
             shard_count=int(config.nurion.worker["queue_state_shard_count"]),
         )
         result_repository = VaspValidationRepository.open_existing(campaign)
+        native = getattr(config, "neb", None) is not None
         recovered = queue.recover_expired(
             lease_s=int(config.nurion.worker["lease_s"]),
             maximum_infrastructure_retries=int(
                 config.nurion.worker["maximum_infrastructure_retries"]
             ),
             expired_claim_action=expired_claim_action,
-            recovery_callback=lambda record: _write_recovered_claim_failures(
-                result_repository,
-                config.campaign_id,
-                (record,),
+            recovery_callback=lambda record: _recovery_audit(
+                campaign, config, result_repository, record
+            ),
+            **(
+                {"job_dead": lambda record: _claim_dead(campaign, runtime, record)}
+                if native
+                else {}
             ),
         )
+        if native:
+            worker_name = make_tower_vasp_job_name(
+                str(config.nurion.pbs["worker_job_name_prefix"]),
+                config.campaign_id,
+                maximum_name,
+            )
+            if _native_occupied(campaign, config, runtime, jobs, queue, worker_name):
+                raise RuntimeError(
+                    "native worker allocation or submission remains active/unknown; refusing duplicate resume"
+                )
         selected_queue = select_nurion_controller_queue(jobs, config)
         if selected_queue is None:
-            raise RuntimeError("no configured Nurion queue has room for resumed controller")
+            raise RuntimeError(
+                "no configured Nurion queue has room for resumed controller"
+            )
         receipt_root = campaign / "provenance/resume_submissions"
         receipt_root.mkdir(parents=True, exist_ok=True)
         receipt_path = receipt_root / f"generation-{generation:04d}.yaml"
@@ -681,12 +735,12 @@ def resume_tower_vasp_campaign(
             "expired_claim_action": expired_claim_action,
             "recovered_claim_count": len(recovered),
             "arcas_git": git_identity,
-            "runtime_snapshot": Path(
-                str(runtime["runtime_snapshot_path"])
-            ).relative_to(campaign).as_posix(),
-            "nurion_config": Path(
-                str(runtime["nurion_config_path"])
-            ).relative_to(campaign).as_posix(),
+            "runtime_snapshot": Path(str(runtime["runtime_snapshot_path"]))
+            .relative_to(campaign)
+            .as_posix(),
+            "nurion_config": Path(str(runtime["nurion_config_path"]))
+            .relative_to(campaign)
+            .as_posix(),
             "controller_queue": selected_queue,
         }
         write_atomic_yaml(receipt_path, receipt, replace_existing=False)

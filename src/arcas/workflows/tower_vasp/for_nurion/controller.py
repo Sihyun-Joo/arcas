@@ -20,6 +20,7 @@ from arcas.workflows.tower_vasp.configuration import (
     pbs_walltime_seconds,
 )
 from arcas.workflows.tower_vasp.for_nurion.pbs import (
+    job_dead,
     query_nurion_jobs,
     submit_nurion_job,
     write_controller_pbs_script,
@@ -57,9 +58,7 @@ def _write_recovered_claim_failures(
         }
         reason = str(record.get("reason", "expired_worker_lease"))
         repository.write_failure_part(
-            text_sha256(
-                f"failure:{task_id}:attempt-{attempt}:{reason}"
-            ),
+            text_sha256(f"failure:{task_id}:attempt-{attempt}:{reason}"),
             {
                 "campaign_id": campaign_id,
                 "stage": "worker_lease",
@@ -85,11 +84,130 @@ def _write_recovered_claim_failures(
                 "kpoint_grid": None,
                 "kpoint_centering": None,
                 "vasp_binary_variant": None,
-                "work_path": (
-                    f"work/{text_sha256(task_id)}/attempt-{attempt:02d}"
-                ),
+                "work_path": (f"work/{text_sha256(task_id)}/attempt-{attempt:02d}"),
             },
         )
+
+
+def _claim_dead(
+    campaign: Path, runtime: Mapping[str, object], record: Mapping[str, object]
+) -> dict[str, object]:
+    """scheduler 종료와 site가 남긴 같은 PBS allocation의 정리 근거를 함께 읽는다."""
+    execution = dict(record.get("execution_provenance") or {})
+    job_id = str(execution.get("pbs_job_id", ""))
+    if not job_id or job_id == "unknown":
+        return {"verified_dead": False, "reason": "missing_pbs_identity"}
+    path = campaign / "provenance" / "mpi_cleanup" / f"{text_sha256(job_id)}.yaml"
+    cleanup = (
+        yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+    )
+    return job_dead(str(runtime["qstat_executable"]), job_id, cleanup=cleanup)
+
+
+def _recovery_audit(
+    campaign: Path,
+    config: TowerVaspConfig,
+    repository: VaspValidationRepository,
+    record: Mapping[str, object],
+) -> None:
+    """native 소비/재개 근거와 legacy static failure row의 서로 다른 계약을 보존한다."""
+    if getattr(config, "neb", None) is not None:
+        from arcas.workflows.tower_vasp.neb import recover_neb
+
+        recover_neb(campaign, config, record)
+    else:
+        _write_recovered_claim_failures(repository, config.campaign_id, (record,))
+
+
+def _native_occupied(
+    campaign: Path,
+    config: TowerVaspConfig,
+    runtime: Mapping[str, object],
+    jobs: Sequence[Mapping[str, str]],
+    queue: TowerVaspFileQueue,
+    worker_job_name: str,
+) -> int:
+    """pending·unknown 제출과 아직 회수되지 않은 claim도 하나의 band allocation으로 센다."""
+    occupied = {
+        str(job["job_id"])
+        for job in jobs
+        if job.get("Job_Name") == worker_job_name
+        and job.get("job_state") not in {"F", "C"}
+    }
+    claimed_ids = set()
+    for claim in queue._iter_state_entries("claimed"):
+        try:
+            state = queue._read_document(claim / "state.yaml")
+        except FileNotFoundError:
+            continue
+        job_id = str((state.get("execution_provenance") or {}).get("pbs_job_id", ""))
+        if job_id:
+            claimed_ids.add(job_id)
+    occupied.update(claimed_ids)
+    directory = campaign / "provenance" / "worker_submissions"
+    for path in directory.glob("*.yaml") if directory.is_dir() else ():
+        receipt = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(receipt, dict):
+            raise ValueError("invalid native worker submission receipt")
+        if receipt.get("status") == "finished":
+            continue
+        job_id = receipt.get("pbs_job_id")
+        if not job_id:
+            occupied.add(f"unknown:{path.name}")
+            continue
+        job_id = str(job_id)
+        if job_id in occupied:
+            continue
+        observed = next((job for job in jobs if job.get("job_id") == job_id), None)
+        terminal = bool(
+            observed
+            and observed.get("job_state") in {"F", "C"}
+            and "Exit_status" in observed
+        )
+        if observed is None:
+            # live qstat에서 사라진 사실만으로는 끝났다고 할 수 없다.
+            terminal = bool(
+                job_dead(str(runtime["qstat_executable"]), job_id).get("terminal")
+            )
+        if terminal and job_id not in claimed_ids:
+            write_atomic_yaml(
+                path, {**receipt, "status": "finished"}, replace_existing=True
+            )
+        else:
+            occupied.add(job_id)
+    return len(occupied)
+
+
+def _submit_native_worker(
+    campaign: Path,
+    runtime: Mapping[str, object],
+    script: Path,
+    worker_id: str,
+    queue_name: str,
+) -> str:
+    """qsub 전에 durable receipt를 남겨 응답 유실을 다음 제출로 덮지 못하게 한다."""
+    directory = campaign / "provenance" / "worker_submissions"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{worker_id}.yaml"
+    receipt = {
+        "schema_version": 1,
+        "status": "submitting",
+        "worker_id": worker_id,
+        "script": script.relative_to(campaign).as_posix(),
+        "pbs_queue": queue_name,
+    }
+    write_atomic_yaml(path, receipt, replace_existing=False)
+    try:
+        job_id = submit_nurion_job(str(runtime["qsub_executable"]), script)
+    except Exception:
+        write_atomic_yaml(path, {**receipt, "status": "unknown"}, replace_existing=True)
+        raise
+    write_atomic_yaml(
+        path,
+        {**receipt, "status": "submitted", "pbs_job_id": job_id},
+        replace_existing=True,
+    )
+    return job_id
 
 
 def make_tower_vasp_job_name(
@@ -128,8 +246,7 @@ def _active_queue_jobs(
     return tuple(
         job
         for job in jobs
-        if job.get("queue") == queue_name
-        and job.get("job_state") in active_states
+        if job.get("queue") == queue_name and job.get("job_state") in active_states
     )
 
 
@@ -170,10 +287,20 @@ def select_nurion_worker_queue(
     controller handoff가 막히지 않도록 YAML self-reserve만큼 사용자 queued slot을 남깁니다.
     """
 
+    if getattr(config, "neb", None) is not None:
+        active = sum(
+            job.get("Job_Name") == worker_job_name
+            and job.get("job_state") not in {"F", "C"}
+            for job in jobs
+        )
+        if active >= int(config.nurion.neb["maximum_active_band_jobs"]):
+            return None
     for item in config.nurion.worker["queue_plan"]:
         name = str(item["queue_name"])
         queue_jobs = _active_queue_jobs(name, jobs)
-        campaign_jobs = sum(job.get("Job_Name") == worker_job_name for job in queue_jobs)
+        campaign_jobs = sum(
+            job.get("Job_Name") == worker_job_name for job in queue_jobs
+        )
         campaign_free = int(item["maximum_active_worker_jobs"]) - campaign_jobs
         user_free = _user_queue_free_slots(name, jobs, config)
         if controller_queue == name:
@@ -366,10 +493,12 @@ def run_tower_vasp_controller(
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     claim = campaign / "queue/controller_claim"
     controller_identity = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
+    native = getattr(tower_config, "neb", None) is not None
     try:
         claim.mkdir()
     except FileExistsError:
         metadata_path = claim / "claim.yaml"
+        metadata = None
         if metadata_path.is_file():
             metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
             heartbeat = float(
@@ -381,12 +510,37 @@ def run_tower_vasp_controller(
             heartbeat = float(claim.stat().st_mtime)
         if time.time() - heartbeat <= int(tower_config.nurion.controller["lease_s"]):
             raise RuntimeError("another Tower VASP controller owns this campaign")
+        if native:
+            previous_id = (
+                metadata.get("controller_identity")
+                if isinstance(metadata, dict)
+                else None
+            )
+            if (
+                not isinstance(previous_id, str)
+                or previous_id.startswith("local-")
+                or not job_dead(
+                    str(runtime["qstat_executable"]),
+                    previous_id,
+                    cleanup={
+                        "pbs_job_id": previous_id,
+                        "ranks_gone": True,
+                        "scope": "controller",
+                    },
+                    role="controller",
+                ).get("verified_dead")
+            ):
+                raise RuntimeError(
+                    "native controller lease expired but PBS termination is unverified"
+                )
         metadata_path.unlink(missing_ok=True)
         claim.rmdir()
         try:
             claim.mkdir()
         except FileExistsError as exc:
-            raise RuntimeError("controller lease recovery lost an ownership race") from exc
+            raise RuntimeError(
+                "controller lease recovery lost an ownership race"
+            ) from exc
     write_atomic_yaml(
         claim / "claim.yaml",
         {
@@ -415,12 +569,16 @@ def run_tower_vasp_controller(
                 maximum_infrastructure_retries=int(
                     tower_config.nurion.worker["maximum_infrastructure_retries"]
                 ),
-                recovery_callback=lambda record: _write_recovered_claim_failures(
-                    repository,
-                    tower_config.campaign_id,
-                    (record,),
+                recovery_callback=lambda record: _recovery_audit(
+                    campaign, tower_config, repository, record
+                ),
+                **(
+                    {"job_dead": lambda record: _claim_dead(campaign, runtime, record)}
+                    if native
+                    else {}
                 ),
             )
+            ready = queue.ready_count() if native else None
             counts = queue.counts()
             if counts["pending"] == 0 and counts["claimed"] == 0:
                 return "complete"
@@ -433,7 +591,9 @@ def run_tower_vasp_controller(
             ):
                 selected = select_nurion_controller_queue(jobs, tower_config)
                 if selected is None:
-                    raise RuntimeError("no queue slot is available for controller resubmit")
+                    raise RuntimeError(
+                        "no queue slot is available for controller resubmit"
+                    )
                 _submit_next_controller(campaign, selected, tower_config, runtime)
                 return "resubmitted"
 
@@ -450,15 +610,26 @@ def run_tower_vasp_controller(
             ]
             # Worker 하나가 여러 task를 처리할 수 있어도 병렬도와 worker 수명을 결합하지
             # 않습니다. Queue별 campaign 한도까지 채우되 실제 pending보다 많이 만들지 않습니다.
-            needed = max(0, counts["pending"] - len(active_worker_jobs))
+            if native:
+                occupied = _native_occupied(
+                    campaign, tower_config, runtime, jobs, queue, worker_job_name
+                )
+                needed = min(
+                    int(ready),
+                    max(
+                        0,
+                        int(tower_config.nurion.neb["maximum_active_band_jobs"])
+                        - occupied,
+                    ),
+                )
+            else:
+                needed = max(0, counts["pending"] - len(active_worker_jobs))
             for _ in range(needed):
                 selected = select_nurion_worker_queue(
                     jobs,
                     tower_config,
                     worker_job_name=worker_job_name,
-                    controller_queue=os.environ.get(
-                        "ARCAS_TOWER_VASP_QUEUE_NAME"
-                    ),
+                    controller_queue=os.environ.get("ARCAS_TOWER_VASP_QUEUE_NAME"),
                 )
                 if selected is None:
                     break
@@ -466,7 +637,12 @@ def run_tower_vasp_controller(
                     campaign, selected, tower_config, runtime
                 )
                 try:
-                    submit_nurion_job(str(runtime["qsub_executable"]), script)
+                    if native:
+                        _submit_native_worker(
+                            campaign, runtime, script, _worker_id, selected
+                        )
+                    else:
+                        submit_nurion_job(str(runtime["qsub_executable"]), script)
                 except RuntimeError:
                     # qstat→qsub 사이 limit race는 다음 polling cycle에서 다시 판단합니다.
                     break

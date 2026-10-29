@@ -20,7 +20,7 @@ dependencies = [
 arcas-tower-vasp = "arcas.workflows.tower_vasp.entrypoint:main"
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "ruff==0.17.3"]
 # sparse 0.19의 지나치게 낮은 transitive numba 선택을 막아 Python 3.12에서도
 # 설치 가능한 조합을 고정합니다.
 soap = ["dscribe>=2.1,<3", "numba>=0.60"]
@@ -57,18 +57,26 @@ where = ["src"]
 ]
 "share/arcas/configs/calculations" = [
   "configs/calculations/execution.yaml",
+  "configs/calculations/neb.yaml",
 ]
 "share/arcas/configs/calculations/vasp" = [
   "configs/calculations/vasp/oc20_rpbe_d3_static.yaml",
   "configs/calculations/vasp/mptrj_pbe_ispin1_static.yaml",
   "configs/calculations/vasp/mptrj_pbe_ispin2_static.yaml",
+  "configs/calculations/vasp/oc20_rpbe_d3_neb.yaml",
+]
+"share/arcas/configs/workflows" = [
+  "configs/workflows/neb.yaml",
 ]
 "share/arcas/configs/workflows/tower_vasp" = [
   "configs/workflows/tower_vasp/energy_force.yaml",
   "configs/workflows/tower_vasp/nurion.yaml",
+  "configs/workflows/tower_vasp/neb.yaml",
+  "configs/workflows/tower_vasp/nurion_neb.yaml",
 ]
 "share/arcas/configs/properties" = [
   "configs/properties/electrocatalysis.yaml",
+  "configs/properties/reaction_path.yaml",
   "configs/properties/gamma_wulff.yaml",
 ]
 "share/arcas/assets/lookups" = [
@@ -84,4 +92,11 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra --import-mode=importlib"
+
+# 커밋 전 형식 검사는 이 범위를 명시적으로 공유한다. 물리 수치 설정과는 별개다.
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

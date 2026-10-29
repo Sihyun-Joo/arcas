@@ -1,0 +1,143 @@
+# Native NEB 전용 runtime. 기본 static 누리온 정책은 변경하지 않습니다.
+# 10 total images -> 8 moving images -> 64 ranks / 8 = 8 ranks per image.
+# capability_manifest는 실제 설치에서 검증한 std/gam VTST 증거로 고정해야 합니다.
+schema_version: 6
+policy_snapshot_date: 2026-08-14
+runtime:
+  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
+  module_loads:
+  - intel/19.1.2
+  - impi/19.1.2
+  vasp_binary_environment_variables:
+    standard: VASP_BIN
+    gamma: VASP_GAM_BIN
+  potcar_root_environment_variable: PP_PBE
+  mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
+  mpi_arguments:
+  - -np
+  - '{mpi_ranks}'
+  - '{vasp_binary}'
+pbs:
+  account: vasp
+  core_dump_limit_blocks: 0
+  controller_job_name_prefix: arcas_tv_ctrl
+  worker_job_name_prefix: arcas_tv_worker
+  job_name_maximum_length: 15
+controller:
+  select: 1
+  ncpus: 1
+  mpiprocs: 1
+  ompthreads: 1
+  placement: scatter
+  queue_priority:
+  - flat
+  self_reserve: 2
+  walltime: '12:00:00'
+  polling_interval_s: 120
+  lease_s: 1800
+  resubmit_margin_s: 900
+  submission_recovery_grace_s: 300
+  submission_recovery_polling_s: 10
+  maximum_automatic_restarts: 2
+worker:
+  queue_plan:
+  - queue_name: flat
+    maximum_active_worker_jobs: 1
+  lease_s: 7200
+  heartbeat_s: 3600
+  maximum_calculation_attempts: 3
+  maximum_infrastructure_retries: 5
+  maximum_tasks_per_worker: 300
+  minimum_remaining_walltime_s: 7200
+  worker_walltime_reserve_s: 900
+  task_timeout_s: 21600
+  process_polling_interval_s: 10
+  process_termination_grace_s: 10
+  queue_state_shard_count: 64
+queues:
+  norm_skl:
+    enabled: false
+    architecture: skl
+    select: 1
+    ncpus: 40
+    mpiprocs: 40
+    ompthreads: 1
+    walltime: '24:00:00'
+    maximum_queued_jobs_per_user: 6
+    maximum_running_jobs_per_user: 3
+    placement: scatter
+  debug:
+    enabled: false
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: '12:00:00'
+    maximum_queued_jobs_per_user: 2
+    maximum_running_jobs_per_user: 2
+    placement: scatter:shared
+  flat:
+    enabled: true
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: '24:00:00'
+    maximum_queued_jobs_per_user: 50
+    maximum_running_jobs_per_user: 40
+    placement: scatter
+  normal:
+    enabled: false
+    architecture: knl
+    select: 2
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: '24:00:00'
+    maximum_queued_jobs_per_user: 1000
+    maximum_running_jobs_per_user: 700
+    placement: scatter
+  long:
+    enabled: false
+    architecture: knl
+    select: 1
+    ncpus: 68
+    mpiprocs: 64
+    ompthreads: 1
+    walltime: '72:00:00'
+    maximum_queued_jobs_per_user: 30
+    maximum_running_jobs_per_user: 30
+    placement: scatter
+artifacts:
+  keep_successful_inputs: true
+  keep_successful_light_outputs: true
+  gzip_outcar: false
+  gzip_vasprun_xml: false
+  gzip_compression_level: 6
+  maximum_retained_stdout_bytes: 268435456
+  retained_stdout_head_bytes: 16777216
+  retained_stdout_tail_bytes: 251654144
+  delete_failed_stdout_after_audit: false
+  delete_failed_work_directory_after_audit: false
+  remove_successful_work_directory: false
+  tasks_per_archive: 100
+  remove_wavecar_after_success: false
+  remove_chgcar_after_success: false
+bundle_validation:
+  maximum_archive_members: 100000
+  maximum_uncompressed_bytes: 53687091200
+neb_runtime:
+  maximum_active_band_jobs: 1
+  band_task_granularity: stage
+  require_verified_vtst: true
+  maximum_calculation_attempts: 3
+  maximum_infrastructure_retries: 5
+  maximum_same_failure_retries_without_diagnosis: 0
+  retain_committed_bands: true
+  remove_successful_work_directory: false
+  resources:
+    NCORE: 4
+    KPAR: 1
+  capability_manifest: null

@@ -13,7 +13,6 @@ from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspTaskReference,
 )
 
-
 _TEST_SHARD_COUNT = 4
 
 
@@ -105,11 +104,14 @@ def test_expired_claim_increments_only_infrastructure_retry_count(tmp_path) -> N
     document = yaml.safe_load((claim_path / "state.yaml").read_text())
     heartbeat = float(document["heartbeat_epoch_s"])
 
-    assert queue.recover_expired(
-        lease_s=100,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=heartbeat + 50,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=100,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=heartbeat + 50,
+        )
+        == ()
+    )
     recovered_records = queue.recover_expired(
         lease_s=100,
         maximum_infrastructure_retries=5,
@@ -174,11 +176,14 @@ def test_orphan_claim_directory_is_identified_by_stable_hash(tmp_path) -> None:
     claim_path.mkdir()
     os.utime(claim_path, (10.0, 10.0))
 
-    assert queue.recover_expired(
-        lease_s=5,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=20.0,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=5,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=20.0,
+        )
+        == ()
+    )
     assert queue.claim("worker") is not None
 
 
@@ -228,7 +233,9 @@ def test_claim_skips_pending_file_taken_after_directory_scan(
     assert claimed is not None
 
 
-def test_live_counts_normalize_forward_transition_overlap(tmp_path, monkeypatch) -> None:
+def test_live_counts_normalize_forward_transition_overlap(
+    tmp_path, monkeypatch
+) -> None:
     """순차 scan 중 pending과 claimed에 보인 task를 손상으로 오인하지 않는다."""
 
     campaign = tmp_path / "campaign"
@@ -377,11 +384,14 @@ def test_result_done_state_crash_window_does_not_requeue_task(tmp_path) -> None:
         {**document, "status": "done", "heartbeat_epoch_s": 1.0},
         replace_existing=True,
     )
-    assert queue.recover_expired(
-        lease_s=1,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=10**12,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=1,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=10**12,
+        )
+        == ()
+    )
     assert queue.counts()["done"] == 1
     assert queue.claim("another-worker") is None
 
@@ -436,17 +446,23 @@ def test_recover_expired_tolerates_state_file_moved_before_directory_removed(
     os.replace(claim / "state.yaml", queue._state_file("done", reference.task_id))
     directory_mtime = claim.stat().st_mtime
 
-    assert queue.recover_expired(
-        lease_s=10,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=directory_mtime + 1,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=10,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=directory_mtime + 1,
+        )
+        == ()
+    )
     assert claim.is_dir()
-    assert queue.recover_expired(
-        lease_s=10,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=directory_mtime + 11,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=10,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=directory_mtime + 11,
+        )
+        == ()
+    )
     assert not claim.exists()
     counts = queue.counts()
     assert counts["done"] == 1 and counts["claimed"] == 0 and counts["pending"] == 0
@@ -475,10 +491,365 @@ def test_recover_expired_uses_claim_directory_mtime_when_heartbeat_missing(
     # claim()의 os.replace 직후처럼 state 파일 mtime만 pending 등록 시각(아주 옛날)이다.
     os.utime(state_path, (now - 10_000.0, now - 10_000.0))
 
-    assert queue.recover_expired(
-        lease_s=100,
-        maximum_infrastructure_retries=5,
-        now_epoch_s=now + 1,
-    ) == ()
+    assert (
+        queue.recover_expired(
+            lease_s=100,
+            maximum_infrastructure_retries=5,
+            now_epoch_s=now + 1,
+        )
+        == ()
+    )
     assert state_path.is_file()
     assert queue.counts()["claimed"] == 1
+
+
+def _band_task(name, *, stage="ordinary", parents=(), required=()):
+    from dataclasses import replace
+
+    return replace(
+        _task(name),
+        task_kind=stage,
+        band_id="band-one",
+        stage_id=stage,
+        parent_task_ids=parents,
+        required_parent_commits=required,
+    )
+
+
+def _band_claim(queue, worker="worker"):
+    return queue.claim(worker, execution_provenance={"pbs_job_id": "1.server"})
+
+
+def _receipt(reference, *, checkpoint=False):
+    return {
+        "band_id": reference.band_id,
+        "stage_id": reference.stage_id,
+        "attempt_id": reference.attempt_id,
+        "generation": reference.generation,
+        "commit_id": str(reference.generation) * 64,
+        "checkpoint": checkpoint,
+    }
+
+
+def test_native_parent_requires_accepted_commit_and_later_ci_preserves_parent(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    ordinary = _band_task("ordinary")
+    ci = _band_task("ci", stage="climbing", parents=(ordinary.task_id,))
+    queue.register([ordinary, ci])
+    assert queue.readiness(ci) == "waiting"
+    first = _band_claim(queue)
+    assert first.task_id == ordinary.task_id
+    with pytest.raises(ValueError, match="accepted commit"):
+        queue.mark_done(first, "worker")
+    queue.accept(first, "worker", _receipt(first))
+    parent = queue.receipt(first.task_id)
+    assert queue.readiness(ci) == "ready"
+    second = _band_claim(queue)
+    assert second.task_id == ci.task_id and second.generation > first.generation
+    assert queue.receipt(first.task_id) == parent
+    with pytest.raises((FileNotFoundError, PermissionError)):
+        queue.accept(first, "worker", _receipt(first))
+    queue.accept(second, "worker", _receipt(second))
+    assert queue.validate_terminal()["done"] == 2
+
+
+def test_native_failed_parent_is_terminal_blocked_not_forever_waiting(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    first = _band_task("ordinary")
+    child = _band_task("ci", stage="climbing", parents=(first.task_id,))
+    queue.register([first, child])
+    claimed = _band_claim(queue)
+    queue.accept(claimed, "worker", _receipt(claimed), eligible=False)
+    assert _band_claim(queue) is None
+    assert queue.validate_terminal()["failed"] == 1
+    failed = yaml.safe_load(queue._state_file("failed", child.task_id).read_text())
+    assert failed["reason"] == "blocked_parent"
+
+
+def test_native_lease_alone_cannot_take_over_live_or_unknown_mpi(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    queue.register([_band_task("one")])
+    old = _band_claim(queue)
+    state = queue._read_document(queue._claim_directory(old.task_id) / "state.yaml")
+    policy = dict(
+        lease_s=1,
+        maximum_infrastructure_retries=5,
+        now_epoch_s=state["heartbeat_epoch_s"] + 2,
+    )
+    assert queue.recover_expired(**policy) == ()
+    assert (
+        queue.recover_expired(
+            **policy,
+            job_dead=lambda doc: {
+                "verified_dead": True,
+                "pbs_job_id": "another.server",
+            },
+        )
+        == ()
+    )
+    assert queue.counts()["claimed"] == 1
+    assert (
+        len(
+            queue.recover_expired(
+                **policy,
+                job_dead=lambda doc: {
+                    "verified_dead": True,
+                    "pbs_job_id": "1.server",
+                    "ranks_gone": True,
+                },
+            )
+        )
+        == 1
+    )
+    new = _band_claim(queue, "new-worker")
+    assert new.generation > old.generation and new.attempt_id != old.attempt_id
+    with pytest.raises(PermissionError):
+        queue.accept(old, "worker", _receipt(old))
+    queue.accept(new, "new-worker", _receipt(new))
+
+
+def test_checkpoint_is_not_terminal_and_wrong_stage_commit_is_rejected(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    queue.register([_band_task("one")])
+    ref = _band_claim(queue)
+    checkpoint = _receipt(ref, checkpoint=True)
+    queue.checkpoint(ref, "worker", checkpoint)
+    assert queue.receipt(ref.task_id) is None and queue.counts()["claimed"] == 1
+    with pytest.raises(ValueError, match="not a terminal"):
+        queue.accept(ref, "worker", checkpoint)
+    with pytest.raises(ValueError, match="mismatch"):
+        queue.accept(ref, "worker", {**_receipt(ref), "stage_id": "other"})
+
+
+def test_parent_pin_mismatch_blocks_child_and_cycles_fail_at_registration(tmp_path):
+    from dataclasses import replace
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    first = _band_task("one")
+    child = _band_task(
+        "two", stage="climbing", parents=(first.task_id,), required=("wrong",)
+    )
+    queue.register([first, child])
+    ref = _band_claim(queue)
+    queue.accept(ref, "worker", _receipt(ref))
+    assert queue.readiness(child) == "blocked"
+    assert _band_claim(queue) is None
+    assert queue.validate_terminal()["failed"] == 1
+    other = tmp_path / "cycle"
+    VaspValidationRepository.create_new(
+        other, structure_source="generic", calculation_type="vasp_neb"
+    )
+    with pytest.raises(ValueError, match="cycle"):
+        _queue(other).register(
+            [replace(first, parent_task_ids=(child.task_id,)), child]
+        )
+
+
+def test_native_registration_rejects_changed_dag_with_same_task_ids(tmp_path):
+    from dataclasses import replace
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    first = _band_task("one")
+    child = _band_task("two", stage="climbing", parents=(first.task_id,))
+    queue.register([first, child])
+    with pytest.raises(ValueError, match="differ"):
+        queue.register([first, replace(child, parent_task_ids=())])
+
+
+def test_failed_validation_callback_never_accepts_a_native_commit(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    queue.register([_band_task("one")])
+    ref = _band_claim(queue)
+    with pytest.raises(ValueError, match="validation rejected"):
+        queue.accept(ref, "worker", _receipt(ref), validate=lambda receipt: False)
+    assert queue.receipt(ref.task_id) is None and queue.counts()["claimed"] == 1
+
+
+def test_native_done_crash_recovery_preserves_authoritative_acceptance(
+    tmp_path, monkeypatch
+):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    queue.register([_band_task("one")])
+    ref = _band_claim(queue)
+    original = os.replace
+
+    def fail_done_move(source, destination):
+        if str(destination) == str(queue._state_file("done", ref.task_id)):
+            raise OSError("crash before authoritative state rename")
+        return original(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_done_move)
+        with pytest.raises(OSError, match="crash before"):
+            queue.accept(ref, "worker", _receipt(ref))
+    assert (
+        queue.recover_expired(
+            lease_s=1, maximum_infrastructure_retries=3, now_epoch_s=10**12
+        )
+        == ()
+    )
+    assert queue.receipt(ref.task_id)["commit_id"] == _receipt(ref)["commit_id"]
+    assert queue.validate_terminal()["done"] == 1
+
+
+def test_interrupted_claim_intent_never_started_mpi_and_is_recoverable(tmp_path):
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    queue.register([_band_task("one")])
+    ref = _band_claim(queue)
+    owner_path = queue._owner_path(ref.band_id)
+    owner = queue._read_document(owner_path)
+    write_atomic_yaml(
+        owner_path, {**owner, "claim_phase": "preparing"}, replace_existing=True
+    )
+    assert (
+        queue.recover_expired(
+            lease_s=1, maximum_infrastructure_retries=3, now_epoch_s=10**12
+        )
+        == ()
+    )
+    new = _band_claim(queue)
+    assert new.generation > ref.generation
+    assert new.calculation_failure_count == ref.calculation_failure_count
+    assert new.infrastructure_retry_count == ref.infrastructure_retry_count
+    with pytest.raises(PermissionError):
+        queue.accept(ref, "worker", _receipt(ref))
+
+
+def test_public_task_state_tracks_progress_and_keeps_failure_reason(tmp_path):
+    """caller가 private 경로 없이 pending·소유권·실패 사유를 확인한다."""
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    reference = _task("state")
+    assert queue.task_state(reference.task_id) is None
+    queue.register([reference])
+    assert queue.task_state(reference.task_id)["status"] == "pending"
+    claimed = queue.claim("worker")
+    assert queue.task_state(reference.task_id)["worker_id"] == "worker"
+    assert queue.task_state(reference.task_id)["status"] == "claimed"
+    queue.mark_failed(
+        claimed,
+        "worker",
+        retryable=False,
+        failure_category="input",
+        maximum_calculation_attempts=1,
+        maximum_infrastructure_retries=1,
+        reason="intended_endpoint_unavailable",
+    )
+    state = queue.task_state(reference.task_id)
+    assert state["status"] == "failed"
+    assert state["reason"] == "intended_endpoint_unavailable"
+    assert state["reference"]["task_id"] == reference.task_id
+
+
+def test_public_task_state_exposes_blocked_parent_without_accepting_barrier(tmp_path):
+    """실패한 부모의 child는 결과 누락 대신 terminal blocked_parent로 보고된다."""
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    parent = _band_task("parent")
+    child = _band_task("child", stage="climbing", parents=(parent.task_id,))
+    queue.register([parent, child])
+    reference = _band_claim(queue)
+    queue.mark_failed(
+        reference,
+        "worker",
+        retryable=False,
+        failure_category="input",
+        maximum_calculation_attempts=1,
+        maximum_infrastructure_retries=1,
+        reason="invalid_initial",
+    )
+    assert queue.ready_count() == 0
+    assert queue.task_state(child.task_id)["status"] == "failed"
+    assert queue.task_state(child.task_id)["reason"] == "blocked_parent"
+    assert queue.receipt(child.task_id) is None
+
+
+def test_public_task_state_prioritizes_forward_overlap_and_rejects_wrong_task(tmp_path):
+    """rename 직전의 겹침은 완료를 우선하지만 다른 task 문서는 즉시 거부한다."""
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    reference = _task("state")
+    queue.register([reference])
+    pending = queue.task_state(reference.task_id)
+    claimed = queue.claim("worker")
+    queue.mark_done(claimed, "worker")
+    write_atomic_yaml(
+        queue._state_file("pending", reference.task_id), pending, replace_existing=False
+    )
+    assert queue.task_state(reference.task_id)["status"] == "done"
+    done_path = queue._state_file("done", reference.task_id)
+    document = yaml.safe_load(done_path.read_text())
+    document["reference"]["task_id"] = "different-task"
+    write_atomic_yaml(done_path, document, replace_existing=True)
+    with pytest.raises(ValueError, match="task identity"):
+        queue.task_state(reference.task_id)
+
+
+def test_public_task_state_recognizes_terminal_claim_before_rename(
+    tmp_path, monkeypatch
+):
+    """최종 receipt를 쓴 직후 crash해도 caller는 완료 결과를 식별할 수 있다."""
+    campaign = tmp_path / "campaign"
+    VaspValidationRepository.create_new(
+        campaign, calculation_type="energy_force_validation"
+    )
+    queue = _queue(campaign)
+    reference = _task("state")
+    queue.register([reference])
+    claimed = queue.claim("worker")
+    original = os.replace
+
+    def fail_move(source, destination):
+        if source == queue._claim_directory(reference.task_id) / "state.yaml":
+            raise OSError("interrupted rename")
+        return original(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_move)
+    with pytest.raises(OSError, match="interrupted rename"):
+        queue.mark_done(claimed, "worker")
+    assert queue.task_state(reference.task_id)["status"] == "done"

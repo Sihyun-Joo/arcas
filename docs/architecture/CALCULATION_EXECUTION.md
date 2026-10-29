@@ -234,3 +234,30 @@ CPU fake calculator 단위 테스트로 다음 계약을 검증한다.
 
 실제 SevenNet/FlashTP/TorchDFTD3 GPU 수치와 RTX 6000 Ada 초기 force batch의 OOM 여부는 별도 GPU
 실증 단계에서 확인해야 한다.
+
+## NEB 확장 (2026-10-24)
+
+`CalculationExecutor.neb()`는 기존 `single_point_with_forces()` batch/backend를 재사용하고,
+고정 cell NEB 수치 알고리즘은 `calculations/neb/`에 위임합니다. 저장은 callback으로 분리하며
+기존 세 기본 task의 YAML·결과 schema를 변경하지 않습니다. 상세 API와 검증 범위는
+[NEB](NEB.md)에 정리했습니다.
+
+
+## Backend 중립 band/IDPP 경계 (2026-10-27)
+
+`calculations.neb.configuration.BandConfig`는 이미지 수, cell/좌표/겹침/PBC tolerance와
+periodic policy만 소유한다. `validation.prepare_band`는 원본 IS/FS를 바꾸지 않고 동일 원자 대응,
+UID, cell/PBC, 고정 원자와 명시적 주기 image shift를 검증해 독립 band를 반환한다.
+seed가 있으면 DFT endpoint와 일치해야 한다. 양 끝만 조용히 교체하거나 자동 morphing하지 않는다.
+
+`IDPPConfig`는 tangent method, spring, fmax, 최대 step, MDMin dt/maxstep, MIC를 명시적으로 받는다.
+`execution.idpp_band`는 같은 목표 거리의 ASE IDPP band를 만들고, `relax_idpp`는 복사한 band를
+최적화해 `(images, record)`를 반환한다. record의 `converged`, `steps`, `residual`,
+`stage_complete`, `event`, `termination_reason`은 물리 에너지/force 수렴과 구분된 IDPP 기록이다.
+callback은 초기·각 step·종료의 `(images, record)`를 받는다. IDPP stage 상한 소진은 수렴이 아니다.
+
+기존 SevenNet 엔진도 같은 `idpp_band`를 호출한다. 기존 NEB YAML, 전자상태 guard,
+매-step trajectory, native exact E/F 재시작 허용오차는 변경하지 않았다.
+VASP는 SevenNet config를 가장해 만들지 않고 중립 typed 설정만 전달한다.
+native ionic frame/SCF/raw force와 band task의 구체 계약은
+[TOWER_VASP_NEB.md](TOWER_VASP_NEB.md)를 본다.

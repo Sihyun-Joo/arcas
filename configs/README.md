@@ -86,3 +86,42 @@ electrocatalysis를 반복 실행할 때도 `ElectrocatalysisConfig.from_yaml()`
 
 기본적으로 ARCAS는 저장소 루트의 `configs/`를 읽습니다. 다른 설정 디렉터리를 사용하려면
 환경변수 `ARCAS_CONFIG_ROOT`에 그 경로를 지정할 수 있습니다.
+
+NEB 설정
+
+- `calculations/neb.yaml`: 총 image 수, endpoint force 기준, mapping/PBC 검증 허용오차,
+  IDPP/ordinary/CI MDMin 단계, 재평가 허용오차, trajectory/checkpoint 주기를 정의합니다.
+- `trajectory_interval_steps: 1`이 기본입니다. 간격을 늘려도 초기·단계 종료·최종 band는 보존합니다.
+- `properties/reaction_path.yaml`: path maximum 동률 판정, PNG/SVG 및 그림 스타일 설정입니다.
+  `diagram_plateau_width`, `diagram_curve_points`, `diagram_line_style`은 TS를 두 포물선 가지로
+  연결하는 free-energy 도식의 표시만 바꿉니다. 계산 에너지나 전위 보정값을 바꾸지 않습니다.
+
+사용 예제와 출력·재시작 계약: [NEB](../docs/architecture/NEB.md).
+
+
+Native VASP band 확장 — `calculations/vasp/`, `workflows/tower_vasp/`
+
+- native NEB 전자구조 protocol, campaign 단계 정책, 누리온 runtime을 별도 YAML로 구분한다.
+- campaign에서 total image 수, ordinary/CI 사용 여부, 각 stage fmax·반복 예산을 고른다.
+  VASP의 IMAGES는 양 endpoint를 제외한 수이며 총 이미지 수와 혼용하지 않는다.
+- 공통 IDPP/기하와 그림은 `calculations/neb.yaml`, `properties/reaction_path.yaml`의
+  유효 설정값을 명시 전달해 재사용한다. `adsorption/anomalies.yaml`의 판정은 별도 소유다.
+- 반응 policy YAML은 `allowed_breaks`, `allowed_forms`, `required_bonds`, `forbidden_bonds`,
+  `fragments`의 문자열 UID 배열을 사용한다. 정책에 물리 문턱을 숨기지 않는다.
+- 자세한 예제와 native task/재시작 계약은
+  [TOWER_VASP_NEB.md](../docs/architecture/TOWER_VASP_NEB.md)를 본다.
+
+
+2026-10-29 승인 기본 수치
+
+| 단계 | YAML 소유 파일 | fmax (eV/Å) | 최대 스텝 |
+|---|---|---:|---:|
+| SevenNet endpoint relaxation | `calculations/execution.yaml` | 0.03 | 500 |
+| SevenNet endpoint 확인 | `calculations/neb.yaml` | 0.03 | 해당 없음 |
+| SevenNet ordinary NEB / CI | `calculations/neb.yaml` | 0.03 | 각각 500 |
+| Native VASP endpoint relaxation / ordinary NEB / CI | `workflows/tower_vasp/neb.yaml` | 0.03 | 각각 500 |
+| IDPP | 각 backend의 interpolation 설정 | 0.10 (인공 objective 잔차) | 500 |
+
+SevenNet NEB protocol은 `fixed-cell-idpp-mdmin-cineb-v3`, BFGS relaxation protocol은
+`fixed-cell-bfgs-v2`다. 이전 protocol과 결과의 수치는 보존한다. 변경된 수치 설정은 기존
+checkpoint의 exact continue와 섞지 않으며, 필요하면 새 warm start 계보를 만든다.

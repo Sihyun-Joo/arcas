@@ -33,3 +33,7 @@ Site 탐색과 배치의 tolerance, 충돌 간격, solver 및 잔여 vacuum 규�
 반복해서 사용하는 Bulk DB, adsorbate DB, 모델과 lookup은 [`assets/`](assets/)에 보관합니다.
 계산 실행 API와 force/mobility/trajectory 계약은
 [`docs/architecture/CALCULATION_EXECUTION.md`](docs/architecture/CALCULATION_EXECUTION.md)에 설명합니다.
+
+범용 원자 보존 IS/FS의 fixed-cell NEB, checkpoint 재개, band trajectory와 PNG/SVG 출력은
+[`docs/architecture/NEB.md`](docs/architecture/NEB.md)를 참고하십시오. 계산에는 NEB 전용 YAML,
+분석·그림에는 `configs/properties/reaction_path.yaml`을 사용합니다.

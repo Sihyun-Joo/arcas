@@ -50,7 +50,9 @@ class SiteConfig:
 
         from arcas.config import default_config_path
 
-        source = default_config_path("adsorption/sites.yaml") if path is None else Path(path)
+        source = (
+            default_config_path("adsorption/sites.yaml") if path is None else Path(path)
+        )
         values = _yaml_section(source, "sites")
         return cls(
             random_oversampling_factor=float(values["random_oversampling_factor"]),
@@ -228,9 +230,7 @@ class AdsorptionValidationConfig:
         values = _yaml_section(source, "adsorption_validation")
         return cls(
             clearance_tolerance_A=float(values["clearance_tolerance_A"]),
-            periodic_image_tolerance_A=float(
-                values["periodic_image_tolerance_A"]
-            ),
+            periodic_image_tolerance_A=float(values["periodic_image_tolerance_A"]),
             verify_exact_rebuild_before_persist=bool(
                 values["verify_exact_rebuild_before_persist"]
             ),
@@ -239,10 +239,13 @@ class AdsorptionValidationConfig:
     def __post_init__(self) -> None:
         """두 Cartesian tolerance가 양수인지 검사한다."""
 
-        if min(
-            self.clearance_tolerance_A,
-            self.periodic_image_tolerance_A,
-        ) <= 0.0:
+        if (
+            min(
+                self.clearance_tolerance_A,
+                self.periodic_image_tolerance_A,
+            )
+            <= 0.0
+        ):
             raise ValueError("adsorption validation tolerances must be positive")
 
 
@@ -316,10 +319,15 @@ class AdsorptionAnomalyConfig:
         for field in fields(self):
             value = getattr(self, field.name)
             if value is None and field.name in {
-                "desorption_contact_multiplier", "desorption_height_A"
+                "desorption_contact_multiplier",
+                "desorption_height_A",
             }:
                 continue  # 위에서 검사한 사용하지 않는 신·구 탈착 필드만 비어 있을 수 있다.
-            if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not isfinite(value)
+            ):
                 raise ValueError(f"{field.name} must be a finite number")
             if value < 0.0 or (value == 0.0 and field.name != "neighborlist_skin_A"):
                 raise ValueError(f"{field.name} is outside its allowed range")
@@ -338,7 +346,83 @@ class AdsorptionAnomalyConfig:
         """사용한 탈착 필드만 기록해 높이 값과 무차원 배율이 섞이지 않게 한다."""
 
         return {
-            name: float(value) for name, value in asdict(self).items() if value is not None
+            name: float(value)
+            for name, value in asdict(self).items()
+            if value is not None
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BondPolicy:
+    """입력값: 원자 UID 쌍과 FS fragment의 명시적 반응 규칙.
+
+    기능: 일반 anomaly의 정의를 바꾸지 않고 허용한 결합 변화만 승인한다.
+    주의: 수치 문턱은 AdsorptionAnomalyConfig가 소유하며 정책은 화학종 이름을 모른다.
+    """
+
+    allowed_breaks: tuple[tuple[str, str], ...] = ()
+    allowed_forms: tuple[tuple[str, str], ...] = ()
+    required_bonds: tuple[tuple[str, str], ...] = ()
+    forbidden_bonds: tuple[tuple[str, str], ...] = ()
+    fragments: tuple[tuple[str, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in (
+            "allowed_breaks",
+            "allowed_forms",
+            "required_bonds",
+            "forbidden_bonds",
+        ):
+            pairs = []
+            for pair in getattr(self, name):
+                if (
+                    not isinstance(pair, (list, tuple))
+                    or len(pair) != 2
+                    or any(not isinstance(x, str) or not x.strip() for x in pair)
+                    or pair[0] == pair[1]
+                ):
+                    raise ValueError(
+                        f"{name} requires distinct nonempty string UID pairs"
+                    )
+                pairs.append(tuple(sorted(pair)))
+            if len(set(pairs)) != len(pairs):
+                raise ValueError(f"duplicate UID pairs in {name}")
+            object.__setattr__(self, name, tuple(pairs))
+        if any(not isinstance(group, (tuple, list)) for group in self.fragments):
+            raise ValueError("fragments require a sequence of UID groups")
+        groups = tuple(tuple(group) for group in self.fragments)
+        flattened = [uid for group in groups for uid in group]
+        if (
+            any(not group for group in groups)
+            or any(not isinstance(uid, str) or not uid.strip() for uid in flattened)
+            or len(set(flattened)) != len(flattened)
+        ):
+            raise ValueError("fragments must contain distinct nonempty string UIDs")
+        object.__setattr__(self, "fragments", groups)
+        if set(self.allowed_breaks) & (
+            set(self.allowed_forms) | set(self.required_bonds)
+        ):
+            raise ValueError("allowed_breaks conflict with forms/required bonds")
+        if set(self.forbidden_bonds) & (
+            set(self.allowed_forms)
+            | set(self.required_bonds)
+            | set(self.allowed_breaks)
+        ):
+            raise ValueError("forbidden bonds conflict with reaction/required bonds")
+        if set(self.allowed_forms) & set(self.required_bonds):
+            raise ValueError("newly formed bonds cannot be required in all states")
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any]) -> "BondPolicy":
+        """YAML의 unknown 필드와 잘못된 UID 형식을 조용히 허용하지 않는다."""
+        if not isinstance(values, Mapping):
+            raise TypeError("bond policy must be a mapping")
+        return cls(**dict(values))
+
+    def to_dict(self) -> dict[str, Any]:
+        """정책 원문과 같은 UID 배열을 provenance로 남긴다."""
+        return {
+            key: [list(item) for item in value] for key, value in asdict(self).items()
         }
 
 
@@ -371,9 +455,7 @@ class AdsorptionConfig:
             validation=AdsorptionValidationConfig.from_yaml(
                 adsorption / "adsorption_validation.yaml"
             ),
-            anomalies=AdsorptionAnomalyConfig.from_yaml(
-                adsorption / "anomalies.yaml"
-            ),
+            anomalies=AdsorptionAnomalyConfig.from_yaml(adsorption / "anomalies.yaml"),
         )
 
     @classmethod
@@ -387,7 +469,9 @@ class AdsorptionConfig:
         required = {"sites", "placement", "sampling", "validation"}
         missing = sorted(required.difference(values))
         if missing:
-            raise ValueError(f"adsorption config snapshot is missing sections: {missing}")
+            raise ValueError(
+                f"adsorption config snapshot is missing sections: {missing}"
+            )
         sampling_values = dict(values["sampling"])
         if {field.name for field in fields(SamplingConfig)}.difference(sampling_values):
             sampling_values = {**asdict(SamplingConfig.from_yaml()), **sampling_values}

@@ -5,8 +5,8 @@ import shutil
 import pytest
 import yaml
 
-import arcas.workflows.tower_vasp.for_nurion.submission as energy_force_run
 import arcas.workflows.tower_vasp.for_nurion.pbs as tower_vasp_pbs
+import arcas.workflows.tower_vasp.for_nurion.submission as energy_force_run
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
@@ -56,9 +56,7 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
                 "frame_id": "frame-1",
                 "vasp_protocol_id": config.vasp_protocol.protocol_id,
                 "attempt": 1,
-                "input_part_reference": (
-                    "inputs/prepared_frames/part-prepare.parquet"
-                ),
+                "input_part_reference": ("inputs/prepared_frames/part-prepare.parquet"),
             }
         ],
     )
@@ -77,9 +75,7 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
         "qsub_executable": "/bin/true",
         "python_executable": "/bin/true",
         "arcas_source_directory": str(tmp_path / "arcas/src"),
-        "runtime_snapshot_path": str(
-            campaign / "provenance/runtime_snapshot.yaml"
-        ),
+        "runtime_snapshot_path": str(campaign / "provenance/runtime_snapshot.yaml"),
         "nurion_config_path": str(campaign / "runtime/nurion.yaml"),
     }
     submissions: list[str] = []
@@ -96,16 +92,23 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
 
     monkeypatch.setattr(tower_vasp_pbs, "submit_nurion_job", fake_submit)
 
-    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
-    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    assert (
+        energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    )
+    assert (
+        energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    )
     assert len(submissions) == 1
     state = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert state["status"] == "submitted"
     assert state["controller_job_id"] == "12345.server"
-    assert TowerVaspFileQueue(
-        campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
-    ).counts()["total"] == 1
+    assert (
+        TowerVaspFileQueue(
+            campaign,
+            shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        ).counts()["total"]
+        == 1
+    )
     assert (campaign / "launchers/controller-00001.pbs").is_file()
 
 
@@ -148,7 +151,9 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
         lambda *args, **kwargs: ({"job_id": "777.server", "Job_Name": name},),
     )
 
-    assert energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    assert (
+        energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
+    )
     state = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert state["controller_job_id"] == "777.server"
     assert state["recovered_after_ambiguous_window"] is True
@@ -250,11 +255,14 @@ def test_public_submission_uses_trusted_external_archive_limits(
         lambda _campaign: _campaign,
     )
 
-    assert energy_force_run.run_energy_force_validation(
-        tmp_path / "bundle.tgz",
-        tmp_path,
-        config.nurion.source_path,
-    ) == campaign
+    assert (
+        energy_force_run.run_energy_force_validation(
+            tmp_path / "bundle.tgz",
+            tmp_path,
+            config.nurion.source_path,
+        )
+        == campaign
+    )
     assert observed["limits"] == dict(config.nurion.bundle_validation)
 
 
@@ -330,11 +338,14 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
         lambda *a, **k: "new.server",
     )
 
-    assert energy_force_run.resume_energy_force_validation_campaign(
-        campaign,
-        config.nurion.source_path,
-        expired_claim_action="fail",
-    ) == campaign
+    assert (
+        energy_force_run.resume_energy_force_validation_campaign(
+            campaign,
+            config.nurion.source_path,
+            expired_claim_action="fail",
+        )
+        == campaign
+    )
     assert queue.counts() == {
         "pending": 0,
         "claimed": 0,
@@ -342,14 +353,18 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
         "failed": 1,
         "total": 1,
     }
-    failure = VaspValidationRepository.open_existing(campaign).read_failures().to_pylist()[0]
+    failure = (
+        VaspValidationRepository.open_existing(campaign).read_failures().to_pylist()[0]
+    )
     assert failure["message"] == "expired claim was abandoned by explicit resume policy"
     submission = yaml.safe_load((campaign / "submission.yaml").read_text())
     assert submission["controller_job_id"] == "new.server"
     assert submission["latest_runtime_generation"] == 2
 
 
-def test_preflight_pins_distinct_vasp_binaries_per_variant(tmp_path, monkeypatch) -> None:
+def test_preflight_pins_distinct_vasp_binaries_per_variant(
+    tmp_path, monkeypatch
+) -> None:
     """standard/gamma 실행파일을 환경변수에서 각각 해석·hash하고 결손·중복·교체를 거부한다."""
 
     import os
@@ -375,7 +390,9 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(tmp_path, monkeypatch
             resolved, {**resolved, "gamma": {**resolved["gamma"], "sha256": "f" * 64}}
         )
     with pytest.raises(RuntimeError, match="lacks VASP binary variants"):
-        energy_force_run._require_unchanged_vasp_binaries(resolved, {"standard": resolved["standard"]})
+        energy_force_run._require_unchanged_vasp_binaries(
+            resolved, {"standard": resolved["standard"]}
+        )
 
     monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_std"]))
     with pytest.raises(RuntimeError, match="different executables"):
@@ -384,3 +401,113 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(tmp_path, monkeypatch
     assert "VASP_GAM_BIN" not in os.environ
     with pytest.raises(RuntimeError, match="VASP_GAM_BIN"):
         energy_force_run._resolved_vasp_binaries(config.nurion)
+
+
+def test_native_task_registration_delegates_to_the_neb_workflow(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import arcas.workflows.tower_vasp.neb as neb
+
+    observed = []
+    config = SimpleNamespace(neb=object())
+    monkeypatch.setattr(
+        neb,
+        "register_neb",
+        lambda campaign, supplied: observed.append((campaign, supplied)),
+    )
+    energy_force_run._register_bundle_tasks(tmp_path, config)
+    assert observed == [(tmp_path, config)]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_preflight_pins_native_capability_file_bytes_only_for_native(
+    tmp_path, monkeypatch, native
+):
+    """VTST proof 내용이 runtime 신원에 묶이고 static snapshot은 그대로 유지된다."""
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import arcas.workflows.tower_vasp.neb as neb
+
+    campaign = tmp_path / "campaign"
+    (campaign / "provenance").mkdir(parents=True)
+    executable = Path(sys.executable).resolve()
+    root = tmp_path / "potcars"
+    root.mkdir()
+    monkeypatch.setenv("TEST_POTCAR_ROOT", str(root))
+    config = SimpleNamespace(
+        neb=object() if native else None,
+        nurion=SimpleNamespace(
+            runtime={
+                "python_executable": str(executable),
+                "mpi_launcher": str(executable),
+                "potcar_root_environment_variable": "TEST_POTCAR_ROOT",
+                "mpi_arguments": [],
+            }
+        ),
+        vasp_protocol=object(),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_verified_arcas_checkout",
+        lambda path: (tmp_path, {"commit": "a" * 40}),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "copy_arcas_source_snapshot",
+        lambda *args, **kwargs: (tmp_path / "source", ()),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_resolved_vasp_binaries",
+        lambda config: {
+            "standard": {"path": str(executable), "sha256": file_sha256(executable)}
+        },
+    )
+    monkeypatch.setattr(shutil, "which", lambda name: str(executable))
+    monkeypatch.setattr(
+        energy_force_run.importlib.metadata, "version", lambda name: "test-version"
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "build_potcar_snapshot",
+        lambda *args, **kwargs: {"test": "potcar"},
+    )
+    repository = SimpleNamespace(
+        read_prepared_frames=lambda: SimpleNamespace(
+            to_pylist=lambda: [{"atomic_numbers": [78]}]
+        )
+    )
+    monkeypatch.setattr(
+        energy_force_run.VaspValidationRepository,
+        "open_existing",
+        lambda path: repository,
+    )
+    monkeypatch.setattr(neb, "neb_symbols", lambda path: ("Pt",))
+    proof_path = campaign / "provenance/neb_capabilities.yaml"
+
+    def proof(*args):
+        if not proof_path.exists():
+            write_atomic_yaml(
+                proof_path,
+                {"schema_version": 1, "probe": "verified"},
+                replace_existing=False,
+            )
+        return yaml.safe_load(proof_path.read_text())
+
+    monkeypatch.setattr(neb, "check_capabilities", proof)
+    result = energy_force_run._nurion_preflight(campaign, config)
+    snapshot = yaml.safe_load(
+        (campaign / "provenance/runtime_snapshot.yaml").read_text()
+    )
+    if native:
+        assert result["neb_capabilities_sha256"] == file_sha256(proof_path)
+        assert snapshot["neb_capabilities_sha256"] == file_sha256(proof_path)
+        proof_path.write_text("schema_version: 1\nprobe: changed\n")
+        with pytest.raises(RuntimeError, match="runtime identity changed"):
+            energy_force_run._nurion_preflight(campaign, config)
+    else:
+        assert "neb_capabilities_sha256" not in result
+        assert "neb_capabilities_sha256" not in snapshot
+        assert not proof_path.exists()

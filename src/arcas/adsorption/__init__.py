@@ -2,10 +2,32 @@
 
 from arcas.adsorption.adsorbate import Adsorbate
 from arcas.adsorption.adsorbate_slab import AdsorbateSlab
+from arcas.adsorption.adsorption_config import (
+    AdsorptionAnomalyConfig,
+    AdsorptionConfig,
+    AdsorptionValidationConfig,
+    BondPolicy,
+    PlacementConfig,
+    SamplingConfig,
+    SiteConfig,
+)
+from arcas.adsorption.adsorption_results import (
+    AdsorptionConfigurationResult,
+    evaluate_relaxed_adsorption_configuration,
+    select_best_adsorption_configuration,
+)
+from arcas.adsorption.adsorption_validation import (
+    assert_exact_provenance_rebuild,
+    minimum_adsorbate_periodic_image_margin,
+    minimum_adsorbate_slab_clearance,
+    validate_adsorbate_slab_geometry,
+)
 from arcas.adsorption.anomalies import (
     AdsorptionAnomalyCode,
     AnomalyAssessment,
+    ReactionCheck,
     assess_adsorption_anomaly,
+    check_reaction,
 )
 from arcas.adsorption.collision import (
     CollisionResult,
@@ -30,26 +52,7 @@ from arcas.adsorption.sampling import (
     sample_adsorbate_slabs,
     sample_soap_distinct_adsorbate_slabs,
 )
-from arcas.adsorption.adsorption_config import (
-    AdsorptionAnomalyConfig,
-    AdsorptionConfig,
-    AdsorptionValidationConfig,
-    PlacementConfig,
-    SamplingConfig,
-    SiteConfig,
-)
-from arcas.adsorption.adsorption_results import (
-    AdsorptionConfigurationResult,
-    evaluate_relaxed_adsorption_configuration,
-    select_best_adsorption_configuration,
-)
 from arcas.adsorption.sites import Site, find_heuristic_sites, find_random_sites
-from arcas.adsorption.adsorption_validation import (
-    assert_exact_provenance_rebuild,
-    minimum_adsorbate_periodic_image_margin,
-    minimum_adsorbate_slab_clearance,
-    validate_adsorbate_slab_geometry,
-)
 
 __all__ = [
     "Adsorbate",
@@ -62,6 +65,9 @@ __all__ = [
     "CollisionResult",
     "CollisionSolverError",
     "AnomalyAssessment",
+    "BondPolicy",
+    "ReactionCheck",
+    "check_reaction",
     "NoCollisionCandidateError",
     "PlacementConfig",
     "PlacementProvenance",

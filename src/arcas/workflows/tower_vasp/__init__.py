@@ -26,3 +26,8 @@ __all__ = [
     "run_energy_force_validation",
     "run_tower_vasp_campaign",
 ]
+
+from arcas.workflows.tower_vasp.configuration import NebCampaign, ParentBand
+from arcas.workflows.tower_vasp.neb import collect_neb, finalize_neb, prepare_neb
+
+__all__ += ["NebCampaign", "ParentBand", "prepare_neb", "collect_neb", "finalize_neb"]

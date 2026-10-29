@@ -22,10 +22,10 @@ single_point:
   with_forces_protocol_id: single-point-with-forces-v1
 
 relaxation:
-  protocol_id: fixed-cell-bfgs-v1
+  protocol_id: fixed-cell-bfgs-v2
   optimizer: BFGS
   fmax_eV_A: 0.03
-  max_steps: 100
+  max_steps: 500
 
   # ASE BFGS의 legacy 기본값을 코드 안에 숨기지 않고 명시합니다.
   maxstep_A: 0.2

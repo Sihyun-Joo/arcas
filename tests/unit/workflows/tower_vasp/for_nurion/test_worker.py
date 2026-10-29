@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import os
-
 import numpy as np
 import pytest
 from ase import Atoms
 
+import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.calculations.vasp.vasp_results import VaspInputRecord, VaspProcessResult
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
@@ -14,12 +14,12 @@ from arcas.storage.adsorption_traj_repository import (
 )
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
+from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.energy_force.preparation import (
     build_energy_force_comparison_structures,
     build_vasp_task_rows,
 )
-from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
-from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.for_nurion.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
@@ -27,8 +27,6 @@ from arcas.workflows.tower_vasp.for_nurion.task_queue import (
 from arcas.workflows.tower_vasp.single_point import (
     create_tower_vasp_single_point_bundle,
 )
-import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
-import arcas.workflows.tower_vasp.single_point as single_point_module
 
 
 def _frame() -> ReconstructedAdsorptionFrame:
@@ -357,9 +355,7 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     monkeypatch.setattr(
         tower_vasp_worker,
         "run_vasp_single_point",
-        lambda _command, directory, **_kwargs: _fake_successful_vasp_process(
-            directory
-        ),
+        lambda _command, directory, **_kwargs: _fake_successful_vasp_process(directory),
     )
     monkeypatch.setattr(
         tower_vasp_worker,
@@ -422,8 +418,107 @@ def test_worker_routes_gamma_only_inputs_to_the_gamma_binary() -> None:
     standard = tower_vasp_worker._vasp_binary_variant(_input_record(False))
     assert (gamma, standard) == ("gamma", "standard")
     assert tower_vasp_worker._vasp_command(snapshot, 4, gamma) == (
-        "/usr/bin/env", "-np", "4", "/opt/vasp/vasp_gam"
+        "/usr/bin/env",
+        "-np",
+        "4",
+        "/opt/vasp/vasp_gam",
     )
-    assert tower_vasp_worker._vasp_command(snapshot, 4, standard)[-1] == "/opt/vasp/vasp_std"
+    assert (
+        tower_vasp_worker._vasp_command(snapshot, 4, standard)[-1]
+        == "/opt/vasp/vasp_std"
+    )
     with pytest.raises(ValueError, match="variant 'ncl'"):
         tower_vasp_worker._vasp_command(snapshot, 4, "ncl")
+
+
+def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "load_campaign_runtime_snapshot",
+        lambda root: {"arcas_source_directory": str(tmp_path / "source")},
+    )
+    monkeypatch.setattr(
+        tower_vasp_worker, "verify_arcas_source_snapshot", lambda path: {}
+    )
+    import arcas.workflows.tower_vasp.neb as native
+    from arcas.config.loader import default_config_path
+
+    config = TowerVaspConfig.from_yaml_paths(
+        campaign_config_path=default_config_path("workflows/tower_vasp/neb.yaml")
+    )
+    expected = {"pbs_job_id": "51.server", "mpi_ranks": 64}
+    monkeypatch.setenv("PBS_JOBID", "51.server")
+    monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
+    monkeypatch.setenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", "1234.5")
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "_execution_provenance",
+        lambda worker, ranks: expected if (worker, ranks) == ("w", 64) else None,
+    )
+    observed = {}
+
+    def capture(*args, **kwargs):
+        observed.update(args=args, **kwargs)
+        return {"completed": 1}
+
+    monkeypatch.setattr(native, "run_neb_worker", capture)
+    result = tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
+    assert result == {"completed": 1}
+    assert observed["args"] == (tmp_path, "w", config)
+    assert observed["execution_provenance"] == expected
+    assert observed["worker_deadline_epoch_s"] == 1234.5
+
+
+def test_native_worker_requires_actual_pbs_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "load_campaign_runtime_snapshot",
+        lambda root: {"arcas_source_directory": str(tmp_path / "source")},
+    )
+    monkeypatch.setattr(
+        tower_vasp_worker, "verify_arcas_source_snapshot", lambda path: {}
+    )
+    from arcas.config.loader import default_config_path
+
+    config = TowerVaspConfig.from_yaml_paths(
+        campaign_config_path=default_config_path("workflows/tower_vasp/neb.yaml")
+    )
+    monkeypatch.delenv("PBS_JOBID", raising=False)
+    monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
+    with pytest.raises(RuntimeError, match="PBS allocation"):
+        tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
+    monkeypatch.setenv("PBS_JOBID", "51.server")
+    monkeypatch.delenv("ARCAS_TOWER_VASP_MPI_RANKS", raising=False)
+    with pytest.raises(RuntimeError, match="integer ARCAS_TOWER_VASP_MPI_RANKS"):
+        tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
+
+
+def test_native_worker_verifies_snapshot_before_native_dispatch(tmp_path, monkeypatch):
+    """native early return으로 snapshot 변조 검사가 생략되는 회귀를 막는다."""
+    import arcas.workflows.tower_vasp.neb as native
+    from arcas.config.loader import default_config_path
+
+    config = TowerVaspConfig.from_yaml_paths(
+        campaign_config_path=default_config_path("workflows/tower_vasp/neb.yaml")
+    )
+    source = str(tmp_path / "pinned-source")
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "load_campaign_runtime_snapshot",
+        lambda root: {"arcas_source_directory": source},
+    )
+    called = []
+
+    def reject(path):
+        called.append(path)
+        raise ValueError("source snapshot changed")
+
+    monkeypatch.setattr(tower_vasp_worker, "verify_arcas_source_snapshot", reject)
+    monkeypatch.setattr(
+        native,
+        "run_neb_worker",
+        lambda *args, **kwargs: pytest.fail("changed source reached native worker"),
+    )
+    with pytest.raises(ValueError, match="source snapshot changed"):
+        tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
+    assert called == [source]

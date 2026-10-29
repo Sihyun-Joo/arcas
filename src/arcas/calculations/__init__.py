@@ -28,9 +28,9 @@ from arcas.calculations.batch_profiles import (
     ExecutionBatchProfileRegistry,
 )
 from arcas.calculations.calculation_config import (
+    CalculationConfig,
     ExecutionConfig,
     RelaxationConfig,
-    CalculationConfig,
     SinglePointConfig,
 )
 from arcas.calculations.calculation_identifiers import (
@@ -77,3 +77,8 @@ __all__ = [
     "resolve_model_artifact",
     "resolve_mobility_mask",
 ]
+
+from arcas.calculations.neb.configuration import NEBConfig, NEBStageConfig
+from arcas.calculations.neb.results import NEBCheckpoint, NEBResult, NEBSnapshot
+
+__all__ += ["NEBConfig", "NEBStageConfig", "NEBResult", "NEBSnapshot", "NEBCheckpoint"]
