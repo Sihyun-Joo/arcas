@@ -450,7 +450,7 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
             site="nurion",
             kind="pbs",
             runtime={"potcar_root_environment_variable": "TEST_POTCAR_ROOT"},
-            queues={"q": {"enabled": True, "runtime": queue_runtime}},
+            queues={"q": {"enabled": True, "cpus_per_rank": 1, "runtime": queue_runtime}},
             controller={"queue_priority": ["q"]},
             queue_runtime=lambda name: queue_runtime,
         ),

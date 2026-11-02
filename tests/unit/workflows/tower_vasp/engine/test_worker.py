@@ -429,6 +429,26 @@ def test_worker_routes_gamma_only_inputs_to_the_gamma_binary() -> None:
     )
     with pytest.raises(ValueError, match="variant 'ncl'"):
         tower_vasp_worker._vasp_command(snapshot, 4, "ncl")
+    # Slurm srun -c 용 {cpus_per_rank} token은 snapshot 값으로 치환되고, 값이 없으면 오류다.
+    slurm = {
+        **snapshot,
+        "mpi_arguments": [
+            "-n",
+            "{mpi_ranks}",
+            "-c",
+            "{cpus_per_rank}",
+            "{vasp_binary}",
+        ],
+    }
+    with pytest.raises(ValueError, match="cpus_per_rank"):
+        tower_vasp_worker._vasp_command(slurm, 8, standard)
+    assert tower_vasp_worker._vasp_command({**slurm, "cpus_per_rank": 72}, 8, standard)[
+        1:4
+    ] == ("-n", "8", "-c")
+    assert (
+        tower_vasp_worker._vasp_command({**slurm, "cpus_per_rank": 72}, 8, standard)[4]
+        == "72"
+    )
 
 
 def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatch):

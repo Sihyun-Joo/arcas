@@ -132,6 +132,8 @@ def _resolved_queue_runtime(hpc: HpcConfig, queue_name: str) -> dict[str, Any]:
         "mpi_launcher_sha256": file_sha256(launcher),
         "mpi_arguments": list(runtime["mpi_arguments"]),
         "shell_prelude": list(runtime["shell_prelude"]),
+        # {cpus_per_rank} token 값 (Slurm srun -c). queue 자원 키에서 가져와 snapshot에 고정한다.
+        "cpus_per_rank": int(hpc.queues[queue_name]["cpus_per_rank"]),
         # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
         "vasp_binaries": _resolved_vasp_binaries(
             runtime["vasp_binary_environment_variables"]

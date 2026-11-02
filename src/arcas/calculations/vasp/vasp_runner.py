@@ -357,6 +357,16 @@ def vasp_command(
     if not isinstance(arguments, list) or not arguments:
         raise ValueError("runtime snapshot requires mpi_arguments token list")
     replacements = {"{mpi_ranks}": str(mpi_ranks), "{vasp_binary}": binary}
+    # {cpus_per_rank}는 Slurm `srun -c`용 선택 token이다. 값은 queue runtime(snapshot의
+    # queues.<name>.cpus_per_rank)이 주며, token을 썼는데 값이 없으면 추정하지 않고 오류다.
+    if "{cpus_per_rank}" in [str(token) for token in arguments]:
+        cpus_per_rank = runtime_snapshot.get("cpus_per_rank")
+        if isinstance(cpus_per_rank, bool) or not isinstance(cpus_per_rank, int):
+            raise ValueError(
+                "runtime mpi_arguments use {cpus_per_rank} but the snapshot has no "
+                "integer cpus_per_rank"
+            )
+        replacements["{cpus_per_rank}"] = str(cpus_per_rank)
     tokens = (
         launcher,
         *(replacements.get(str(token), str(token)) for token in arguments),
