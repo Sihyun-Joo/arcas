@@ -418,3 +418,9 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
   GPU 사용자 한도 5를 채우자(filler job) 다음 worker 1202597을 `5thEx_cpu`로 보냈다 — **두 queue 동시 분배 확인**.
   CPU VTST probe(1201853/1201855)는 01:21에 완료, std·gam ordinary/climbing rc=0, raw force 확인.
   manifest schema 2: `02_assets/hangang_vtst_capability_manifest(261103).yaml` (5thEx + 5thEx_cpu).
+- 2026-11-03 pilot v3 완료(`status: complete`): controller handoff 3회(1202497→1202570→1202606→1202676), scancel 복구 후
+  band warm-start로 ordinary 재개(checkpoint commit step 10), finalize까지 도달. 물리 결과는 v2와 같이
+  `ordinary_invalid`(장난감 계). pilot v4는 두 queue 분배 확인 후 controller를 취소했다(수정 전 코드의
+  ready_count 과다 제출 — `b94fae7`에서 수정). CPU worker 1202597은 대기열에 남겨 x86 실행을 확인한다.
+- Phase 3 합격 기준(§7) 충족: 두 queue 분배·강제 중단 복구·handoff·새 provenance 열·`mpi_cleanup` 증거(cgroup 기반).
+  Phase 4(운영 campaign)는 사용자가 `feat/hangang-slurm`을 검토·병합한 뒤 endpoint manifest로 시작한다.
