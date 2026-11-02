@@ -621,8 +621,8 @@ def resume_tower_vasp_campaign(
         make_tower_vasp_job_name,
         select_controller_queue,
     )
-    from arcas.workflows.tower_vasp.for_nurion.pbs import query_pbs_jobs
     from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
+    from arcas.workflows.tower_vasp.for_nurion.pbs import query_pbs_jobs
 
     if expired_claim_action not in {"retry", "fail"}:
         raise ValueError("expired_claim_action must be 'retry' or 'fail'")

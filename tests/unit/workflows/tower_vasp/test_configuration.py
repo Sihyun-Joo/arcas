@@ -574,9 +574,9 @@ def test_native_neb_root_uses_neutral_geometry_and_dedicated_runtime(tmp_path):
     assert config.hpc.neb["resources"]["NCORE"] == 4
     assert config.hpc.neb["maximum_active_band_jobs"] == 1
     assert config.hpc.to_dict()["schema_version"] == 6
-    assert {
-        name for name, queue in config.hpc.queues.items() if queue["enabled"]
-    } == {"flat"}
+    assert {name for name, queue in config.hpc.queues.items() if queue["enabled"]} == {
+        "flat"
+    }
     with pytest.raises(TypeError):
         config.neb.document["calculation"]["surface_relaxation"]["enabled"] = True
     assert config.neb.resolve("inputs/IS.traj") == tmp_path / "inputs/IS.traj"

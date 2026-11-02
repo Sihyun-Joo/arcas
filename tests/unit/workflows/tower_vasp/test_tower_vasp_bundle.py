@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import arcas.workflows.tower_vasp.bundle as tower_vasp_bundle
 from arcas.storage.atomic_documents import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
@@ -16,7 +17,6 @@ from arcas.workflows.tower_vasp.bundle import (
     verify_arcas_source_snapshot,
     verify_tower_vasp_bundle,
 )
-import arcas.workflows.tower_vasp.bundle as tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 

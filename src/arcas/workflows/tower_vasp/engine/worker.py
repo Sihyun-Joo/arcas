@@ -393,9 +393,7 @@ def _run_claimed_task(
                 ),
                 work_directory,
                 timeout_s=effective_timeout,
-                poll_interval_s=float(
-                    config.hpc.worker["process_polling_interval_s"]
-                ),
+                poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
                 termination_grace_s=float(
                     config.hpc.worker["process_termination_grace_s"]
                 ),
@@ -596,9 +594,7 @@ def run_tower_vasp_worker(
     deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
     deadline = None if deadline_text is None else float(deadline_text)
     maximum_tasks = int(tower_config.hpc.worker["maximum_tasks_per_worker"])
-    minimum_remaining = float(
-        tower_config.hpc.worker["minimum_remaining_walltime_s"]
-    )
+    minimum_remaining = float(tower_config.hpc.worker["minimum_remaining_walltime_s"])
     maximum_calculation_attempts = int(
         tower_config.hpc.worker["maximum_calculation_attempts"]
     )
@@ -678,14 +674,10 @@ def run_tower_vasp_worker(
             )
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)
             if bool(
-                tower_config.hpc.artifacts[
-                    "delete_failed_work_directory_after_audit"
-                ]
+                tower_config.hpc.artifacts["delete_failed_work_directory_after_audit"]
             ):
                 shutil.rmtree(task_work_directory, ignore_errors=False)
-            elif bool(
-                tower_config.hpc.artifacts["delete_failed_stdout_after_audit"]
-            ):
+            elif bool(tower_config.hpc.artifacts["delete_failed_stdout_after_audit"]):
                 (
                     task_work_directory
                     / f"attempt-{reference.attempt:02d}"

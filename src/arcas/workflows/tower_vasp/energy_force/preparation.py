@@ -32,16 +32,15 @@ from arcas.workflows.tower_vasp.bundle import (
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
 )
+from arcas.workflows.tower_vasp.configuration import (
+    EnergyForceVaspBundleConfig,
+    TowerVaspConfig,
+)
 from arcas.workflows.tower_vasp.energy_force.frame_sampling import (
     order_frame_rows,
     select_frame_rows_by_group,
     select_frame_rows_by_ids,
 )
-from arcas.workflows.tower_vasp.configuration import (
-    EnergyForceVaspBundleConfig,
-    TowerVaspConfig,
-)
-
 
 ENERGY_FORCE_VALIDATION_CASE_ID = "energy-force-validation"
 
@@ -70,7 +69,9 @@ def _source_input_paths(config: TowerVaspConfig) -> tuple[Path, ...]:
     resolved = tuple(Path(path).expanduser().resolve() for path in files)
     missing = [str(path) for path in resolved if not path.is_file()]
     if missing:
-        raise FileNotFoundError(f"Tower VASP source fingerprint inputs are missing: {missing}")
+        raise FileNotFoundError(
+            f"Tower VASP source fingerprint inputs are missing: {missing}"
+        )
     return tuple(dict.fromkeys(resolved))
 
 
@@ -243,10 +244,18 @@ def build_sevennet_result_rows(
 
     rows: list[dict[str, Any]] = []
     for result in results:
-        if result.calculation_id is None or result.run_id is None or result.structure_id is None:
-            raise ValueError("Tower VASP SevenNet result requires calculation/run/structure IDs")
+        if (
+            result.calculation_id is None
+            or result.run_id is None
+            or result.structure_id is None
+        ):
+            raise ValueError(
+                "Tower VASP SevenNet result requires calculation/run/structure IDs"
+            )
         if result.forces_eV_A is None or result.mobility_mask is None:
-            raise ValueError("Tower VASP SevenNet result requires full forces and mobility mask")
+            raise ValueError(
+                "Tower VASP SevenNet result requires full forces and mobility mask"
+            )
         rows.append(
             {
                 "campaign_id": campaign_id,
@@ -286,7 +295,9 @@ def build_vasp_task_rows(
 ):
     """comparison structure마다 VASP static task/run ID와 정확한 input part를 고정한다."""
 
-    selected_campaign_id = config.energy_force.campaign_id if campaign_id is None else campaign_id
+    selected_campaign_id = (
+        config.energy_force.campaign_id if campaign_id is None else campaign_id
+    )
     if not selected_campaign_id:
         raise ValueError("VASP task campaign_id cannot be empty")
     rows = []
@@ -451,7 +462,9 @@ def _reference_pool_input_hashes(reference_pool_directory: Path) -> dict[str, st
     unique_paths = tuple(dict.fromkeys(path.resolve() for path in paths))
     missing = [str(path) for path in unique_paths if not path.is_file()]
     if missing:
-        raise FileNotFoundError(f"ReferencePool provenance inputs are missing: {missing}")
+        raise FileNotFoundError(
+            f"ReferencePool provenance inputs are missing: {missing}"
+        )
     return {
         path.relative_to(reference_pool_directory).as_posix(): file_sha256(path)
         for path in unique_paths
@@ -476,7 +489,9 @@ def _validate_reference_pool(
     if manifest.get("validation_type") != "energy_force_reference_pool":
         raise ValueError("input directory is not an energy-force ReferencePool")
     if manifest.get("status") not in {"prepared", "complete"}:
-        raise ValueError(f"ReferencePool has unsupported status: {manifest.get('status')!r}")
+        raise ValueError(
+            f"ReferencePool has unsupported status: {manifest.get('status')!r}"
+        )
     # 검사 루프는 공유 컬럼만 사용하므로 pool 종류가 달라도 하나다. 그룹 컬럼과 manifest
     # 개수 키만 출처에 따라 다르다 (HEC 계획서 §4.3 분기 2).
     is_structure_db = repository.structure_source == "structure_db"
@@ -514,9 +529,7 @@ def _validate_reference_pool(
         set(bundle_config.datapoints_per_group).difference(available)
     )
     if missing_groups:
-        raise ValueError(
-            f"ReferencePool lacks requested groups: {missing_groups}"
-        )
+        raise ValueError(f"ReferencePool lacks requested groups: {missing_groups}")
     too_large = {
         label: count
         for label, count in bundle_config.datapoints_per_group.items()
@@ -539,7 +552,11 @@ def _validate_reference_pool(
             raise ValueError(f"ReferencePool natoms mismatch for {frame_id}")
         if not bool(frame["primary_parity_included"]):
             raise ValueError(f"ReferencePool contains a non-primary frame: {frame_id}")
-        if tuple(bool(value) for value in frame["comparison_pbc"]) != (True, True, True):
+        if tuple(bool(value) for value in frame["comparison_pbc"]) != (
+            True,
+            True,
+            True,
+        ):
             raise ValueError(f"ReferencePool comparison PBC is not TTT: {frame_id}")
         positions = np.asarray(frame["comparison_positions_A"], dtype=float)
         cell = np.asarray(frame["comparison_cell_A"], dtype=float)
@@ -748,12 +765,14 @@ def create_energy_force_vasp_bundle(
     group_column = (
         "source_label" if campaign_structure_source == "structure_db" else "adsorbate"
     )
-    selected_frames, selected_results, task_rows, prepared_frame_parts = _selected_bundle_rows(
-        frame_rows,
-        result_rows,
-        bundle_config,
-        source_tower_config,
-        group_column=group_column,
+    selected_frames, selected_results, task_rows, prepared_frame_parts = (
+        _selected_bundle_rows(
+            frame_rows,
+            result_rows,
+            bundle_config,
+            source_tower_config,
+            group_column=group_column,
+        )
     )
 
     bundle_config.local_run_directory.mkdir(parents=True, exist_ok=True)
@@ -794,14 +813,10 @@ def create_energy_force_vasp_bundle(
         runtime_tower_config = TowerVaspConfig.from_yaml_paths(
             energy_force_config_path=staged_campaign / "configs/energy_force.yaml",
             hpc_config_path=staged_campaign / "configs/hpc_template.yaml",
-            vasp_protocol_config_path=(
-                staged_campaign / "configs/vasp_protocol.yaml"
-            ),
+            vasp_protocol_config_path=(staged_campaign / "configs/vasp_protocol.yaml"),
             calculation_config_path=staged_campaign / "configs/execution.yaml",
             anomaly_config_path=staged_campaign / "configs/anomalies.yaml",
-            method_registry_path=(
-                staged_campaign / "configs/calculation_methods.yaml"
-            ),
+            method_registry_path=(staged_campaign / "configs/calculation_methods.yaml"),
             batch_profile_path=(
                 staged_campaign / "configs/execution_batch_profiles.yaml"
             ),
@@ -815,9 +830,7 @@ def create_energy_force_vasp_bundle(
         selected_counts = Counter(str(row[group_column]) for row in selected_frames)
         producer_git = pool_manifest.get("git")
         producer_commit = (
-            producer_git.get("commit")
-            if isinstance(producer_git, Mapping)
-            else None
+            producer_git.get("commit") if isinstance(producer_git, Mapping) else None
         )
         arcas_source = {
             **git,
@@ -832,26 +845,19 @@ def create_energy_force_vasp_bundle(
             staged_campaign / "provenance/reference_pool.yaml",
             {
                 "schema_version": 1,
-                "reference_pool_directory": str(
-                    bundle_config.reference_pool_directory
-                ),
+                "reference_pool_directory": str(bundle_config.reference_pool_directory),
                 "manifest_sha256": file_sha256(
                     bundle_config.reference_pool_directory / "manifest.yaml"
                 ),
                 "producer_arcas_commit": producer_commit,
-                "producer_source_tree_sha256": pool_manifest[
-                    "source_tree_sha256"
-                ],
+                "producer_source_tree_sha256": pool_manifest["source_tree_sha256"],
                 "producer_identity_status": (
                     "git_commit_recorded"
                     if producer_commit
                     else "legacy_source_tree_hash_only"
                 ),
                 "model_artifact_ids": sorted(
-                    {
-                        str(row["model_artifact_id"])
-                        for row in result_rows
-                    }
+                    {str(row["model_artifact_id"]) for row in result_rows}
                 ),
             },
             replace_existing=False,
@@ -882,9 +888,7 @@ def create_energy_force_vasp_bundle(
                 ),
                 "vasp_method_id": runtime_tower_config.vasp_protocol.method_id,
                 "vasp_protocol_id": runtime_tower_config.vasp_protocol.protocol_id,
-                "source_pbc": list(
-                    runtime_tower_config.energy_force.source_pbc
-                ),
+                "source_pbc": list(runtime_tower_config.energy_force.source_pbc),
                 "comparison_pbc": list(
                     runtime_tower_config.energy_force.comparison_pbc
                 ),
@@ -909,9 +913,7 @@ def create_energy_force_vasp_bundle(
                     bundle_config.datapoints_per_group
                 ),
                 "selected_datapoints_per_group": dict(selected_counts),
-                "selected_frame_ids_sha256": text_sha256(
-                    "\n".join(selected_ids)
-                ),
+                "selected_frame_ids_sha256": text_sha256("\n".join(selected_ids)),
             },
             "counts": {
                 "prepared_frames": len(selected_frames),
@@ -923,9 +925,7 @@ def create_energy_force_vasp_bundle(
                 "manifest_sha256": file_sha256(
                     bundle_config.reference_pool_directory / "manifest.yaml"
                 ),
-                "producer_source_tree_sha256": pool_manifest[
-                    "source_tree_sha256"
-                ],
+                "producer_source_tree_sha256": pool_manifest["source_tree_sha256"],
             },
             "arcas_source": arcas_source,
         }
@@ -941,9 +941,7 @@ def create_energy_force_vasp_bundle(
             ending_source_hash != starting_source_hash
             or ending_entries != source_entries
         ):
-            raise RuntimeError(
-                "ARCAS source changed during VASP bundle creation"
-            )
+            raise RuntimeError("ARCAS source changed during VASP bundle creation")
 
         create_tower_vasp_bundle(
             staged_campaign,

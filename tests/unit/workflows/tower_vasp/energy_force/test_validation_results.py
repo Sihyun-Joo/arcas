@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import shutil
 
-import numpy as np
 import yaml
 
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
@@ -233,7 +232,11 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     assert pair["vasp_e0_per_atom_eV"] == -5.0
     assert pair["energy_per_atom_error_sevennet_minus_vasp_e0_eV"] == 0.5
     metrics = repository.read_energy_force_metrics().to_pylist()
-    per_atom_mae = next(row for row in metrics if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all")
+    per_atom_mae = next(
+        row
+        for row in metrics
+        if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all"
+    )
     assert per_atom_mae["value"] == 0.5
     assert per_atom_mae["unit"] == "eV/atom"
     force_component_mae = next(

@@ -32,7 +32,6 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
     write_energy_force_parity_plots,
 )
 
-
 _ENERGY_COLUMNS = (
     "campaign_id",
     "frame_id",
@@ -149,9 +148,7 @@ def _validated_primary_pairs(
             raise ValueError(f"pair {row['frame_id']} has inconsistent atom metadata")
         if not (sevennet.size == vasp.size == error.size == 3 * natoms):
             raise ValueError(f"pair {row['frame_id']} has inconsistent force lengths")
-        if not all(
-            np.isfinite(values).all() for values in (sevennet, vasp, error)
-        ):
+        if not all(np.isfinite(values).all() for values in (sevennet, vasp, error)):
             raise ValueError(f"pair {row['frame_id']} has non-finite forces")
         if not np.array_equal(error, sevennet - vasp):
             raise ValueError(f"pair {row['frame_id']} has inconsistent force errors")
@@ -257,8 +254,8 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
 
     config = EnergyForceSubsetConfig.from_yaml(config_path)
     verify_tower_vasp_bundle(config.result_directory, allow_runtime_files=True)
-    campaign_id, direction_threshold, report_config, manifest = (
-        _source_result_settings(config.result_directory)
+    campaign_id, direction_threshold, report_config, manifest = _source_result_settings(
+        config.result_directory
     )
     primary_pairs = _validated_primary_pairs(config.result_directory, campaign_id)
     selected = select_frame_rows_by_group(
@@ -284,9 +281,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
 
     output = config.output_directory
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(
-        tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent)
-    )
+    temporary = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
     try:
         tables = temporary / "tables"
         reports = temporary / "reports"
@@ -307,12 +302,8 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
             metrics,
             reports,
             report_config,
-            energy_per_atom_axis_limits_eV=(
-                config.energy_per_atom_axis_limits_eV
-            ),
-            force_component_axis_limits_eV_A=(
-                config.force_component_axis_limits_eV_A
-            ),
+            energy_per_atom_axis_limits_eV=(config.energy_per_atom_axis_limits_eV),
+            force_component_axis_limits_eV_A=(config.force_component_axis_limits_eV_A),
             metrics_reference="../tables/metrics.csv",
         )
 
@@ -322,8 +313,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
             for group_label in sorted(config.structures_per_group)
         }
         pair_path = (
-            config.result_directory
-            / "results/energy_force_pairs/part-finalize.parquet"
+            config.result_directory / "results/energy_force_pairs/part-finalize.parquet"
         )
         if not pair_path.is_file():
             raise FileNotFoundError(pair_path)
@@ -339,9 +329,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
                 "selection": {
                     "random_seed": config.random_seed,
                     "structures_per_group": selected_counts,
-                    "frame_ids_sha256": text_sha256(
-                        "\n".join(selected_frame_ids)
-                    ),
+                    "frame_ids_sha256": text_sha256("\n".join(selected_frame_ids)),
                 },
                 "counts": {
                     "energy_structure_count": energy_row_count,

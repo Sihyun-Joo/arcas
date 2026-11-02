@@ -6,6 +6,7 @@ import numpy as np
 import yaml
 from ase import Atoms
 
+import arcas.workflows.tower_vasp.energy_force.preparation as energy_force_run
 from arcas.calculations.calculation_identifiers import (
     CalculationPurpose,
     CalculationTask,
@@ -15,13 +16,12 @@ from arcas.calculations.calculation_identifiers import (
 from arcas.calculations.calculation_results import RunStatus, SinglePointResult
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
-from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.storage.fingerprints import atoms_fingerprint
 from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
 )
+from arcas.storage.fingerprints import atoms_fingerprint
+from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
-import arcas.workflows.tower_vasp.energy_force.preparation as energy_force_run
 from arcas.workflows.tower_vasp.bundle import extract_tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
@@ -102,8 +102,9 @@ def _selected_frame() -> ReconstructedAdsorptionFrame:
     )
 
 
-
-def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, monkeypatch) -> None:
+def test_create_bundle_reuses_reference_pool_without_recalculating(
+    tmp_path, monkeypatch
+) -> None:
     """고정 SevenNet pool의 부분집합만 골라 Git 기반 VASP bundle을 만든다."""
 
     config = TowerVaspConfig.from_yaml_paths()
@@ -217,9 +218,7 @@ def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, mon
         },
     )
 
-    bundle = energy_force_run.create_energy_force_vasp_bundle(
-        config_path=config_path
-    )
+    bundle = energy_force_run.create_energy_force_vasp_bundle(config_path=config_path)
     campaign = tmp_path / "runs/energy-force-pilot-test"
     assert bundle == tmp_path / "outgoing/energy-force-pilot-test.tgz"
     assert file_sha256(pool / "manifest.yaml") == original_pool_manifest_hash

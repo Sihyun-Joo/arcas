@@ -23,6 +23,7 @@ from arcas.workflows.tower_vasp.configuration import (
     load_campaign_runtime_snapshot,
     pbs_walltime_seconds,
 )
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 from arcas.workflows.tower_vasp.for_nurion.pbs import (
     job_dead,
     query_pbs_jobs,
@@ -30,7 +31,6 @@ from arcas.workflows.tower_vasp.for_nurion.pbs import (
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 
 def _write_recovered_claim_failures(
@@ -385,9 +385,7 @@ def _submit_next_controller(
         hpc_config_path=str(runtime["hpc_config_path"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
-        walltime_seconds=pbs_walltime_seconds(
-            str(config.hpc.controller["walltime"])
-        ),
+        walltime_seconds=pbs_walltime_seconds(str(config.hpc.controller["walltime"])),
         automatic_restart_count=automatic_restart_count,
     )
     return submit_pbs_job(str(runtime["qsub_executable"]), script)

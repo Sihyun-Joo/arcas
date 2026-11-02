@@ -1223,18 +1223,12 @@ def _run_task(
             work,
             timeout_s=timeout,
             poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
-            termination_grace_s=float(
-                config.hpc.worker["process_termination_grace_s"]
-            ),
+            termination_grace_s=float(config.hpc.worker["process_termination_grace_s"]),
             stdout_maximum_bytes=int(
                 config.hpc.artifacts["maximum_retained_stdout_bytes"]
             ),
-            stdout_head_bytes=int(
-                config.hpc.artifacts["retained_stdout_head_bytes"]
-            ),
-            stdout_tail_bytes=int(
-                config.hpc.artifacts["retained_stdout_tail_bytes"]
-            ),
+            stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
+            stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
             progress_callback=observe_endpoint,
         )
         observe_endpoint(terminal=True)
@@ -1371,9 +1365,7 @@ def _run_task(
                 vasp_command(runtime, mpi_ranks, variant),
                 work,
                 timeout_s=timeout,
-                poll_interval_s=float(
-                    config.hpc.worker["process_polling_interval_s"]
-                ),
+                poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
                 termination_grace_s=float(
                     config.hpc.worker["process_termination_grace_s"]
                 ),
@@ -1644,9 +1636,7 @@ def _run_task(
         timeout_s=timeout,
         poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
         termination_grace_s=float(config.hpc.worker["process_termination_grace_s"]),
-        stdout_maximum_bytes=int(
-            config.hpc.artifacts["maximum_retained_stdout_bytes"]
-        ),
+        stdout_maximum_bytes=int(config.hpc.artifacts["maximum_retained_stdout_bytes"]),
         stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
         stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
         progress_callback=observe,

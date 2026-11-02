@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from ase import Atoms
 import pyarrow as pa
 import pytest
+from ase import Atoms
 
+import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import (
@@ -23,7 +24,6 @@ from arcas.workflows.tower_vasp.single_point import (
     create_tower_vasp_single_point_bundle,
     finalize_tower_vasp_single_point_campaign,
 )
-import arcas.workflows.tower_vasp.single_point as single_point_module
 
 
 @pytest.mark.parametrize(

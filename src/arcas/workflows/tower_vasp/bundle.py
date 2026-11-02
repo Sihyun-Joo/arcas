@@ -812,9 +812,7 @@ def extract_tower_vasp_bundle(
             if tuple(path.parts[-2:]) == ("configs", "hpc_template.yaml")
         ]
         if len(template_members) != 1:
-            raise ValueError(
-                "archive requires exactly one configs/hpc_template.yaml"
-            )
+            raise ValueError("archive requires exactly one configs/hpc_template.yaml")
         try:
             if bundle_validation is None:
                 template_member = template_members[0]

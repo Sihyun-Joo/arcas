@@ -5,8 +5,8 @@ import shutil
 import pytest
 import yaml
 
-import arcas.workflows.tower_vasp.for_nurion.pbs as tower_vasp_pbs
 import arcas.workflows.tower_vasp.engine.submission as energy_force_run
+import arcas.workflows.tower_vasp.for_nurion.pbs as tower_vasp_pbs
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository

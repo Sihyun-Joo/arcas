@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 import pyarrow as pa
@@ -32,7 +32,6 @@ from arcas.workflows.tower_vasp.bundle import (
     verify_tower_vasp_bundle,
 )
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-
 
 _SINGLE_POINT_CASE_ID = "vasp-single-point"
 
@@ -66,7 +65,9 @@ def _prepared_structure(
     source_pbc = tuple(bool(value) for value in source_atoms.pbc)
     source_atoms.set_pbc((True, True, True))
     if not source_atoms.has("atom_index"):
-        source_atoms.new_array("atom_index", np.arange(len(source_atoms), dtype=np.int32))
+        source_atoms.new_array(
+            "atom_index", np.arange(len(source_atoms), dtype=np.int32)
+        )
     candidate = AtomicStructure(
         source_atoms,
         structure_id=structure.structure_id,
@@ -162,7 +163,9 @@ def _copy_context_files(
             or "." in relative.parts
             or logical_name in hashes
         ):
-            raise ValueError(f"unsafe or duplicate context logical name: {logical_name!r}")
+            raise ValueError(
+                f"unsafe or duplicate context logical name: {logical_name!r}"
+            )
         source = Path(value).expanduser().resolve()
         if not source.is_file():
             raise FileNotFoundError(source)
@@ -189,9 +192,7 @@ def _source_tree_sha256(repository: Path) -> str:
         capture_output=True,
     )
     paths = tuple(
-        Path(value.decode("utf-8"))
-        for value in completed.stdout.split(b"\0")
-        if value
+        Path(value.decode("utf-8")) for value in completed.stdout.split(b"\0") if value
     )
     if not paths:
         raise RuntimeError("Git has no tracked src/arcas files")
@@ -395,7 +396,9 @@ def _normalized_result_rows(
             task_by_id[task_id],
             campaign_id=campaign_id,
         )
-        if task_id not in failures or int(row["attempt"]) > int(failures[task_id]["attempt"]):
+        if task_id not in failures or int(row["attempt"]) > int(
+            failures[task_id]["attempt"]
+        ):
             failures[task_id] = row
     rows = []
     for task in sorted(tasks, key=lambda item: str(item["frame_id"])):
@@ -483,12 +486,13 @@ def _validate_normalized_result_table(
         raise ValueError("generic task frame IDs and prepared structure IDs differ")
     rows = table.to_pylist()
     result_ids = [str(row["structure_id"]) for row in rows]
-    if len(result_ids) != len(set(result_ids)) or set(result_ids) != set(expected_natoms):
+    if len(result_ids) != len(set(result_ids)) or set(result_ids) != set(
+        expected_natoms
+    ):
         raise ValueError("normalized results and prepared structure IDs differ")
     result_task_ids = [str(row["task_id"]) for row in rows]
-    if (
-        len(result_task_ids) != len(set(result_task_ids))
-        or set(result_task_ids) != set(task_by_id)
+    if len(result_task_ids) != len(set(result_task_ids)) or set(result_task_ids) != set(
+        task_by_id
     ):
         raise ValueError("normalized result task IDs and input task IDs differ")
     counts = {"done": 0, "failed": 0, "total": len(rows)}
@@ -509,7 +513,10 @@ def _validate_normalized_result_table(
         counts[status] += 1
         energy_values = (row["vasp_e0_eV"], row["vasp_free_energy_eV"])
         if status == "done":
-            if any(value is None for value in energy_values) or row["forces_eV_A"] is None:
+            if (
+                any(value is None for value in energy_values)
+                or row["forces_eV_A"] is None
+            ):
                 raise ValueError("done normalized result is missing energy or forces")
             if len(row["forces_eV_A"]) != 3 * expected_natoms[structure_id]:
                 raise ValueError("done normalized force count differs from atom count")
@@ -537,9 +544,7 @@ def _normalized_terminal_task_ids(
     rows = table.to_pylist()
     return {
         status: frozenset(
-            str(row["task_id"])
-            for row in rows
-            if str(row["status"]) == status
+            str(row["task_id"]) for row in rows if str(row["status"]) == status
         )
         for status in ("done", "failed")
     }
@@ -600,11 +605,15 @@ def finalize_tower_vasp_single_point_campaign(
             runtime_snapshot_sha256=file_sha256(runtime_path),
         )
         if len(rows) != counts["done"] + counts["failed"]:
-            raise ValueError("normalized result count differs from terminal queue count")
+            raise ValueError(
+                "normalized result count differs from terminal queue count"
+            )
         if sum(row["status"] == "done" for row in rows) != counts["done"]:
             raise ValueError("normalized done count differs from terminal queue count")
         if sum(row["status"] == "failed" for row in rows) != counts["failed"]:
-            raise ValueError("normalized failed count differs from terminal queue count")
+            raise ValueError(
+                "normalized failed count differs from terminal queue count"
+            )
         repository.write_single_point_results("finalize", rows)
     normalized_table = repository.read_single_point_results()
     normalized_counts = _validate_normalized_result_table(
