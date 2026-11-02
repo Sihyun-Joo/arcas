@@ -412,6 +412,7 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         if found is None:
             raise FileNotFoundError(f"scheduler command is missing: {command}")
         scheduler_paths[command] = str(_required_executable(found, command))
+    scheduler_facts = scheduler.preflight_snapshot(config.hpc, scheduler_paths)
     try:
         import matplotlib  # noqa: F401
     except ImportError as exc:
@@ -469,6 +470,7 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         "arcas_source_directory": str(source_snapshot),
         "arcas_git": arcas_git,
         "queues": queue_runtimes,
+        **scheduler_facts,
         "vasp_version_source": "each_worker_OUTCAR",
         "potcar_root": str(potcar_root),
         # scheduler 명령 경로와 sha256. adapter는 자기 명령 이름(qstat, squeue …)으로 찾는다.

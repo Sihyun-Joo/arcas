@@ -192,6 +192,43 @@ def test_sacct_terminal_record_and_cleanup_scope_gate_verified_death(tmp_path) -
     assert not job_dead(completed, "1201878", cleanup=proof, role="controller")[
         "verified_dead"
     ]
+    # proctrack/cgroup이 pin돼 있으면 종료 record 자체가 rank 소멸 근거다 (scancel된 worker 회수).
+    by_cgroup = job_dead(completed, "1201878", proctrack_type="proctrack/cgroup")
+    assert (
+        by_cgroup["verified_dead"]
+        and by_cgroup["cleanup"]["scope"] == "slurm_allocation"
+    )
+    assert by_cgroup["reason"] == "verified_allocation_shutdown_by_cgroup_proctrack"
+    assert (
+        job_dead(
+            completed, "1201878", proctrack_type="proctrack/cgroup", role="controller"
+        )["cleanup"]["scope"]
+        == "controller"
+    )
+    assert not job_dead(completed, "1201878", proctrack_type="proctrack/linuxproc")[
+        "verified_dead"
+    ]
+    assert not job_dead(
+        sacct_with("RUNNING"), "1201878", proctrack_type="proctrack/cgroup"
+    )["verified_dead"]
+
+
+def test_preflight_snapshot_pins_the_proctrack_type(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    scontrol = _executable(
+        tmp_path / "scontrol",
+        "printf 'KillWait                = 30 sec\nProctrackType           = proctrack/cgroup\n'\n",
+    )
+    hpc = SimpleNamespace(scheduler={"slurm": {"proctrack_type": "proctrack/cgroup"}})
+    assert SlurmScheduler().preflight_snapshot(hpc, {"scontrol": str(scontrol)}) == {
+        "proctrack_type": "proctrack/cgroup"
+    }
+    other = SimpleNamespace(
+        scheduler={"slurm": {"proctrack_type": "proctrack/linuxproc"}}
+    )
+    with pytest.raises(RuntimeError, match="ProctrackType"):
+        SlurmScheduler().preflight_snapshot(other, {"scontrol": str(scontrol)})
 
 
 def test_remaining_vasp_steps_ignores_housekeeping_steps(tmp_path) -> None:

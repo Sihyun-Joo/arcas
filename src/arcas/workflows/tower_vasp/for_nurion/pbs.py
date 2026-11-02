@@ -463,6 +463,12 @@ class PbsScheduler:
     def required_commands(self) -> tuple[str, ...]:
         return ("qsub", "qstat", "qdel")
 
+    def preflight_snapshot(
+        self, hpc: Any, scheduler_paths: Mapping[str, str]
+    ) -> dict[str, Any]:
+        # PBS는 allocation 종료가 MPI rank 소멸을 보장하지 않으므로 pin할 site 사실이 없다.
+        return {}
+
     def query_jobs(
         self, runtime: Mapping[str, Any], *, user: str | None = None
     ) -> tuple[dict[str, Any], ...]:

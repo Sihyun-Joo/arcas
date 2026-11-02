@@ -21,6 +21,7 @@ scheduler:
   slurm:
     comment: field=mse;appl=vasp          # cli_filter 필수 (showappl 허용값)
     submit_directory_roots: [/scratch, /appsdata]
+    proctrack_type: proctrack/cgroup      # preflight가 scontrol show config와 대조. job 종료 = rank 소멸의 근거
 runtime:
   potcar_root_environment_variable: VASP_POTCAR_PBE
   # queue runtime 기본값. 두 파티션은 아키텍처가 달라 queue마다 전부 override한다.

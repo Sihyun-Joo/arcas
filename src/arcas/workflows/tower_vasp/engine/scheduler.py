@@ -84,6 +84,15 @@ class SchedulerAdapter(Protocol):
     def required_commands(self) -> tuple[str, ...]:
         """preflight가 PATH에서 찾아 sha256을 고정할 scheduler 명령 이름."""
 
+    def preflight_snapshot(
+        self, hpc: Any, scheduler_paths: Mapping[str, str]
+    ) -> dict[str, Any]:
+        """제출 시점에 site에서 확인한 scheduler 사실을 runtime snapshot에 pin할 항목으로 돌려준다.
+
+        예: Slurm의 ``ProctrackType``. YAML이 요구한 값과 실제 설정이 다르면 오류를 내어
+        잘못된 전제로 campaign이 시작되지 않게 한다. 확인할 것이 없으면 빈 dict.
+        """
+
     def query_jobs(
         self, runtime: Mapping[str, Any], *, user: str | None = None
     ) -> tuple[dict[str, Any], ...]:

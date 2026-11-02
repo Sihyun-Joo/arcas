@@ -41,8 +41,16 @@ PREEMPTED BOOT_FAIL DEADLINE OUT_OF_MEMORY       → FINISHED
 MPI 정리 증거
 -----------
 한강은 ``ProctrackType=proctrack/cgroup``이라 ``srun`` step이 끝나면 Slurm이 step의 cgroup 안
-process를 모두 거둔다. :meth:`SlurmScheduler.mpi_cleanup_check` 는 ``squeue --steps``로 같은 job에
-VASP step이 남아 있지 않음을 확인한 뒤에만 ``scope: slurm_allocation`` 증거를 돌려준다.
+process를 모두 거두고, job이 종료 상태가 되면 allocation의 cgroup 전체가 사라진다. 그래서
+
+- worker 안에서는 :meth:`SlurmScheduler.mpi_cleanup_check` 가 ``squeue --steps``로 같은 job에
+  VASP step이 남아 있지 않음을 확인한 뒤 ``scope: slurm_allocation`` 증거를 남기고,
+- worker가 증거를 남기지 못한 채 죽었을 때(scancel, walltime)는 :func:`job_dead` 가 ``sacct`` 종료
+  record와 preflight가 pin한 ``proctrack_type == proctrack/cgroup`` 을 근거로 같은 증거를 합성한다.
+
+PBS(누리온)에서는 allocation 종료가 rank 소멸을 보장하지 않아 두 번째 경로가 없다. preflight는
+``scontrol show config``의 ``ProctrackType``이 YAML ``scheduler.slurm.proctrack_type``과 같은지 검사해
+snapshot에 pin한다(:meth:`SlurmScheduler.preflight_snapshot`).
 """
 
 from __future__ import annotations
@@ -167,18 +175,27 @@ def query_slurm_jobs(
     return tuple(normalize_slurm_job(job) for job in document["jobs"])
 
 
+#: job 종료만으로 rank 소멸을 보장하는 process tracking 방식.
+CGROUP_PROCTRACK = "proctrack/cgroup"
+
+
 def job_dead(
     sacct_executable: str | Path,
     job_id: str,
     *,
     cleanup: Mapping[str, Any] | None = None,
     role: str = "worker",
+    proctrack_type: str | None = None,
 ) -> dict[str, Any]:
-    """``sacct`` 종료 record와 별도 allocation 정리 근거가 함께 있어야 회수를 허용한다.
+    """``sacct`` 종료 record와 allocation 정리 근거가 함께 있어야 회수를 허용한다.
 
     반환값은 PBS adapter와 같은 모양이다: ``terminal``은 Slurm이 종료 상태를 기록했다는 관측,
     ``verified_dead``는 MPI rank 전체 종료까지 검증됐다는 뜻이다. ``sacct``가 job을 모르거나
     실패하면 unknown이며 재제출 근거가 아니다.
+
+    정리 근거는 둘 중 하나다: worker가 남긴 ``cleanup``(``squeue --steps`` 확인), 또는
+    ``proctrack_type``이 ``proctrack/cgroup``일 때 종료 record 자체(allocation cgroup 소멸).
+    후자는 preflight가 ``scontrol show config``로 확인해 snapshot에 pin한 값일 때만 쓴다.
     """
 
     if role not in {"worker", "controller"}:
@@ -221,13 +238,13 @@ def job_dead(
         if terminal
         else "scheduler_job_active_or_unknown",
     }
+    expected_scope = "controller" if role == "controller" else MPI_CLEANUP_SCOPE
     if (
         terminal
         and isinstance(cleanup, Mapping)
         and cleanup.get("scheduler_job_id") == job_id
         and cleanup.get("ranks_gone") is True
-        and cleanup.get("scope")
-        == ("controller" if role == "controller" else MPI_CLEANUP_SCOPE)
+        and cleanup.get("scope") == expected_scope
     ):
         return {
             **result,
@@ -236,7 +253,43 @@ def job_dead(
             "cleanup": dict(cleanup),
             "reason": "verified_allocation_shutdown",
         }
+    if terminal and proctrack_type == CGROUP_PROCTRACK:
+        synthesized = {
+            "scheduler_job_id": job_id,
+            "ranks_gone": True,
+            "scope": expected_scope,
+            "evidence": {
+                "basis": "job terminal under proctrack/cgroup",
+                "sacct_state": result["scheduler_record"]["state"],
+                "proctrack_type": proctrack_type,
+            },
+        }
+        return {
+            **result,
+            "verified_dead": True,
+            "ranks_gone": True,
+            "cleanup": synthesized,
+            "reason": "verified_allocation_shutdown_by_cgroup_proctrack",
+        }
     return result
+
+
+def read_proctrack_type(scontrol_executable: str | Path) -> str:
+    """``scontrol show config``에서 ``ProctrackType`` 값을 읽는다."""
+
+    executable = Path(scontrol_executable).expanduser().resolve()
+    if not executable.is_file():
+        raise FileNotFoundError(executable)
+    completed = subprocess.run(
+        [str(executable), "show", "config"], check=False, capture_output=True, text=True
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"scontrol show config failed: {completed.stderr.strip()}")
+    for line in completed.stdout.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "ProctrackType":
+            return value.strip()
+    raise RuntimeError("scontrol show config has no ProctrackType")
 
 
 def _parse_sbatch_job_id(stdout: str) -> str:
@@ -601,6 +654,17 @@ class SlurmScheduler:
     def required_commands(self) -> tuple[str, ...]:
         return ("sbatch", "squeue", "sacct", "scancel", "scontrol", "ssh")
 
+    def preflight_snapshot(
+        self, hpc: Any, scheduler_paths: Mapping[str, str]
+    ) -> dict[str, Any]:
+        expected = str(hpc.scheduler["slurm"]["proctrack_type"])
+        actual = read_proctrack_type(scheduler_paths["scontrol"])
+        if actual != expected:
+            raise RuntimeError(
+                f"Slurm ProctrackType is {actual!r} but the HPC YAML expects {expected!r}"
+            )
+        return {"proctrack_type": actual}
+
     def query_jobs(
         self, runtime: Mapping[str, Any], *, user: str | None = None
     ) -> tuple[dict[str, Any], ...]:
@@ -615,7 +679,11 @@ class SlurmScheduler:
         role: str = "worker",
     ) -> dict[str, Any]:
         return job_dead(
-            str(runtime["sacct_executable"]), job_id, cleanup=cleanup, role=role
+            str(runtime["sacct_executable"]),
+            job_id,
+            cleanup=cleanup,
+            role=role,
+            proctrack_type=runtime.get("proctrack_type"),
         )
 
     def submit(
@@ -735,12 +803,14 @@ class SlurmScheduler:
 
 
 __all__ = [
+    "CGROUP_PROCTRACK",
     "MPI_CLEANUP_SCOPE",
     "SlurmScheduler",
     "cancel_slurm_job",
     "job_dead",
     "normalize_slurm_job",
     "query_slurm_jobs",
+    "read_proctrack_type",
     "remaining_vasp_steps",
     "slurm_execution_provenance",
     "submit_slurm_job",

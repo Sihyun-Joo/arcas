@@ -963,7 +963,7 @@ SCHEDULER_COMMON_KEYS: frozenset[str] = frozenset(
 #: 지원하는 scheduler 종류와 ``scheduler.<kind>`` 하위 mapping의 필수 키.
 SCHEDULER_KIND_KEYS: Mapping[str, frozenset[str]] = {
     "pbs": frozenset({"account"}),
-    "slurm": frozenset({"comment", "submit_directory_roots"}),
+    "slurm": frozenset({"comment", "submit_directory_roots", "proctrack_type"}),
 }
 
 HPC_CONFIG_SCHEMA_VERSION = 7
@@ -1189,6 +1189,8 @@ class HpcConfig:
             roots = kind_values.get("submit_directory_roots")
             if not isinstance(roots, (list, tuple)) or not roots:
                 raise ValueError("Slurm submit_directory_roots must be a nonempty list")
+            if not str(kind_values.get("proctrack_type", "")).strip():
+                raise ValueError("Slurm proctrack_type cannot be empty")
         scheduler[kind] = dict(kind_values)
 
         # --- runtime 기본값 -----------------------------------------------------
