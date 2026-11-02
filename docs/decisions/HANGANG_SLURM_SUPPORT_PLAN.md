@@ -1,0 +1,360 @@
+# ARCAS 패키지 수정 최종 계획서 — 한강 Slurm 지원 + hull reference CSV
+
+- 작성일: 2026-11-02
+- 대상: 한강 `~/03_PACKAGE/01_ARCAS` (origin `github.com/Sihyun-Joo/arcas`, WSL 사본과 같은 저장소)
+- 조사 기준 Git commit: `cb22bc8` (= 현재 `main`. 2026-11-02에 `feat/neb-workflow-completion`을 fast-forward 승격·push)
+- 상태: **사용자 결정(2026-11-02)을 반영한 최종 계획. §10의 남은 확인 4건에 답하면 Phase 0부터 구현한다.**
+- 선행 계획서: 조사 기록은 `/scratch/r939a05/01_WORKSPACE/02_GEN/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/01_docs/01_plan_arcas_slurm_support(261102).md`, hull 조사는 `docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`. 이 문서가 두 계획을 합친 **구현 기준**이다.
+- 읽기 전용: 누리온 snapshot(`98_Resources/01_from_nurion`, `/appsdata/r939a05/02_GEN/nurion_r935a05_transfer_20261030/`), `~/04_DATABASE/`, `assets/models/sevennet/*.pth`, `assets/databases/**`.
+
+## 0. 요약
+
+작업 묶음은 둘이다. 서로 독립이며, 파일이 겹치지 않는다.
+
+| 묶음 | 내용 | 규모 | 순서 |
+|---|---|---|---|
+| **A. 한강 Slurm 지원** | Tower VASP(NEB 포함)가 누리온 PBS와 한강 Slurm 양쪽에서 돈다. 공통 엔진 한 벌 + HPC별 디렉터리(`for_nurion/`, `for_hangang/`)를 YAML `site:`로 바꿔 끼운다. CPU·GPU 두 queue에 worker를 동시에 분배한다 | src 9개 파일 약 9,400줄 중 이름 치환 약 500곳, 신규 `slurm.py`·`for_hangang/` 약 500줄, schema 7 YAML, 테스트 약 300줄 | Phase 0 → 1 → 2 → 3 → 4 |
+| **B. hull reference CSV** | `HullReferenceRepository`가 parquet과 새 폴더(`reference.csv` + `provenance.json`)를 모두 읽는다 | `storage` 1파일 + workflow 1줄 + 테스트 1파일 | Phase 0 직후, A Phase 1 전에 끝낸다 (반나절, 격리됨) |
+
+묶음 B를 먼저 하는 이유: 바뀌는 파일이 `storage/hull_reference_repository.py`뿐이라 A의 대규모 rename과 섞이지 않고, 한강의 hull 계산이 당장 새 reference를 필요로 하기 때문이다.
+
+## 1. 이미 끝난 사전 조치 (2026-11-02)
+
+| 항목 | 결과 |
+|---|---|
+| `main` 승격 | `cb22bc8`로 fast-forward, `origin/main` push 완료. NEB 워크플로가 기본 포함. editable 설치라 두 `multi` env에 즉시 반영 |
+| ASE 버전 | 두 `multi` env(x86_64 clogin, aarch64 glogin) 모두 3.29.0 → **3.27.0** (`pip check` 정상, sevenn 0.12.0 유지). `calculations/neb/execution.py::SUPPORTED_ASE_VERSIONS=("3.27.0",)`는 손대지 않는다 |
+| VASP 환경변수 | `~/.bashrc`에 `VASP_CPU_{STD,GAM,NCL}`, `VASP_GPU_{STD,GAM,NCL}`, `VASP_POTCAR_PBE`(=`$VASP_HOME/potcar/potpaw_PBE_64`) 추가. 백업 `~/.bashrc.bak_261102` |
+| 제출 호스트 규칙 | **CPU job(`5thEx_cpu`)은 clogin에서, GPU job(`5thEx`)은 glogin에서 제출한다.** clogin↔glogin BatchMode ssh 양방향 확인 (`sbatch` 양쪽 `/usr/bin/sbatch`) |
+| pytest 기준선 | `cb22bc8`: aarch64 `multi` **791 passed, 2 skipped** (98.9 s), x86_64 `multi` **791 passed, 2 skipped** (78.8 s). skip 2개는 opt-in 통합 테스트. 로그: 프로젝트 `06_logs/pytest_baseline_cb22bc8_{aarch64,x86_64}(261102).txt` |
+
+## 2. 확정된 결정
+
+### 2.1 묶음 A (Tower VASP Slurm)
+
+| ID | 결정 | 비고 |
+|---|---|---|
+| A-1 | 기반 commit `cb22bc8` = `main`. 작업 브랜치 `feat/hangang-slurm`을 `main`에서 분기 | 완료 |
+| A-2 | **디렉터리 구조: 공통 엔진 한 벌 + HPC별 디렉터리** (§3.1). 사용자 요청 "HPC에 따라 바꿔 끼움"을 YAML `site:`로 구현한다. 실측상 `for_nurion/` 3,780줄 중 scheduler 전용 줄은 약 110줄(3 %)이라 엔진 복제는 대원칙 [4] 중복 금지 위반 | **§10-1 재확인 대기.** 전체 복제를 고집하면 그대로 따르되 수정이 두 곳에 들어감을 기록 |
+| A-3 | controller는 `5thEx_cpu` 1 rank Slurm job. **worker는 CPU·GPU 두 queue에 동시 분배.** 기존 `worker.queue_plan`(queue별 `maximum_active_worker_jobs`)과 `maximum_queued_jobs_per_user`가 이미 queue별 한도를 지원하므로 분배 로직은 그대로 쓰고, queue별 runtime만 schema 7에서 추가 | 한도: CPU 5 = controller 1 + handoff 예비 1 + worker 3, GPU 5 = worker 5 |
+| A-4 | 모든 제출은 queue별 `submit_host`로 ssh hop (`5thEx_cpu`→`clogin01`, `5thEx`→`glogin01`). 로컬 `sbatch`는 쓰지 않는다. controller 자신의 handoff 재제출도 `clogin01` hop | 사용자 규칙 |
+| A-5 | campaign 저장: `/scratch/r939a05/01_WORKSPACE/02_GEN/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/05_runs/campaigns/<campaign_id>/` (purge는 사용자가 관리) | |
+| A-6 | provenance 열 이름 변경 + schema bump (§3.4) | |
+| A-7 | VASP·POTCAR는 **환경변수 이름**으로 지정(기존 `vasp_binary_environment_variables` 메커니즘 유지). queue마다 다른 이름(`VASP_GPU_STD` / `VASP_CPU_STD`) | |
+| A-8 | Pd·Cd NEB는 IDPP부터 재시작. 외부 band seed 등록은 후속 계획서 | |
+| A-9 | VTST capability probe: GPU·CPU 빌드 모두 (std·gam) | |
+| A-10 | 한강 수동 계산 중 Hg IS `CONTCAR`를 endpoint 입력으로 사용. Pd·Cd 300 step band 좌표는 분석 자료로 보관 | |
+| A-11 | 누리온 campaign 4개는 resume하지 않는다 (python·mpirun·VASP sha256 불일치, claim에 PBS job ID). 새 campaign은 endpoint manifest로 만든다 | |
+
+### 2.2 묶음 B (hull reference CSV) — 제안값, §10-3에서 확인
+
+`HULL_REFERENCE_CSV_UPDATE_PLAN.md` §9의 결정에 대한 **추천안**이다. 조사 기준이 `0b89adf`였지만 `cb22bc8`에서 hull 관련 파일(`storage/hull_reference_repository.py`, `workflows/energy_above_hull_run.py`, `properties/stability.py`, `resources/artifacts.yaml`)은 변경이 없어 그대로 유효하다.
+
+| ID | 질문 | 추천 |
+|---|---|---|
+| B-D1 | 기본 reference를 새 CSV 폴더로 | **바꾼다.** parquet은 `ARCAS_HULL_REFERENCE`로 계속 쓸 수 있다 |
+| B-D2 | `artifacts.yaml`의 parquet 항목 | 남기고 "legacy, 이상 확인 2026-11-02" 주석 |
+| B-D3 | `functional`·`compatibility` 검사 | 한 종류·모두 true인지만 읽을 때 확인. 값 판단은 workflow |
+| B-D4 | `id`가 `None`인 Rb2 행 | 그대로 읽는다 (hull 영향 0). 원인은 WSL 데이터 쪽에서 |
+| B-D5 | 이름 | hull 계획서 §5 그대로 + `REQUIRED_COLUMNS` → `PARQUET_COLUMNS` |
+| B-D6 | 어디서 수정 | **한강.** `main`이 한강에서 push됐으므로 WSL은 pull 후 작업. parquet 실데이터 전후 비교(§7-7, D9)만 WSL에서 한다 |
+| B-D7 | 링크 위치 `assets/databases/bulk/hull_reference_lemat/` → `~/04_DATABASE/03_Reference/01_hull_lemat` | 그렇게 한다 |
+| B-D8 | `exclusions.csv` 부재 | 코드 무관. 데이터 쪽 보완 |
+| B-D9 | 1,997,171행 → 5,157,877행 EAH 변화 | WSL에서 표본 비교 후 `WORKFLOWS.md` §5에 기록 |
+
+전제 확인(2026-11-02 재확인): `~/04_DATABASE/03_Reference/01_hull_lemat/`에 `reference.csv`(sha256 `59d16333…`, 405,919,136 B), `provenance.json`, `lemat.zip`이 모두 있다. hull 계획서 §3 실측값과 일치한다.
+
+## 3. 묶음 A 설계
+
+### 3.1 디렉터리 구조 (A-2)
+
+```text
+src/arcas/workflows/tower_vasp/
+  configuration.py     # HpcConfig(←NurionConfig), schema 7 로더, queue별 runtime 교차검증
+  entrypoint.py        # --hpc-config, site별 adapter import
+  bundle.py, neb.py, single_point.py, energy_force/   # scheduler를 모름 (이름 치환만)
+  engine/              # (이름 §10-2) scheduler를 모르는 공통 엔진. for_nurion/에서 이동
+    task_queue.py      # 1,179줄  claim·lease·shard·receipt — 변경: 열 이름(§3.4)만
+    controller.py      #   672줄  polling·dispatch·handoff — 변경: query/submit/cancel을 adapter 호출로
+    worker.py          #   705줄  task 실행·heartbeat·mpi_cleanup — 변경: job identity·mpi_arguments 토큰을 adapter에서
+    submission.py      #   851줄  preflight·runtime snapshot — 변경: queue별 실행파일 pin, required_commands를 adapter에서
+    scheduler.py       # 신규 약 80줄  SchedulerAdapter Protocol + JobRecord dataclass (상태 어휘 통일)
+  for_nurion/
+    __init__.py        # site = "nurion", adapter = PbsScheduler
+    pbs.py             #   368줄  PBS adapter (qstat/qsub/qdel, #PBS 지시어, PBS_JOBID). 기존 코드 이동
+  for_hangang/
+    __init__.py        # site = "hangang", adapter = SlurmScheduler
+    slurm.py           # 신규 약 400줄  Slurm adapter (squeue --json/sacct/sbatch via ssh/scancel, #SBATCH, SLURM_JOB_ID)
+configs/workflows/tower_vasp/
+  nurion.yaml, nurion_neb.yaml      # schema 7로 변환 (site: nurion). 값은 동일
+  hangang_slurm_neb.yaml            # 신규 (site: hangang, §4)
+```
+
+- 바꿔 끼우는 지점은 하나다: YAML `site:` → `importlib.import_module(f"arcas.workflows.tower_vasp.for_{site}")`의 `adapter`. 엔진은 Protocol만 안다.
+- 계층 테스트(`tests/unit/structures/test_layering.py`)에 `engine → for_*` import 금지, `for_* → engine.scheduler`만 허용을 추가한다.
+- `LEGACY_TOWER_VASP_REVIEW.md`, `IMPLEMENTATION_PLAN.md`(src 안의 문서)는 §7.5 낡은 문서 표시만 하고 내용은 두지 않는다.
+
+### 3.2 SchedulerAdapter Protocol (`engine/scheduler.py`)
+
+| 메서드 | PBS 구현 | Slurm 구현 |
+|---|---|---|
+| `query_jobs(user) -> list[JobRecord]` | `qstat -f` 파싱 | `squeue --json` + `sacct --json` (최근 종료 job) |
+| `job_dead(job_id) -> bool` | `qstat -xf` F/C + `Exit_status` | `sacct -j <id> -X --json`: COMPLETED/FAILED/CANCELLED/TIMEOUT/NODE_FAIL |
+| `submit(script, submit_host) -> job_id` | `qsub` | `ssh -o BatchMode=yes <host> sbatch --parsable <script>` |
+| `cancel(job_id)` | `qdel` | `scancel` (submit_host 경유) |
+| `current_job_identity() -> JobIdentity` | `PBS_JOBID`, `PBS_NODEFILE` | `SLURM_JOB_ID`, `scontrol show hostnames $SLURM_JOB_NODELIST` |
+| `write_controller_script / write_worker_script` | `#PBS -l select=…` | `#SBATCH --nodes/--ntasks-per-node/--cpus-per-task/--gres/--exclusive/--comment` |
+| `required_commands()` | `qstat qsub qdel` | `squeue sacct sbatch scancel scontrol ssh` |
+| `walltime_seconds(text)` | 공통 (`engine`으로 이동) | 공통 |
+| `mpi_cleanup_scope()` | `"pbs_allocation"` | `"slurm_allocation"` — `ProctrackType=proctrack/cgroup`과 `sacct` 종료 기록이 증거 |
+
+`JobRecord`는 `job_id, name, queue, state(QUEUED/RUNNING/HELD/FINISHED/UNKNOWN), exit_status`로 상태 어휘를 통일한다. 지금 `controller.py`·`neb.py`에 흩어진 `{"Q","R","H","W","T"}` 문자 비교 8곳이 `state in ACTIVE_STATES` 한 곳으로 모인다.
+
+### 3.3 이름 (대원칙 [7] — 승인됨, §10-2만 미정)
+
+| 기존 | 새 이름 | 영향(src) |
+|---|---|---|
+| `for_nurion/` 공통 4파일 | `engine/` (**이름 미정**, 후보 `engine`, `core`, `common`) | import 경로 |
+| `NurionConfig`, `config.nurion` | `HpcConfig`, `config.hpc` | 112 + 50 + 14곳 |
+| YAML `pbs:` | `scheduler:` (`kind`, `comment`, job name prefix, `job_name_maximum_length`, `core_dump_limit_blocks`, PBS만 `account`) | 로더 |
+| queue 키 `select/ncpus/mpiprocs/ompthreads/placement` | `nodes/cpus_per_rank/ranks_per_node/threads_per_rank` + 신규 `gres`, `exclusive`, `submit_host`, `architecture`; `placement`는 `scheduler.pbs_placement` | script writer |
+| `--nurion-config`, `ARCAS_TOWER_VASP_NURION_CONFIG`, `configs/nurion_template.yaml` | `--hpc-config`, `ARCAS_TOWER_VASP_HPC_CONFIG`, `configs/hpc_template.yaml` | entrypoint, bundle |
+| `create/verify/extract_nurion_bundle`, `select_nurion_*_queue`, `submit_nurion_job`, `query_nurion_jobs` | `*_tower_vasp_bundle`, `select_*_queue`, adapter 메서드 | bundle, controller |
+| `runtime.module_loads` | `queues.<q>.runtime.shell_prelude: [str]` (누리온: `module load …` 문자열로 변환) | script writer |
+| `neb_runtime.resources` | `neb_runtime.resources_by_queue: {<q>: {NCORE, KPAR}}` (**이름 미정**) | neb.py `rank_layout` 호출 |
+
+### 3.4 저장 형식 변경 (A-6)
+
+| 위치 | 기존 | 변경 | 버전 |
+|---|---|---|---|
+| result part (`task_queue.py`) | `pbs_job_id, pbs_queue, pbs_select, mpiprocs_per_node, ompthreads` | `scheduler_job_id, queue_name, node_count, ranks_per_node, threads_per_rank` (`mpi_ranks, compute_architecture, compute_node_names` 유지) | part `schema_version` 1 → 2 |
+| failure part, claim state, budget ledger, receipt | 같은 열 | 같은 치환 | 각 `schema_version` 1 → 2 |
+| mpi_cleanup proof | `scope: pbs_allocation` | `scope: <adapter.mpi_cleanup_scope()>` | — |
+| runtime snapshot (`configuration.py`) | 단일 `python_executable(_sha256)`, `mpi_launcher(_sha256)`, VASP sha256 | `queues.<q>.runtime` 아래 queue별 pin | `RUNTIME_SNAPSHOT_SCHEMA_VERSION` 2 → 3 |
+| hpc YAML | schema 5 (`nurion.yaml`), 6 (`nurion_neb.yaml`) | **schema 7** 단일 로더. 5·6은 거부(누리온 bundle 4개는 재제출 대상이 아님) | 7 |
+| `storage/neb_repository.py` `NEB_SCHEMA_VERSION` | 1 | 변경 없음 (scheduler 열 없음, Phase 1에서 재확인) | 1 |
+
+## 4. `hangang_slurm_neb.yaml` (schema 7) — 구현 기준 초안
+
+값은 2026-11-02 실측(Slurm 26.05.1, `5thEx` GH200×4/노드, `5thEx_cpu` 256코어/노드, 24 h, 파티션당 5 job)과 한강 수동 NEB job script(`/appsdata/r939a05/02_GEN/arcas_neb_hangang/*/job.sh`)에서 가져왔다.
+
+```yaml
+schema_version: 7
+site: hangang
+policy_snapshot_date: 2026-11-02          # 베타 기간. 12/14 정식 서비스 후 재확인
+scheduler:
+  kind: slurm
+  comment: "field=mse;appl=vasp"          # cli_filter 필수
+  controller_job_name_prefix: arcas_tv_ctrl
+  worker_job_name_prefix: arcas_tv_worker
+  job_name_maximum_length: 64
+  core_dump_limit_blocks: 0
+  submit_directory_roots: [/scratch, /appsdata]
+  proctrack_type: proctrack/cgroup        # preflight가 scontrol show config와 대조
+runtime:
+  potcar_root_environment_variable: VASP_POTCAR_PBE
+controller:
+  queue_priority: [5thEx_cpu]
+  nodes: 1
+  ranks_per_node: 1
+  cpus_per_rank: 1
+  threads_per_rank: 1
+  gres: null
+  exclusive: false
+  self_reserve: 1
+  walltime: "24:00:00"
+  polling_interval_s: 120
+  lease_s: 1800
+  resubmit_margin_s: 900
+  submission_recovery_grace_s: 300
+  submission_recovery_polling_s: 10
+  maximum_automatic_restarts: 2
+worker:
+  queue_plan:                             # 순서 = 우선순위. pilot 속도비로 조정
+    - queue_name: 5thEx
+      maximum_active_worker_jobs: 5
+    - queue_name: 5thEx_cpu
+      maximum_active_worker_jobs: 3       # 5 − controller 1 − self_reserve 1
+  lease_s: 7200
+  heartbeat_s: 3600
+  maximum_calculation_attempts: 1
+  maximum_infrastructure_retries: 3
+  maximum_tasks_per_worker: 300
+  minimum_remaining_walltime_s: 7200
+  worker_walltime_reserve_s: 900
+  task_timeout_s: 82800
+  process_polling_interval_s: 10
+  process_termination_grace_s: 30         # Slurm KillWait 30 s
+  queue_state_shard_count: 64
+queues:
+  5thEx:
+    enabled: true
+    architecture: aarch64
+    submit_host: glogin01                 # GPU job은 glogin에서만 제출
+    nodes: 2                              # IMAGES=8 → image당 GPU 1개
+    ranks_per_node: 4
+    cpus_per_rank: 72
+    threads_per_rank: 16
+    gres: gpu:4
+    exclusive: true                       # 다중 노드 필수
+    walltime: "24:00:00"
+    maximum_queued_jobs_per_user: 5
+    maximum_running_jobs_per_user: 5
+    runtime:
+      python_executable: /appsdata/r939a05/conda/aarch64/envs/multi/bin/python
+      vasp_binary_environment_variables: {standard: VASP_GPU_STD, gamma: VASP_GPU_GAM}
+      mpi_launcher: /usr/bin/srun
+      mpi_arguments: [-n, "{mpi_ranks}", -c, "{cpus_per_rank}", --cpu-bind=cores, "{vasp_binary}"]
+      shell_prelude:
+        - source /appsdata/r939a05/apps/vasp-6.5.1/env.sh
+        - export OMP_NUM_THREADS=16
+  5thEx_cpu:
+    enabled: true
+    architecture: x86_64
+    submit_host: clogin01                 # CPU job은 clogin에서만 제출
+    nodes: 1
+    ranks_per_node: 256                   # 8 image × 32 rank
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: true
+    walltime: "24:00:00"
+    maximum_queued_jobs_per_user: 5
+    maximum_running_jobs_per_user: 5
+    runtime:
+      python_executable: /appsdata/r939a05/conda/x86_64/envs/multi/bin/python
+      vasp_binary_environment_variables: {standard: VASP_CPU_STD, gamma: VASP_CPU_GAM}
+      mpi_launcher: /usr/bin/srun
+      mpi_arguments: [-n, "{mpi_ranks}", -c, "{cpus_per_rank}", --cpu-bind=cores, "{vasp_binary}"]
+      shell_prelude:
+        - source /appsdata/r939a05/apps/vasp-6.5.1/env.sh
+        - export OMP_NUM_THREADS=1
+artifacts:        # nurion_neb.yaml과 동일 (입력·출력·재시작 파일 삭제 금지)
+  keep_successful_inputs: true
+  keep_successful_light_outputs: true
+  gzip_outcar: false
+  gzip_vasprun_xml: false
+  gzip_compression_level: 6
+  maximum_retained_stdout_bytes: 268435456
+  retained_stdout_head_bytes: 16777216
+  retained_stdout_tail_bytes: 251654144
+  delete_failed_stdout_after_audit: false
+  delete_failed_work_directory_after_audit: false
+  remove_successful_work_directory: false
+  tasks_per_archive: 100
+  remove_wavecar_after_success: false
+  remove_chgcar_after_success: false
+bundle_validation:
+  maximum_archive_members: 100000
+  maximum_uncompressed_bytes: 53687091200
+neb_runtime:
+  maximum_active_band_jobs: 8             # campaign 전체 상한 = worker 합계
+  band_task_granularity: stage
+  require_verified_vtst: true
+  maximum_calculation_attempts: 1
+  maximum_infrastructure_retries: 3
+  maximum_same_failure_retries_without_diagnosis: 0
+  retain_committed_bands: true
+  remove_successful_work_directory: false
+  resources_by_queue:
+    5thEx:     {NCORE: 1, KPAR: 1}        # image당 1 rank
+    5thEx_cpu: {NCORE: 8, KPAR: 1}        # image당 32 rank. pilot에서 NCORE 4/8/16 비교 후 확정
+  capability_manifest: <Phase 0 probe 산출물 경로>
+```
+
+주의: endpoint 완화도 band와 같은 worker 형태로 돈다(stage별 자원 지정은 범위 밖 §9). CPU 1노드에서 NEB 300 step이 24 h를 넘겨도 band는 `checkpoints/`에서 warm-start 재개되므로(neb.py `_warm_start_checkpoint` 부근) 다음 worker가 이어받는다.
+
+## 5. 바뀌는 파일
+
+### 5.1 묶음 A
+
+| 파일 | 변경 | 규모 |
+|---|---|---|
+| `src/arcas/workflows/tower_vasp/engine/{task_queue,controller,worker,submission}.py` | `for_nurion/`에서 이동(`git mv`) + 이름 치환 + adapter 호출 | 3,407줄 이동, 약 150줄 수정 |
+| `src/arcas/workflows/tower_vasp/engine/scheduler.py` | 신규 Protocol·`JobRecord`·`JobIdentity`·`ACTIVE_STATES` | 약 80줄 |
+| `src/arcas/workflows/tower_vasp/for_nurion/{__init__,pbs}.py` | `pbs.py` 유지 + Protocol 구현 형태로 정리, `walltime_seconds` 이동 | 약 60줄 수정 |
+| `src/arcas/workflows/tower_vasp/for_hangang/{__init__,slurm}.py` | 신규 Slurm adapter | 약 400줄 |
+| `src/arcas/workflows/tower_vasp/configuration.py` | `HpcConfig`, schema 7 로더(5·6 거부), queue별 runtime 교차검증(`rank_layout` queue별), runtime snapshot v3 | 약 200줄 수정 |
+| `src/arcas/workflows/tower_vasp/{entrypoint,bundle,neb,single_point}.py`, `energy_force/` | 이름 치환, `neb.py`의 상태 문자 비교·`pbs_allocation`·`_submit_native_worker` hop을 adapter로 | 약 100줄 수정 |
+| `configs/workflows/tower_vasp/{nurion,nurion_neb}.yaml` | schema 7 변환 (`site: nurion`, 값 동일) | 전체 |
+| `configs/workflows/tower_vasp/hangang_slurm_neb.yaml` | 신규 (§4) | 전체 |
+| `tests/unit/workflows/tower_vasp/for_nurion/test_{controller,pbs,submission,task_queue,worker}.py` (2,451줄) | `engine/` 테스트로 이동 + 이름 치환. `test_pbs.py`는 `for_nurion/`에 남김 | 치환 위주 |
+| `tests/unit/workflows/tower_vasp/for_hangang/test_slurm.py` | 신규. `squeue --json`·`sacct --json` fixture(한강 실측 캡처), script 지시어, ssh hop 명령 조립, `job_dead` 상태표 | 약 250줄 |
+| `tests/unit/workflows/tower_vasp/test_configuration.py` (844줄) | schema 7 fixture, queue별 교차검증, 5·6 거부 | 약 100줄 |
+| `tests/unit/structures/test_layering.py` | `engine ↛ for_*`, `for_* → engine.scheduler`만 | 약 20줄 |
+| `docs/architecture/TOWER_VASP_NEB.md`, `WORKFLOWS.md`, `CLAUDE.md` §7.5 | 구조·이름·schema 7·한강 운용 절차 | 문서 |
+
+### 5.2 묶음 B
+
+`HULL_REFERENCE_CSV_UPDATE_PLAN.md` §6 그대로: `tests/unit/storage/test_hull_reference_repository.py`(신규), `src/arcas/storage/hull_reference_repository.py`, `src/arcas/workflows/energy_above_hull_run.py`(1줄), `tests/unit/workflows/test_workflow_layering.py`, `resources/artifacts.yaml`, `configs/methods/calculation_methods.yaml` 주석, `docs/architecture/{WORKFLOWS,CALCULATION_METHODS_AND_REFERENCES}.md`, `CLAUDE.md` 상태 스냅샷.
+
+## 6. 구현 순서
+
+### Phase 0 — 조사·기준선 (패키지 코드 수정 없음)
+
+| # | 작업 | 산출물(프로젝트 `01_arcas_update_for_slurm/`) |
+|---|---|---|
+| 0-1 | pytest 기준선: `cb22bc8`, 두 `multi` env — **완료(791 passed, 2 skipped ×2)** | `06_logs/pytest_baseline_cb22bc8_{aarch64,x86_64}(261102).txt` |
+| 0-2 | 계산 노드 → `clogin01` / `glogin01` BatchMode ssh + `sbatch --test-only` probe (CPU·GPU job 각 1개) | `07_tests/00_ssh_hop_probe/` |
+| 0-3 | `squeue --json`, `sacct --json`, `scontrol show config` 실측 캡처 → test fixture | `07_tests/01_slurm_fixtures/` |
+| 0-4 | VTST capability probe: GPU·CPU `vasp_std`·`vasp_gam` (A-9) → `capability_manifest` | `07_tests/02_vtst_capability/`, `02_assets/hangang_vtst_capability_manifest.yaml` |
+| 0-5 | `5thEx_cpu` 1 rank job 대기 시간, CPU 1노드 NEB 1 step 시간(속도비) | `06_logs/` |
+| 0-6 | endpoint manifest 사본(누리온 절대경로 → 한강 경로) + Hg IS `CONTCAR` 등록 | `02_assets/endpoint_manifests/` |
+
+### Phase B — hull reference CSV (전제 B-0 충족 후, 반나절)
+
+hull 계획서 §7 순서 그대로(parquet 고정 테스트 먼저 → repository → CSV 테스트 → workflow 1줄·artifacts·문서 → 두 env 전체 테스트 → 한강 실데이터 확인 → commit). parquet 실데이터 비교(§7-7, D9)는 WSL에서 후속.
+
+### Phase 1 — 구조 이동·이름 중립화 (동작 불변, commit 1개)
+
+`git mv for_nurion/{task_queue,controller,worker,submission}.py engine/`, §3.3 치환, 저장 형식은 **아직 바꾸지 않음**. 합격: 기준선과 같은 테스트 수 통과, `git diff -M`에서 이동이 rename으로 잡힘.
+
+### Phase 2 — schema 7 + Scheduler adapter + 저장 형식 (commit 2~3개)
+
+1. `engine/scheduler.py` Protocol, `for_nurion/pbs.py`를 Protocol에 맞춤, 엔진의 직접 호출을 adapter로 교체. 테스트 통과.
+2. `configuration.py` schema 7 로더·queue별 runtime·snapshot v3, `nurion*.yaml` 변환. §3.4 저장 형식 변경.
+3. `for_hangang/slurm.py` + `test_slurm.py` + `hangang_slurm_neb.yaml` + 계층 테스트 + 문서.
+
+### Phase 3 — 한강 pilot (toy NEB, 작은 계)
+
+Cu(111)+H 같은 작은 NEB 1건을 §4 YAML로 끝까지: create-bundle → submit-bundle(controller `5thEx_cpu`) → GPU·CPU worker 동시 분배 확인 → `scancel`로 worker 강제 중단 후 lease 복구 → controller 24 h handoff(짧은 walltime으로 유도) → 결과 part에 새 열 확인. 속도비로 `queue_plan` 순서·CPU `NCORE` 확정.
+
+### Phase 4 — 운영 campaign
+
+endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd는 IDPP 재시작(A-8). 결과는 A-5 경로.
+
+## 7. 합격 기준
+
+| 항목 | 기준 |
+|---|---|
+| 테스트 | 두 `multi` env에서 전체 통과. Phase 1은 기준선과 같은 수, Phase 2·B는 신규 포함 |
+| 계층 | `test_layering.py` 통과 (`engine ↛ for_*`) |
+| 형식 | 수정 대상 Python은 Ruff 0.17.3 check·format --check 통과 (env에 없으므로 임시 tool 디렉터리에 설치) |
+| 누리온 호환 | `nurion_neb.yaml`(schema 7 변환본)로 PBS script를 생성해 `cb22bc8`이 만든 script와 지시어가 같다(테스트로 고정) |
+| 한강 pilot | worker가 두 queue에 분배됨, 강제 중단 복구, handoff, 새 provenance 열, `mpi_cleanup` proof `slurm_allocation` |
+| hull | hull 계획서 §8 그대로 (`len` 5,157,877, 화학계 660,882, 표본 EAH 300개 일치) |
+
+## 8. 위험
+
+| 위험 | 대응 |
+|---|---|
+| 계산 노드 → 로그인 노드 ssh가 막힘 | Phase 0-2에서 확인. 막히면 controller를 로그인 노드 `screen`으로 두는 대안을 별도 계획서로 (120분 CPU 시간 제한 때문에 polling만 가능) |
+| `squeue --json` 스키마가 Slurm 버전마다 다름 | fixture에 버전 기록. adapter는 쓰는 필드만 읽는다 |
+| `sacct` 집계 지연으로 `job_dead` 오판 | `squeue`에 없고 `sacct`에도 없으면 UNKNOWN → lease 만료까지 기다린다(기존 PBS 경로와 같은 보수적 규칙) |
+| CPU queue에서 NEB가 24 h 안에 안 끝남 | warm-start 재개. pilot 속도비로 CPU queue를 endpoint/단일점 위주로 돌릴지 결정 |
+| 파티션 한도 race (`squeue`→`sbatch` 사이) | 기존 PBS와 같은 `RuntimeError` → 다음 polling에서 재판단 |
+| 베타 종료(12/14) 후 정책 변경 | `policy_snapshot_date`로 추적. YAML만 바꾼다 |
+
+## 9. 범위 밖 (후속 계획서 후보)
+
+stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), 로그인 노드 controller, ASE 버전 guard 확장, `bulk_lemat.db` 중 CSV에 없는 5,699개 bulk 원인, zip 직접 읽기.
+
+## 10. 남은 확인 (구현 전 사용자 답변 필요)
+
+1. **A-2 구조 절충안** 동의 여부 (공통 엔진 한 벌 + `for_nurion/`·`for_hangang/` adapter, YAML `site:`로 교체).
+2. **이름 2개**: 공통 엔진 디렉터리(`engine/` 제안), NEB queue별 자원 키(`neb_runtime.resources_by_queue` 제안).
+3. **묶음 B 결정 B-D1~D9**의 추천안 승인.
+
+## 11. 기록
+
+- 2026-11-02: 작성. `main`=`cb22bc8`, ASE 3.27.0, `VASP_*` 환경변수, 제출 호스트 규칙 반영. pytest 기준선 두 env 모두 791 passed, 2 skipped (Phase 0-1 완료).
