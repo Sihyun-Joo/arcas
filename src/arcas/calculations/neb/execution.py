@@ -13,7 +13,7 @@ from ase.calculators.singlepoint import SinglePointCalculator
 from ase.mep.neb import IDPP, NEB
 from ase.optimize.mdmin import MDMin
 
-from arcas.calculations.neb.configuration import IDPPConfig, NEBConfig
+from arcas.calculations.neb.configuration import IDPPConfig, NEBConfig, _positive
 from arcas.calculations.neb.results import NEBCheckpoint, NEBResult, NEBSnapshot
 from arcas.calculations.neb.validation import (
     _endpoint_fmax,
@@ -213,13 +213,26 @@ def execute_neb(
     resume_state: NEBCheckpoint | None = None,
     snapshot_callback: Callable | None = None,
     provenance: dict | None = None,
+    resume_evaluation_energy_tolerance_eV: float | None = None,
+    resume_evaluation_force_tolerance_eV_A: float | None = None,
 ) -> NEBResult:
     """입력값: 같은 원자 집합의 endpoints와 기존 executor의 raw E/F callback.
+    resume_evaluation_*: 이어가기 때 저장 band 재평가 비교에 쓸 허용치. None이면 config 값을 쓴다.
 
     기능: endpoint 확인 → IDPP → ordinary/CI MDMin을 실행한다.
     반환값: 수치 상태·최종 유한 band·마지막 완결 checkpoint.
+    오류: resume_evaluation_* 값이 양의 유한수가 아니면 ValueError.
     주의: 파일 I/O, barrier 공식, CHE 보정과 반응별 TS 판정은 하지 않는다.
+    config 허용치는 physics_signature에 들어가므로, 진행 중인 checkpoint를 유지한 채 재평가
+    허용치만 바꾸려면 config가 아니라 이 실행 인자로 바꿔야 한다. GPU float32 합산 순서 차이는
+    같은 band에서도 1e-4 eV 수준의 에너지 차이를 낼 수 있다.
     """
+    for name, value in (
+        ("resume_evaluation_energy_tolerance_eV", resume_evaluation_energy_tolerance_eV),
+        ("resume_evaluation_force_tolerance_eV_A", resume_evaluation_force_tolerance_eV_A),
+    ):
+        if value is not None:
+            _positive(value, name)
     provenance = deepcopy(provenance or {})
     mask = np.asarray(mobility_mask)
     metadata = {}
@@ -353,17 +366,27 @@ def execute_neb(
             force_error = float(
                 np.max(np.abs(restored_f - resume_state.raw_forces_eV_A))
             )
+            # 실행 인자가 있으면 그 값을, 없으면 config 값을 쓴다. 둘 다 기록해 어떤 기준이었는지 남긴다.
+            energy_tolerance = (
+                config.evaluation_energy_tolerance_eV
+                if resume_evaluation_energy_tolerance_eV is None
+                else resume_evaluation_energy_tolerance_eV
+            )
+            force_tolerance = (
+                config.evaluation_force_tolerance_eV_A
+                if resume_evaluation_force_tolerance_eV_A is None
+                else resume_evaluation_force_tolerance_eV_A
+            )
             metadata["resume_evaluation"] = {
                 "max_energy_difference_eV": energy_error,
                 "max_force_difference_eV_A": force_error,
-                "energy_tolerance_eV": config.evaluation_energy_tolerance_eV,
-                "force_tolerance_eV_A": config.evaluation_force_tolerance_eV_A,
+                "energy_tolerance_eV": energy_tolerance,
+                "force_tolerance_eV_A": force_tolerance,
+                "config_energy_tolerance_eV": config.evaluation_energy_tolerance_eV,
+                "config_force_tolerance_eV_A": config.evaluation_force_tolerance_eV_A,
                 "batch": restored_meta,
             }
-            if (
-                energy_error > config.evaluation_energy_tolerance_eV
-                or force_error > config.evaluation_force_tolerance_eV_A
-            ):
+            if energy_error > energy_tolerance or force_error > force_tolerance:
                 raise ValueError(
                     "restored band re-evaluation differs from checkpoint physical E/F; exact continuation rejected"
                 )

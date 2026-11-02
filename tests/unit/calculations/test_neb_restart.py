@@ -227,3 +227,53 @@ def test_small_runtime_difference_within_explicit_tolerance_is_recorded():
         < result.input_metadata["resume_evaluation"]["max_energy_difference_eV"]
         <= cfg.evaluation_energy_tolerance_eV
     )
+
+
+def test_resume_tolerance_argument_relaxes_check_without_changing_signature():
+    # config 허용치(1e-6)는 signature에 남기고, 실행 인자로만 이어가기 비교를 완화한다.
+    cfg, a, b, seed, evaluate, _ = setup_run()
+    cfg = replace(
+        cfg,
+        evaluation_energy_tolerance_eV=1.0e-6,
+        evaluation_force_tolerance_eV_A=1.0e-5,
+    )
+
+    def stop(s):
+        if s.stage_step == 4:
+            raise KeyboardInterrupt()
+
+    common = dict(
+        config=cfg, mobility_mask=np.array([True]), initial_images=seed
+    )
+    partial = execute_neb(a, b, evaluate_images=evaluate, snapshot_callback=stop, **common)
+
+    def float32_like(images):
+        # GPU 합산 순서 차이를 흉내 낸 1.5e-4 eV 에너지 차이
+        energy, force, metadata = evaluate(images)
+        return energy + 1.5e-4, force, metadata
+
+    strict = execute_neb(
+        a, b, evaluate_images=float32_like, resume_state=partial.checkpoint, **common
+    )
+    assert strict.failure_stage == "resume_evaluation"
+    relaxed = execute_neb(
+        a,
+        b,
+        evaluate_images=float32_like,
+        resume_state=partial.checkpoint,
+        resume_evaluation_energy_tolerance_eV=1.0e-3,
+        resume_evaluation_force_tolerance_eV_A=1.0e-3,
+        **common,
+    )
+    record = relaxed.input_metadata["resume_evaluation"]
+    assert relaxed.execution_status == "completed"
+    assert record["energy_tolerance_eV"] == 1.0e-3
+    assert record["config_energy_tolerance_eV"] == 1.0e-6
+    assert relaxed.input_metadata["physics_signature"] == partial.checkpoint.physics_signature
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0e-3, float("nan"), True])
+def test_invalid_resume_tolerance_argument_is_rejected(value):
+    *_, run = setup_run()
+    with pytest.raises(ValueError):
+        run(resume_evaluation_energy_tolerance_eV=value)

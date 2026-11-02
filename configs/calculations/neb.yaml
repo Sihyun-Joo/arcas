@@ -11,8 +11,9 @@ position_tolerance_A: 1.0e-8
 duplicate_tolerance_A: 1.0e-10
 periodic_branch_tolerance_A: 1.0e-8
 # Same-method re-evaluation diagnostics; not chemical accuracy or convergence gates.
-evaluation_energy_tolerance_eV: 1.0e-6
-evaluation_force_tolerance_eV_A: 1.0e-5
+# GPU float32 합산 순서 차이로 같은 band도 ~1e-4 eV 차이가 나서 1e-6은 이어가기를 막았다(2026-11-02 사용자 결정).
+evaluation_energy_tolerance_eV: 1.0e-3
+evaluation_force_tolerance_eV_A: 1.0e-3
 periodic_policy: explicit
 idpp_enabled: true
 idpp_on_seed: false
