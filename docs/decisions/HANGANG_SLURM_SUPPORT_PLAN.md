@@ -413,3 +413,8 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
     (`verified_allocation_shutdown_by_cgroup_proctrack`), claim을 infrastructure retry(attempt 2)로 pending에
     되돌리고 worker 1202584를 재제출(02:44). 증거는 claim state의 `job_death_evidence`와 band budget ledger에 남았다.
   - Phase 3 합격 기준(§7 "한강 pilot") 중 두 queue 동시 분배만 남았다 — CPU VTST probe 완료 후 운영 YAML로 확인.
+- 2026-11-03 pilot v4 (`pilot_cu111_h_v4_prod`, 운영 YAML `hangang_slurm_neb.yaml` + CPU·GPU 통합 manifest,
+  clogin에서 submit-bundle): controller 1202585가 `5thEx_cpu` 계산 노드(cnode0766)에서 GPU worker 2개를 교차 제출했고,
+  GPU 사용자 한도 5를 채우자(filler job) 다음 worker 1202597을 `5thEx_cpu`로 보냈다 — **두 queue 동시 분배 확인**.
+  CPU VTST probe(1201853/1201855)는 01:21에 완료, std·gam ordinary/climbing rc=0, raw force 확인.
+  manifest schema 2: `02_assets/hangang_vtst_capability_manifest(261103).yaml` (5thEx + 5thEx_cpu).
