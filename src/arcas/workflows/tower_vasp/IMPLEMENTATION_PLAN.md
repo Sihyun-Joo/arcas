@@ -39,7 +39,7 @@ controller·queue·heartbeat·lease 및 INCAR/KPOINTS/POTCAR를 변경하지 않
   개수 view만 반환합니다. 실행 중 근사 집계를 최종 검증에 재사용하지 않습니다.
 - `claim()`의 pending file이 다른 worker에게 먼저 이동된 TOCTOU는 정상 경쟁으로 보고 다음
   task를 찾습니다.
-- 공개 `resume-campaign`은 기존 `runtime/arcas_source`, `runtime/nurion.yaml`, 최초 runtime
+- 공개 `resume-campaign`은 기존 `runtime/arcas_source`, `runtime/hpc.yaml`, 최초 runtime
   snapshot을 덮어쓰지 않습니다. 새 코드와 YAML을 `generation-0002`처럼 별도 보존하고 PBS
   script가 정확한 generation 경로를 환경변수로 받습니다.
 - 재개 전 같은 campaign의 controller/worker job이 하나라도 활성 상태면 중단합니다.
@@ -68,7 +68,7 @@ controller·queue·heartbeat·lease 및 INCAR/KPOINTS/POTCAR를 변경하지 않
 ```bash
 arcas-tower-vasp resume-campaign \
   --campaign <existing-v4-campaign> \
-  --nurion-config /scratch/r935a05/02_GEN/01_ARCAS_vasp/02_src/configs/tower_vasp_nurion.yaml \
+  --hpc-config /scratch/r935a05/02_GEN/01_ARCAS_vasp/02_src/configs/tower_vasp_nurion.yaml \
   --expired-claim-action fail
 ```
 
@@ -86,11 +86,11 @@ Python bytecode가 생기는 문제로 VASP 실행 전에 중단됐고, v3 bundl
 
 - bundle YAML(`EnergyForceVaspBundleConfig`, schema 3)은 구조 선택과 bundle 출력만 정의합니다.
 - 누리온 runtime/PBS 정책은 bundle 밖의 `tower_vasp_nurion.yaml`
-  (`NurionConfig`, schema 3)에서 읽습니다. 공개 제출 API가 이 경로를 필수로 받습니다.
+  (`HpcConfig`, schema 3)에서 읽습니다. 공개 제출 API가 이 경로를 필수로 받습니다.
 - 제출 때 외부 YAML을 검증한 후 byte-exact로
-  `campaign/runtime/nurion.yaml`에 한 번 고정합니다. 같은 campaign에 다른 내용의 YAML을
+  `campaign/runtime/hpc.yaml`에 한 번 고정합니다. 같은 campaign에 다른 내용의 YAML을
   다시 전달하면 중단합니다.
-- bundle 안의 `configs/nurion_template.yaml`은 필요한 schema와 예시를 전달하는 template일
+- bundle 안의 `configs/hpc_template.yaml`은 필요한 schema와 예시를 전달하는 template일
   뿐, 실행 정본이 아닙니다.
 - controller walltime은 12시간입니다. worker는 `norm_skl`, `flat`, `normal`에서 24시간,
   `long`에서 72시간이며 long도 공용 task queue를 소비합니다.
@@ -116,7 +116,7 @@ Python bytecode가 생기는 문제로 VASP 실행 전에 중단됐고, v3 bundl
 run_tower_vasp_campaign(
     bundle_path,
     campaign_parent_directory,
-    nurion_config_path,
+    hpc_config_path,
 )
 ```
 
@@ -124,7 +124,7 @@ run_tower_vasp_campaign(
 arcas-tower-vasp submit-bundle \
   --bundle <bundle.tgz> \
   --campaign-parent <campaign-parent> \
-  --nurion-config <tower_vasp_nurion.yaml>
+  --hpc-config <tower_vasp_nurion.yaml>
 ```
 
 검증 상태: conda `multi`에서 ARCAS 전체 시험 238개 통과.
@@ -381,7 +381,7 @@ from arcas.workflows import (
 - `create_energy_force_vasp_bundle(config_path=...)`
   - 현재 서버에서 ReferencePool을 검사하고 누리온 bundle을 만든다.
   - 반환값은 생성된 `.tgz`의 절대 경로다.
-- `run_tower_vasp_campaign(bundle_path, campaign_parent, nurion_config_path)`
+- `run_tower_vasp_campaign(bundle_path, campaign_parent, hpc_config_path)`
   - 누리온에서 bundle을 검증·해제하고 최초 controller를 제출한다.
   - 반환값은 누리온 campaign 디렉터리다.
 
@@ -395,7 +395,7 @@ arcas-tower-vasp create-bundle --config /path/to/energy_force_bundle.yaml
 arcas-tower-vasp submit-bundle \
   --bundle /path/to/bundle.tgz \
   --campaign-parent /path/to/campaigns \
-  --nurion-config /path/to/tower_vasp_nurion.yaml
+  --hpc-config /path/to/tower_vasp_nurion.yaml
 ```
 
 `_submit`, `_controller`, `_worker`, `_finalize`는 PBS가 사용하는 내부 명령이다. 사용자 help에는
@@ -564,7 +564,7 @@ Bundle 생성은 일부 표본만 검사하지 않고 pool 전체를 읽어 다�
 <campaign_id>/
 ├── configs/
 │   ├── energy_force.yaml
-│   ├── nurion_template.yaml
+│   ├── hpc_template.yaml
 │   ├── oc20_rpbe_d3_static.yaml
 │   ├── execution.yaml
 │   ├── anomalies.yaml

@@ -24,12 +24,12 @@ from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
 from arcas.workflows.tower_vasp.bundle import (
     copy_tower_vasp_snapshot_files,
-    create_nurion_bundle,
+    create_tower_vasp_bundle,
     create_tower_vasp_result_bundle,
-    extract_nurion_bundle,
+    extract_tower_vasp_bundle,
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
-    verify_nurion_bundle,
+    verify_tower_vasp_bundle,
 )
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
@@ -132,7 +132,7 @@ def _copy_generic_config_snapshots(
 
     sources = {
         "campaign.yaml": tower_config.campaign.source_path,
-        "nurion_template.yaml": tower_config.nurion.source_path,
+        "hpc_template.yaml": tower_config.hpc.source_path,
         "vasp_protocol.yaml": tower_config.vasp_protocol.source_path,
         "calculation_methods.yaml": tower_config.method_registry.source_path,
     }
@@ -206,7 +206,7 @@ def create_tower_vasp_single_point_bundle(
     campaign_config_path: str | Path,
     output_tgz: str | Path,
     context_files: Mapping[str, str | Path] | None = None,
-    nurion_config_path: str | Path | None = None,
+    hpc_config_path: str | Path | None = None,
 ) -> Path:
     """임의 ``AtomicStructure`` iterable을 one-pass로 소비해 누리온 bundle을 만든다.
 
@@ -221,7 +221,7 @@ def create_tower_vasp_single_point_bundle(
     context_files
         ``logical_name -> source path`` mapping입니다. surface/adslab 관계처럼 workspace만
         해석하는 파일을 계산 schema와 섞지 않고 ``context/<logical_name>``에 복사합니다.
-    nurion_config_path
+    hpc_config_path
         bundle에 넣을 누리온 template YAML. 생략하면 package 기본값을 사용합니다.
     """
 
@@ -232,7 +232,7 @@ def create_tower_vasp_single_point_bundle(
         raise FileNotFoundError(output.parent)
     tower_config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=campaign_config_path,
-        nurion_config_path=nurion_config_path,
+        hpc_config_path=hpc_config_path,
     )
     if tower_config.calculation_type != "vasp_single_point":
         raise ValueError("generic bundle requires calculation_type='vasp_single_point'")
@@ -332,7 +332,7 @@ def create_tower_vasp_single_point_bundle(
             },
             replace_existing=False,
         )
-        return create_nurion_bundle(staged, output, tower_config)
+        return create_tower_vasp_bundle(staged, output, tower_config)
     finally:
         shutil.rmtree(temporary_parent, ignore_errors=True)
 
@@ -558,7 +558,7 @@ def finalize_tower_vasp_single_point_campaign(
     재사용하며 기존 결과를 덮어쓰지 않습니다.
     """
 
-    from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+    from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
     if tower_config.calculation_type != "vasp_single_point":
         raise ValueError("single-point finalize received a different calculation_type")
@@ -566,7 +566,7 @@ def finalize_tower_vasp_single_point_campaign(
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     terminal_task_ids = queue.validate_terminal_task_ids()
     counts = {
@@ -668,7 +668,7 @@ def collect_tower_vasp_single_point_results(
 
     source = Path(result_bundle_or_directory).expanduser().resolve()
     if source.is_dir():
-        verify_nurion_bundle(source, allow_runtime_files=True)
+        verify_tower_vasp_bundle(source, allow_runtime_files=True)
         repository = VaspValidationRepository.open_existing(source)
         table = repository.read_single_point_results()
         runtime = source / "provenance/runtime_snapshot.yaml"
@@ -684,7 +684,7 @@ def collect_tower_vasp_single_point_results(
         raise FileNotFoundError(source)
     temporary = Path(tempfile.mkdtemp(prefix=".tower-vasp-collect-"))
     try:
-        campaign = extract_nurion_bundle(source, temporary)
+        campaign = extract_tower_vasp_bundle(source, temporary)
         repository = VaspValidationRepository.open_existing(campaign)
         table = repository.read_single_point_results()
         runtime = campaign / "provenance/runtime_snapshot.yaml"

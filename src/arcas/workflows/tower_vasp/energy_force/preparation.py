@@ -28,7 +28,7 @@ from arcas.storage.vasp_validation_repository import (
 from arcas.structures.base import AtomicStructure
 from arcas.workflows.tower_vasp.bundle import (
     copy_tower_vasp_snapshot_files,
-    create_nurion_bundle,
+    create_tower_vasp_bundle,
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
 )
@@ -58,7 +58,7 @@ def _source_input_paths(config: TowerVaspConfig) -> tuple[Path, ...]:
     files = [
         root / "pyproject.toml",
         config.energy_force.source_path,
-        config.nurion.source_path,
+        config.hpc.source_path,
         config.vasp_protocol.source_path,
         config.calculation_source_path,
         config.anomaly_source_path,
@@ -101,7 +101,7 @@ def copy_tower_vasp_config_snapshots(
 
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion.yaml": config.nurion.source_path,
+        "nurion.yaml": config.hpc.source_path,
         "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -413,11 +413,11 @@ def _write_vasp_bundle_config_snapshots(
         shutil.copyfile(source, destination / name)
 
     # 이 파일은 archive 생성·자체 검증에 쓰는 준비 시점 template입니다. 누리온에서 실제로
-    # 사용할 PBS/runtime 정책은 submit-bundle의 외부 YAML을 runtime/nurion.yaml로 따로
+    # 사용할 PBS/runtime 정책은 submit-bundle의 외부 YAML을 runtime/hpc.yaml로 따로
     # 고정합니다. 두 파일의 역할을 이름으로 구분해 live site 설정을 bundle이 덮지 못하게 합니다.
     shutil.copyfile(
-        tower_config.nurion.source_path,
-        destination / "nurion_template.yaml",
+        tower_config.hpc.source_path,
+        destination / "hpc_template.yaml",
     )
     return {
         path.name: file_sha256(path)
@@ -793,7 +793,7 @@ def create_energy_force_vasp_bundle(
         )
         runtime_tower_config = TowerVaspConfig.from_yaml_paths(
             energy_force_config_path=staged_campaign / "configs/energy_force.yaml",
-            nurion_config_path=staged_campaign / "configs/nurion_template.yaml",
+            hpc_config_path=staged_campaign / "configs/hpc_template.yaml",
             vasp_protocol_config_path=(
                 staged_campaign / "configs/vasp_protocol.yaml"
             ),
@@ -945,7 +945,7 @@ def create_energy_force_vasp_bundle(
                 "ARCAS source changed during VASP bundle creation"
             )
 
-        create_nurion_bundle(
+        create_tower_vasp_bundle(
             staged_campaign,
             staged_bundle,
             runtime_tower_config,

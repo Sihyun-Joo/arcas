@@ -11,7 +11,7 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -41,7 +41,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     )
     for name, source in {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion_template.yaml": config.nurion.source_path,
+        "hpc_template.yaml": config.hpc.source_path,
         "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -211,7 +211,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     (artifact / "artifact_metadata.yaml").write_text("schema_version: 1\n")
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     reference = TowerVaspTaskReference(
         task_id=task_id,

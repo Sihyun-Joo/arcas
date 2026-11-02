@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import yaml
 
-import arcas.workflows.tower_vasp.for_nurion.controller as tower_vasp_controller
+import arcas.workflows.tower_vasp.engine.controller as tower_vasp_controller
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.for_nurion.controller import (
+from arcas.workflows.tower_vasp.engine.controller import (
     _write_recovered_claim_failures,
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
-    select_nurion_worker_queue,
+    select_worker_queue,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -40,7 +40,7 @@ def test_terminal_controller_finishes_without_querying_or_submitting_pbs(
     )
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     reference = TowerVaspTaskReference(
         task_id="task",
@@ -78,7 +78,7 @@ def test_worker_queue_selection_respects_per_queue_campaign_limit() -> None:
         for _ in range(count)
     )
     assert (
-        select_nurion_worker_queue(
+        select_worker_queue(
             jobs,
             config,
             worker_job_name=worker_name,
@@ -105,7 +105,7 @@ def test_expired_worker_claim_is_written_as_infrastructure_failure(
     )
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     reference = TowerVaspTaskReference(
         task_id="lease-task",
@@ -171,10 +171,10 @@ def test_controller_failure_restart_is_bounded_and_audited(
         "load_campaign_runtime_snapshot",
         lambda _campaign: {"qstat_executable": "/bin/true"},
     )
-    monkeypatch.setattr(tower_vasp_controller, "query_nurion_jobs", lambda *a, **k: ())
+    monkeypatch.setattr(tower_vasp_controller, "query_pbs_jobs", lambda *a, **k: ())
     monkeypatch.setattr(
         tower_vasp_controller,
-        "select_nurion_controller_queue",
+        "select_controller_queue",
         lambda _jobs, _config: "debug",
     )
     observed = []
@@ -198,7 +198,7 @@ def test_controller_failure_restart_is_bounded_and_audited(
 
     monkeypatch.setenv(
         "ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT",
-        str(config.nurion.controller["maximum_automatic_restarts"]),
+        str(config.hpc.controller["maximum_automatic_restarts"]),
     )
     assert (
         resubmit_tower_vasp_controller_after_failure(
@@ -215,16 +215,16 @@ def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
     original = TowerVaspConfig.from_yaml_paths()
     config = SimpleNamespace(
         neb=object(),
-        nurion=SimpleNamespace(
+        hpc=SimpleNamespace(
             neb={"maximum_active_band_jobs": 1},
-            worker=original.nurion.worker,
-            queues=original.nurion.queues,
-            controller=original.nurion.controller,
+            worker=original.hpc.worker,
+            queues=original.hpc.queues,
+            controller=original.hpc.controller,
         ),
     )
     jobs = [{"queue": "normal", "Job_Name": "native-worker", "job_state": "E"}]
     assert (
-        select_nurion_worker_queue(
+        select_worker_queue(
             jobs, config, worker_job_name="native-worker", controller_queue="debug"
         )
         is None
@@ -234,7 +234,7 @@ def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
 def test_native_unknown_qsub_receipt_blocks_another_allocation(tmp_path):
     from types import SimpleNamespace
 
-    from arcas.workflows.tower_vasp.for_nurion.controller import _native_occupied
+    from arcas.workflows.tower_vasp.engine.controller import _native_occupied
 
     campaign = tmp_path / "native"
     VaspValidationRepository.create_new(
@@ -266,7 +266,7 @@ def test_native_missing_live_job_requires_historical_terminal_record(
 ):
     from types import SimpleNamespace
 
-    from arcas.workflows.tower_vasp.for_nurion.controller import _native_occupied
+    from arcas.workflows.tower_vasp.engine.controller import _native_occupied
 
     campaign = tmp_path / "native"
     VaspValidationRepository.create_new(
@@ -319,7 +319,7 @@ def test_native_missing_live_job_requires_historical_terminal_record(
 def test_native_ambiguous_qsub_is_durably_recorded_before_retry(tmp_path, monkeypatch):
     import pytest
 
-    from arcas.workflows.tower_vasp.for_nurion.controller import _submit_native_worker
+    from arcas.workflows.tower_vasp.engine.controller import _submit_native_worker
 
     campaign = tmp_path / "native"
     VaspValidationRepository.create_new(
@@ -333,7 +333,7 @@ def test_native_ambiguous_qsub_is_durably_recorded_before_retry(tmp_path, monkey
         assert yaml.safe_load(path.read_text())["status"] == "submitting"
         raise RuntimeError("qsub response lost")
 
-    monkeypatch.setattr(tower_vasp_controller, "submit_nurion_job", lost_response)
+    monkeypatch.setattr(tower_vasp_controller, "submit_pbs_job", lost_response)
     with pytest.raises(RuntimeError, match="response lost"):
         _submit_native_worker(
             campaign, {"qsub_executable": "/bin/true"}, script, "worker-1", "normal"

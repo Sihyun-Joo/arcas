@@ -17,7 +17,7 @@ import yaml
 from arcas.config.checksums import file_sha256
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
-_BOOTSTRAP_NURION_YAML_MAX_BYTES = 1024 * 1024
+_BOOTSTRAP_HPC_YAML_MAX_BYTES = 1024 * 1024
 
 
 def find_arcas_git_repository(start: str | Path | None = None) -> Path:
@@ -343,7 +343,7 @@ def _read_checksum_lines(bundle_directory: Path) -> dict[str, str]:
     return values
 
 
-def verify_nurion_bundle(
+def verify_tower_vasp_bundle(
     bundle_directory: str | Path,
     *,
     allow_runtime_files: bool = False,
@@ -375,7 +375,7 @@ def verify_nurion_bundle(
         raise ValueError("native manifest calculation_type must be vasp_neb")
     common_required = (
         "manifest.yaml",
-        "configs/nurion_template.yaml",
+        "configs/hpc_template.yaml",
         "configs/calculation_methods.yaml",
         "inputs/vasp_tasks",
         "provenance/arcas_git.yaml",
@@ -540,7 +540,7 @@ def verify_nurion_bundle(
             raise ValueError("generic Tower VASP context hashes differ")
 
 
-def create_nurion_bundle(
+def create_tower_vasp_bundle(
     campaign_directory: str | Path,
     output_tgz: str | Path,
     tower_config: TowerVaspConfig,
@@ -570,7 +570,7 @@ def create_nurion_bundle(
     if output.exists():
         raise FileExistsError(output)
     write_directory_checksums(root)
-    verify_nurion_bundle(root)
+    verify_tower_vasp_bundle(root)
 
     handle = tempfile.NamedTemporaryFile(
         prefix=".tower-vasp-",
@@ -605,8 +605,8 @@ def create_nurion_bundle(
             tempfile.mkdtemp(prefix=".verify-bundle-", dir=output.parent)
         )
         try:
-            extracted = extract_nurion_bundle(temporary, extracted_parent)
-            verify_nurion_bundle(extracted)
+            extracted = extract_tower_vasp_bundle(temporary, extracted_parent)
+            verify_tower_vasp_bundle(extracted)
         finally:
             import shutil
 
@@ -755,10 +755,10 @@ def create_tower_vasp_result_bundle(
         _pack_success_artifacts(
             campaign,
             staged,
-            int(tower_config.nurion.artifacts["tasks_per_archive"]),
+            int(tower_config.hpc.artifacts["tasks_per_archive"]),
             [str(row["artifact_path"]) for row in vasp_rows],
         )
-        return create_nurion_bundle(staged, output, tower_config)
+        return create_tower_vasp_bundle(staged, output, tower_config)
     finally:
         shutil.rmtree(temporary_parent, ignore_errors=True)
 
@@ -772,7 +772,7 @@ def _safe_member_path(member_name: str) -> PurePosixPath:
     return path
 
 
-def extract_nurion_bundle(
+def extract_tower_vasp_bundle(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
     *,
@@ -809,16 +809,16 @@ def extract_nurion_bundle(
         template_members = [
             member
             for member, path in zip(members, safe_paths, strict=True)
-            if tuple(path.parts[-2:]) == ("configs", "nurion_template.yaml")
+            if tuple(path.parts[-2:]) == ("configs", "hpc_template.yaml")
         ]
         if len(template_members) != 1:
             raise ValueError(
-                "archive requires exactly one configs/nurion_template.yaml"
+                "archive requires exactly one configs/hpc_template.yaml"
             )
         try:
             if bundle_validation is None:
                 template_member = template_members[0]
-                if template_member.size > _BOOTSTRAP_NURION_YAML_MAX_BYTES:
+                if template_member.size > _BOOTSTRAP_HPC_YAML_MAX_BYTES:
                     raise ValueError(
                         "bundled Nurion template exceeds bootstrap size limit"
                     )
@@ -842,7 +842,7 @@ def extract_nurion_bundle(
         if final.exists():
             # 제출 뒤에는 queue/result/runtime 파일이 추가됩니다. 원래 bundle에 checksum으로
             # 고정된 파일이 그대로인지 모두 검사하되 정상 runtime 산출물의 존재는 허용합니다.
-            verify_nurion_bundle(final, allow_runtime_files=True)
+            verify_tower_vasp_bundle(final, allow_runtime_files=True)
             return final
         temporary_root = Path(
             tempfile.mkdtemp(prefix=".extract-tower-vasp-", dir=parent)
@@ -861,7 +861,7 @@ def extract_nurion_bundle(
                     while chunk := source.read(1024 * 1024):
                         output_handle.write(chunk)
             extracted = temporary_root / next(iter(roots))
-            verify_nurion_bundle(extracted)
+            verify_tower_vasp_bundle(extracted)
             os.replace(extracted, final)
         except Exception:
             import shutil

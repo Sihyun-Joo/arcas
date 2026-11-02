@@ -20,7 +20,7 @@ from arcas.workflows.tower_vasp.configuration import (
     EnergyForceReportConfig,
     TowerVaspConfig,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 
 
@@ -797,7 +797,7 @@ def finalize_energy_force_validation(
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     result_bundle = campaign.parent / f"{campaign.name}_result.tgz"
     finalization_path = campaign / "finalization.yaml"

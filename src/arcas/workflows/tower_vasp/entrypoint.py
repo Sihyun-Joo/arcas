@@ -16,16 +16,16 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.for_nurion.controller import (
+from arcas.workflows.tower_vasp.engine.controller import (
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
 )
-from arcas.workflows.tower_vasp.for_nurion.submission import (
+from arcas.workflows.tower_vasp.engine.submission import (
     resume_tower_vasp_campaign,
     run_tower_vasp_campaign,
     submit_tower_vasp_campaign,
 )
-from arcas.workflows.tower_vasp.for_nurion.worker import run_tower_vasp_worker
+from arcas.workflows.tower_vasp.engine.worker import run_tower_vasp_worker
 from arcas.workflows.tower_vasp.single_point import (
     finalize_tower_vasp_single_point_campaign,
 )
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         create.add_argument("--config", required=True)
         create.add_argument("--campaign", help="native NEB prepared campaign directory")
-        create.add_argument("--nurion-config", help="native NEB runtime template")
+        create.add_argument("--hpc-config", help="native NEB runtime template")
         create.add_argument("--output", help="native NEB bundle tgz path")
         submit_bundle = subparsers.add_parser(
             "submit-bundle",
@@ -66,13 +66,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         submit_bundle.add_argument("--bundle", required=True)
         submit_bundle.add_argument("--campaign-parent", required=True)
-        submit_bundle.add_argument("--nurion-config", required=True)
+        submit_bundle.add_argument("--hpc-config", required=True)
         resume = subparsers.add_parser(
             "resume-campaign",
             help="정지한 campaign을 새 runtime generation으로 재개합니다.",
         )
         resume.add_argument("--campaign", required=True)
-        resume.add_argument("--nurion-config", required=True)
+        resume.add_argument("--hpc-config", required=True)
         resume.add_argument(
             "--expired-claim-action",
             required=True,
@@ -88,16 +88,16 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if arguments.campaign is None:
                 raise ValueError("native NEB create-bundle requires --campaign")
-            from arcas.workflows.tower_vasp.bundle import create_nurion_bundle
+            from arcas.workflows.tower_vasp.bundle import create_tower_vasp_bundle
             from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
             from arcas.workflows.tower_vasp.neb import prepare_neb
 
             campaign = prepare_neb(
-                source, arguments.campaign, nurion_config_path=arguments.nurion_config
+                source, arguments.campaign, hpc_config_path=arguments.hpc_config
             )
             config = TowerVaspConfig.from_yaml_paths(
                 campaign_config_path=campaign / "configs/campaign.yaml",
-                nurion_config_path=campaign / "configs/nurion_template.yaml",
+                hpc_config_path=campaign / "configs/hpc_template.yaml",
                 vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
                 method_registry_path=campaign / "configs/calculation_methods.yaml",
             )
@@ -106,9 +106,9 @@ def main(argv: list[str] | None = None) -> int:
                 if arguments.output
                 else campaign.with_suffix(".tgz")
             )
-            print(create_nurion_bundle(campaign, output, config))
+            print(create_tower_vasp_bundle(campaign, output, config))
         else:
-            if arguments.campaign or arguments.nurion_config or arguments.output:
+            if arguments.campaign or arguments.hpc_config or arguments.output:
                 raise ValueError("native-only options require calculation_type=neb")
             print(create_energy_force_vasp_bundle(config_path=arguments.config))
         return 0
@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             run_tower_vasp_campaign(
                 arguments.bundle,
                 arguments.campaign_parent,
-                arguments.nurion_config,
+                arguments.hpc_config,
             )
         )
         return 0
@@ -125,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             resume_tower_vasp_campaign(
                 arguments.campaign,
-                arguments.nurion_config,
+                arguments.hpc_config,
                 expired_claim_action=arguments.expired_claim_action,
             )
         )

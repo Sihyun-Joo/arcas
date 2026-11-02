@@ -895,7 +895,7 @@ RUNTIME_SNAPSHOT_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
-class NurionConfig:
+class HpcConfig:
     """누리온 runtime, PBS, lease와 artifact 정책의 immutable 설정.
 
     현재 서버에서는 경로 문법과 값 관계만 검사합니다. Python/VASP/POTCAR의 실제 존재와
@@ -1290,7 +1290,7 @@ class NurionConfig:
             object.__setattr__(self, "neb", _immutable_mapping(values))
 
     @classmethod
-    def from_yaml(cls, path: str | Path | None = None) -> "NurionConfig":
+    def from_yaml(cls, path: str | Path | None = None) -> "HpcConfig":
         """기본 또는 사용자 Nurion YAML을 한 번 읽고 관계까지 검사한다."""
 
         source = (
@@ -1534,7 +1534,7 @@ class TowerVaspConfig:
     """
 
     campaign: TowerVaspCampaignConfig
-    nurion: NurionConfig
+    hpc: HpcConfig
     vasp_protocol: VaspProtocolConfig
     method_registry: CalculationMethodRegistry
     energy_force_workflow: EnergyForceWorkflowConfig | None
@@ -1589,20 +1589,20 @@ class TowerVaspConfig:
         if self.neb is not None:
             from arcas.calculations.vasp.neb_config import rank_layout
 
-            if self.nurion.neb is None:
+            if self.hpc.neb is None:
                 raise ValueError("native NEB requires neb_runtime")
-            for queue in self.nurion.queues.values():
+            for queue in self.hpc.queues.values():
                 if queue["enabled"]:
                     rank_layout(
                         int(queue["select"]) * int(queue["mpiprocs"]),
                         self.neb.band.n_images_total,
-                        self.nurion.neb["resources"],
+                        self.hpc.neb["resources"],
                     )
             return
         ncore = int(self.vasp_protocol.incar["NCORE"])
         # KPAR가 없는 protocol은 k-point pool이 1개인 것과 같으므로 기존 검증과 동일하다.
         kpar = int(self.vasp_protocol.incar.get("KPAR", 1))
-        for name, queue in self.nurion.queues.items():
+        for name, queue in self.hpc.queues.items():
             if not queue["enabled"]:
                 continue
             mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
@@ -1689,7 +1689,7 @@ class TowerVaspConfig:
         *,
         campaign_config_path: str | Path | None = None,
         energy_force_config_path: str | Path | None = None,
-        nurion_config_path: str | Path | None = None,
+        hpc_config_path: str | Path | None = None,
         vasp_protocol_config_path: str | Path | None = None,
         calculation_config_path: str | Path | None = None,
         anomaly_config_path: str | Path | None = None,
@@ -1720,7 +1720,7 @@ class TowerVaspConfig:
                     )
                 return _load_neb(
                     campaign_config_path,
-                    nurion_path=nurion_config_path,
+                    hpc_path=hpc_config_path,
                     protocol_path=vasp_protocol_config_path,
                     methods_path=method_registry_path,
                 )
@@ -1783,7 +1783,7 @@ class TowerVaspConfig:
             )
         return cls(
             campaign=campaign,
-            nurion=NurionConfig.from_yaml(nurion_config_path),
+            hpc=HpcConfig.from_yaml(hpc_config_path),
             vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_source),
             method_registry=CalculationMethodRegistry.from_yaml(method_registry_path),
             energy_force_workflow=workflow,
@@ -1793,26 +1793,26 @@ class TowerVaspConfig:
 def load_campaign_tower_vasp_config(
     campaign_directory: str | Path,
     *,
-    nurion_config_path: str | Path | None = None,
+    hpc_config_path: str | Path | None = None,
 ) -> TowerVaspConfig:
     """campaign에 고정된 계산 설정과 지정 runtime 정책을 한 번 읽는다.
 
     PBS generation은 환경변수로 자기 누리온 YAML을 명시합니다. 수동 복구 준비 단계는
-    ``nurion_config_path``를 직접 넘겨 live shell 환경과 무관하게 같은 loader를 재사용합니다.
+    ``hpc_config_path``를 직접 넘겨 live shell 환경과 무관하게 같은 loader를 재사용합니다.
     """
 
     campaign = Path(campaign_directory).expanduser().resolve()
     configured = (
-        os.environ.get("ARCAS_TOWER_VASP_NURION_CONFIG")
-        if nurion_config_path is None
-        else str(nurion_config_path)
+        os.environ.get("ARCAS_TOWER_VASP_HPC_CONFIG")
+        if hpc_config_path is None
+        else str(hpc_config_path)
     )
-    nurion_path = (
-        campaign / "runtime/nurion.yaml"
+    hpc_path = (
+        campaign / "runtime/hpc.yaml"
         if configured is None
         else Path(configured).expanduser().resolve()
     )
-    if not nurion_path.is_relative_to(campaign):
+    if not hpc_path.is_relative_to(campaign):
         raise ValueError(
             "campaign Nurion config must stay inside the campaign directory"
         )
@@ -1822,7 +1822,7 @@ def load_campaign_tower_vasp_config(
     if manifest_schema == 3 and manifest.get("calculation_type") == "vasp_neb":
         return _load_neb(
             config_directory / "campaign.yaml",
-            nurion_path=nurion_path,
+            hpc_path=hpc_path,
             protocol_path=config_directory / "vasp_protocol.yaml",
             methods_path=config_directory / "calculation_methods.yaml",
         )
@@ -1843,7 +1843,7 @@ def load_campaign_tower_vasp_config(
         energy_force_config_path=(
             energy_force_snapshot if energy_force_snapshot.is_file() else None
         ),
-        nurion_config_path=nurion_path,
+        hpc_config_path=hpc_path,
         vasp_protocol_config_path=protocol_snapshot,
         calculation_config_path=(
             config_directory / "execution.yaml" if manifest_schema == 1 else None
@@ -1864,7 +1864,7 @@ def load_campaign_runtime_snapshot(
     campaign_directory: str | Path,
     *,
     runtime_snapshot_path: str | Path | None = None,
-    nurion_config_path: str | Path | None = None,
+    hpc_config_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """현재 PBS generation이 명시한 runtime snapshot을 campaign 안에서 읽는다."""
 
@@ -1887,11 +1887,11 @@ def load_campaign_runtime_snapshot(
         raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
     configured_nurion_value = (
         os.environ.get(
-            "ARCAS_TOWER_VASP_NURION_CONFIG",
-            str(campaign / "runtime/nurion.yaml"),
+            "ARCAS_TOWER_VASP_HPC_CONFIG",
+            str(campaign / "runtime/hpc.yaml"),
         )
-        if nurion_config_path is None
-        else str(nurion_config_path)
+        if hpc_config_path is None
+        else str(hpc_config_path)
     )
     configured_nurion = Path(configured_nurion_value).expanduser().resolve()
     if not configured_nurion.is_relative_to(campaign):
@@ -1901,7 +1901,7 @@ def load_campaign_runtime_snapshot(
     return {
         **document,
         "runtime_snapshot_path": str(path),
-        "nurion_config_path": str(configured_nurion),
+        "hpc_config_path": str(configured_nurion),
     }
 
 
@@ -2254,7 +2254,7 @@ class NebCampaign:
         )
 
 
-def _load_neb(path, *, nurion_path=None, protocol_path=None, methods_path=None):
+def _load_neb(path, *, hpc_path=None, protocol_path=None, methods_path=None):
     """기존 Tower root를 재사용하여 NEB가 두 번째 scheduler를 만들지 않게 한다."""
     neb = NebCampaign.from_yaml(path)
     protocol = VaspProtocolConfig.from_yaml(protocol_path or neb.protocol_path())
@@ -2277,14 +2277,14 @@ def _load_neb(path, *, nurion_path=None, protocol_path=None, methods_path=None):
         source_path=neb.source_path,
         source_sha256=neb.source_sha256,
     )
-    nurion = NurionConfig.from_yaml(
-        nurion_path or default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    hpc = HpcConfig.from_yaml(
+        hpc_path or default_config_path("workflows/tower_vasp/nurion_neb.yaml")
     )
-    if nurion.neb is None:
+    if hpc.neb is None:
         raise ValueError("native NEB requires a dedicated neb_runtime section")
     return TowerVaspConfig(
         campaign,
-        nurion,
+        hpc,
         protocol,
         CalculationMethodRegistry.from_yaml(methods_path),
         None,

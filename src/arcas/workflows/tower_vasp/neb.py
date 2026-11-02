@@ -52,7 +52,7 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -104,7 +104,7 @@ def _indices(values, n, name):
     return set(values)
 
 
-def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> Path:
+def prepare_neb(config_path, campaign_directory, *, hpc_config_path=None) -> Path:
     """승인된 source를 복사·검증하고 native task DAG와 배포 입력을 만든다.
 
     입력값/기능
@@ -118,7 +118,7 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
     미승인 source 변경, 모호한 원자 대응, lower-layer 이동은 준비 단계에서 거부합니다.
     """
     config = TowerVaspConfig.from_yaml_paths(
-        campaign_config_path=config_path, nurion_config_path=nurion_config_path
+        campaign_config_path=config_path, hpc_config_path=hpc_config_path
     )
     if config.neb is None:
         raise ValueError("prepare_neb requires native NEB campaign")
@@ -156,7 +156,7 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
     shutil.copyfile(
         config.method_registry.source_path, configs / "calculation_methods.yaml"
     )
-    shutil.copyfile(config.nurion.source_path, configs / "nurion_template.yaml")
+    shutil.copyfile(config.hpc.source_path, configs / "hpc_template.yaml")
     (root / "inputs/neb_sources").mkdir(parents=True, exist_ok=True)
     cases = []
     tasks = []
@@ -439,7 +439,7 @@ def register_neb(campaign, config):
     """기존 queue에 한 번 고정한 native DAG를 멱등 등록한다."""
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
-        campaign, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        campaign, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     references = []
     names = set(TowerVaspTaskReference.__dataclass_fields__)
@@ -475,12 +475,12 @@ def check_capabilities(campaign, config, vasp_binaries):
     ----
     사용자/site가 만든 capability_manifest가 없으면 제출을 막습니다. 파일명만으로 VTST를 추정하지 않습니다.
     """
-    value = config.nurion.neb["capability_manifest"]
+    value = config.hpc.neb["capability_manifest"]
     if value is None:
         raise ValueError("verified VTST capability_manifest is required")
     path = Path(str(value)).expanduser()
     if not path.is_absolute():
-        path = (config.nurion.source_path.parent / path).resolve()
+        path = (config.hpc.source_path.parent / path).resolve()
     document = load_yaml_mapping(path)
     if document.get("schema_version") != 1 or not isinstance(
         document.get("binaries"), dict
@@ -1059,7 +1059,7 @@ def _run_task(
             validate=lambda r: repository.read(r["commit_id"]),
         )
         return
-    resources = dict(config.nurion.neb["resources"])
+    resources = dict(config.hpc.neb["resources"])
     mpi_ranks = int(execution["mpi_ranks"])
     if reference.task_kind == "endpoint_relaxation":
         source = initial if stage == "endpoint_initial" else final
@@ -1208,13 +1208,13 @@ def _run_task(
                 seen.add(frame.step)
 
         variant = "gamma" if record.is_gamma_only else "standard"
-        timeout = float(config.nurion.worker["task_timeout_s"])
+        timeout = float(config.hpc.worker["task_timeout_s"])
         if deadline is not None:
             timeout = min(
                 timeout,
                 deadline
                 - time.time()
-                - float(config.nurion.worker["worker_walltime_reserve_s"]),
+                - float(config.hpc.worker["worker_walltime_reserve_s"]),
             )
         if timeout <= 0:
             raise TimeoutError("worker deadline reserve reached before launch")
@@ -1222,18 +1222,18 @@ def _run_task(
             vasp_command(runtime, mpi_ranks, variant),
             work,
             timeout_s=timeout,
-            poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
+            poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
             termination_grace_s=float(
-                config.nurion.worker["process_termination_grace_s"]
+                config.hpc.worker["process_termination_grace_s"]
             ),
             stdout_maximum_bytes=int(
-                config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                config.hpc.artifacts["maximum_retained_stdout_bytes"]
             ),
             stdout_head_bytes=int(
-                config.nurion.artifacts["retained_stdout_head_bytes"]
+                config.hpc.artifacts["retained_stdout_head_bytes"]
             ),
             stdout_tail_bytes=int(
-                config.nurion.artifacts["retained_stdout_tail_bytes"]
+                config.hpc.artifacts["retained_stdout_tail_bytes"]
             ),
             progress_callback=observe_endpoint,
         )
@@ -1355,13 +1355,13 @@ def _run_task(
             ):
                 raise ValueError("matched static physics differs from CI")
             variant = "gamma" if record.is_gamma_only else "standard"
-            timeout = float(config.nurion.worker["task_timeout_s"])
+            timeout = float(config.hpc.worker["task_timeout_s"])
             if deadline is not None:
                 timeout = min(
                     timeout,
                     deadline
                     - time.time()
-                    - float(config.nurion.worker["worker_walltime_reserve_s"]),
+                    - float(config.hpc.worker["worker_walltime_reserve_s"]),
                 )
             if timeout <= 0:
                 raise TimeoutError(
@@ -1372,19 +1372,19 @@ def _run_task(
                 work,
                 timeout_s=timeout,
                 poll_interval_s=float(
-                    config.nurion.worker["process_polling_interval_s"]
+                    config.hpc.worker["process_polling_interval_s"]
                 ),
                 termination_grace_s=float(
-                    config.nurion.worker["process_termination_grace_s"]
+                    config.hpc.worker["process_termination_grace_s"]
                 ),
                 stdout_maximum_bytes=int(
-                    config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                    config.hpc.artifacts["maximum_retained_stdout_bytes"]
                 ),
                 stdout_head_bytes=int(
-                    config.nurion.artifacts["retained_stdout_head_bytes"]
+                    config.hpc.artifacts["retained_stdout_head_bytes"]
                 ),
                 stdout_tail_bytes=int(
-                    config.nurion.artifacts["retained_stdout_tail_bytes"]
+                    config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=lambda: queue.heartbeat(reference, worker_id),
             )
@@ -1628,13 +1628,13 @@ def _run_task(
         )
         return value
 
-    timeout = float(config.nurion.worker["task_timeout_s"])
+    timeout = float(config.hpc.worker["task_timeout_s"])
     if deadline is not None:
         timeout = min(
             timeout,
             deadline
             - time.time()
-            - float(config.nurion.worker["worker_walltime_reserve_s"]),
+            - float(config.hpc.worker["worker_walltime_reserve_s"]),
         )
     if timeout <= 0:
         raise TimeoutError("worker deadline reserve reached before launch")
@@ -1642,13 +1642,13 @@ def _run_task(
         vasp_command(runtime, mpi_ranks, variant),
         native,
         timeout_s=timeout,
-        poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
-        termination_grace_s=float(config.nurion.worker["process_termination_grace_s"]),
+        poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
+        termination_grace_s=float(config.hpc.worker["process_termination_grace_s"]),
         stdout_maximum_bytes=int(
-            config.nurion.artifacts["maximum_retained_stdout_bytes"]
+            config.hpc.artifacts["maximum_retained_stdout_bytes"]
         ),
-        stdout_head_bytes=int(config.nurion.artifacts["retained_stdout_head_bytes"]),
-        stdout_tail_bytes=int(config.nurion.artifacts["retained_stdout_tail_bytes"]),
+        stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
+        stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
         progress_callback=observe,
     )
     if process.return_code != 0:
@@ -1784,17 +1784,17 @@ def run_neb_worker(
     ):
         raise ValueError("worker requires PBS identity and MPI rank provenance")
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     repository = BandRepository(root)
     counts = {"completed": 0, "failed": 0, "cleanup_unproven": 0}
     import time
 
-    for _ in range(int(config.nurion.worker["maximum_tasks_per_worker"])):
+    for _ in range(int(config.hpc.worker["maximum_tasks_per_worker"])):
         if (
             worker_deadline_epoch_s is not None
             and worker_deadline_epoch_s - time.time()
-            < float(config.nurion.worker["minimum_remaining_walltime_s"])
+            < float(config.hpc.worker["minimum_remaining_walltime_s"])
         ):
             break
         reference = queue.claim(worker_id, execution_provenance=execution)
@@ -1901,10 +1901,10 @@ def run_neb_worker(
                     if infrastructure
                     else "calculation",
                     maximum_calculation_attempts=int(
-                        config.nurion.neb["maximum_calculation_attempts"]
+                        config.hpc.neb["maximum_calculation_attempts"]
                     ),
                     maximum_infrastructure_retries=int(
-                        config.nurion.neb["maximum_infrastructure_retries"]
+                        config.hpc.neb["maximum_infrastructure_retries"]
                     ),
                     reason=str(exc),
                 )
@@ -2015,7 +2015,7 @@ def finalize_neb(campaign):
     config = load_campaign_tower_vasp_config(root)
     repository = BandRepository(root)
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     tasks = VaspValidationRepository.open_existing(root).read_tasks().to_pylist()
     states = {task["task_id"]: queue.task_state(task["task_id"]) for task in tasks}
@@ -2177,7 +2177,7 @@ def collect_neb(campaign):
     root = Path(campaign).expanduser().resolve()
     config = load_campaign_tower_vasp_config(root)
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     repository = BandRepository(root)
     for case in _cases(root):

@@ -131,7 +131,7 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
         },
         replace_existing=False,
     )
-    monkeypatch.setattr(result_subset, "verify_nurion_bundle", lambda *args, **kwargs: None)
+    monkeypatch.setattr(result_subset, "verify_tower_vasp_bundle", lambda *args, **kwargs: None)
     monkeypatch.setattr(result_subset, "find_arcas_git_repository", lambda: tmp_path)
     monkeypatch.setattr(
         result_subset,

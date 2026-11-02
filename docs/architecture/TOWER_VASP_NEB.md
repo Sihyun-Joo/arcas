@@ -10,13 +10,13 @@ from arcas.workflows.tower_vasp.neb import prepare_neb, collect_neb, finalize_ne
 campaign = prepare_neb(
     "unary_ooh_vasp_neb.yaml",
     "/new/campaign",
-    nurion_config_path="nurion_vasp_neb_runtime.yaml",
+    hpc_config_path="nurion_vasp_neb_runtime.yaml",
 )
 # 결과가 생긴 뒤 같은 immutable 평가 근거를 재집계한다.
 status = collect_neb(campaign)
 ```
 
-준비는 계산이나 PBS 제출을 실행하지 않는다. 기존 Tower CLI의 `create-bundle --config ... --campaign ... --nurion-config ... --output ...`이 준비와 배포 archive를 연결한다. submit, worker, collect, finalize는 기존 Tower/PBS 진입점에서 calculation_type별로 분기한다. native band는 이미지 하나씩 분리하지 않고 단계당 VASP MPI 실행 하나다.
+준비는 계산이나 PBS 제출을 실행하지 않는다. 기존 Tower CLI의 `create-bundle --config ... --campaign ... --hpc-config ... --output ...`이 준비와 배포 archive를 연결한다. submit, worker, collect, finalize는 기존 Tower/PBS 진입점에서 calculation_type별로 분기한다. native band는 이미지 하나씩 분리하지 않고 단계당 VASP MPI 실행 하나다.
 
 새로운 주요 이름은 `StageConfig`, `BandConfig`, `BandFrame`, `StageResult`, `BandCheck`, `BandRepository`, `NebCampaign`, `ParentBand`이다. 서로 다른 모듈의 BandConfig는 내부에서 정의 모듈을 직접 import하여 구분한다.
 

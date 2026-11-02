@@ -31,13 +31,13 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
     assert config.energy_force.source_pbc == (True, True, False)
     assert config.energy_force.comparison_pbc == (True, True, True)
     assert config.vasp_protocol.method_id == "oc20-d3"
-    assert config.nurion.queues["normal"]["select"] == 2
-    assert config.nurion.controller["walltime"] == "12:00:00"
-    assert config.nurion.worker["task_timeout_s"] == 21600
-    assert config.nurion.worker["maximum_calculation_attempts"] == 3
-    assert config.nurion.worker["maximum_infrastructure_retries"] == 5
+    assert config.hpc.queues["normal"]["select"] == 2
+    assert config.hpc.controller["walltime"] == "12:00:00"
+    assert config.hpc.worker["task_timeout_s"] == 21600
+    assert config.hpc.worker["maximum_calculation_attempts"] == 3
+    assert config.hpc.worker["maximum_infrastructure_retries"] == 5
     with pytest.raises(TypeError):
-        config.nurion.queues["normal"]["select"] = 1  # type: ignore[index]
+        config.hpc.queues["normal"]["select"] = 1  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
         config.energy_force.base_seed = 1  # type: ignore[misc]
 
@@ -67,13 +67,13 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
     """manifest용 dictionary를 바꿔도 실행 중 root config는 바뀌지 않는다."""
 
     config = TowerVaspConfig.from_yaml_paths()
-    snapshot = config.nurion.to_dict()
+    snapshot = config.hpc.to_dict()
     assert snapshot["schema_version"] == 5
     assert "stdout_tail_lines" not in snapshot["artifacts"]
     assert "keep_failed_work_directory" not in snapshot["artifacts"]
     snapshot["queues"]["normal"]["select"] = 99
 
-    assert config.nurion.queues["normal"]["select"] == 2
+    assert config.hpc.queues["normal"]["select"] == 2
 
 
 def test_generic_campaign_config_loads_without_energy_force(tmp_path) -> None:
@@ -516,17 +516,17 @@ def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(
 
     import yaml
 
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     config = TowerVaspConfig.from_yaml_paths()
-    assert dict(config.nurion.runtime["vasp_binary_environment_variables"]) == {
+    assert dict(config.hpc.runtime["vasp_binary_environment_variables"]) == {
         "standard": "VASP_BIN",
         "gamma": "VASP_GAM_BIN",
     }
-    assert config.nurion.to_dict()["schema_version"] == 5
+    assert config.hpc.to_dict()["schema_version"] == 5
 
     def variant(mutate):
-        document = yaml.safe_load(config.nurion.source_path.read_text(encoding="utf-8"))
+        document = yaml.safe_load(config.hpc.source_path.read_text(encoding="utf-8"))
         mutate(document)
         path = tmp_path / "nurion.yaml"
         write_atomic_yaml(path, document, replace_existing=True)
@@ -542,11 +542,11 @@ def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(
         document["runtime"]["vasp_binary_environment_variables"]["gamma"] = "VASP_BIN"
 
     with pytest.raises(ValueError, match="schema_version"):
-        NurionConfig.from_yaml(variant(downgrade))
+        HpcConfig.from_yaml(variant(downgrade))
     with pytest.raises(ValueError, match="vasp_binary_environment_variables"):
-        NurionConfig.from_yaml(variant(drop_gamma))
+        HpcConfig.from_yaml(variant(drop_gamma))
     with pytest.raises(ValueError, match="distinct"):
-        NurionConfig.from_yaml(variant(same_names))
+        HpcConfig.from_yaml(variant(same_names))
 
 
 def _neb_yaml(tmp_path, mutate=None):
@@ -571,11 +571,11 @@ def test_native_neb_root_uses_neutral_geometry_and_dedicated_runtime(tmp_path):
     assert config.neb.geometry().n_images_total == 10
     assert config.neb.idpp().method == "improvedtangent"
     assert config.neb.document["calculation"]["surface_relaxation"]["enabled"] is False
-    assert config.nurion.neb["resources"]["NCORE"] == 4
-    assert config.nurion.neb["maximum_active_band_jobs"] == 1
-    assert config.nurion.to_dict()["schema_version"] == 6
+    assert config.hpc.neb["resources"]["NCORE"] == 4
+    assert config.hpc.neb["maximum_active_band_jobs"] == 1
+    assert config.hpc.to_dict()["schema_version"] == 6
     assert {
-        name for name, queue in config.nurion.queues.items() if queue["enabled"]
+        name for name, queue in config.hpc.queues.items() if queue["enabled"]
     } == {"flat"}
     with pytest.raises(TypeError):
         config.neb.document["calculation"]["surface_relaxation"]["enabled"] = True
@@ -694,7 +694,7 @@ def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -703,15 +703,15 @@ def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document, sort_keys=False))
     with pytest.raises((TypeError, ValueError)):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)
 
 
 def test_native_runtime_schema5_stays_compatible_and_rank_image_mismatch_fails(
     tmp_path,
 ):
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
-    assert NurionConfig.from_yaml().neb is None
+    assert HpcConfig.from_yaml().neb is None
     path = _neb_yaml(
         tmp_path, lambda doc: doc["calculation"]["neb"].update(n_images_total=9)
     )
@@ -735,7 +735,7 @@ def test_native_runtime_does_not_coerce_bool_resources(tmp_path, section, key):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -744,7 +744,7 @@ def test_native_runtime_does_not_coerce_bool_resources(tmp_path, section, key):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(TypeError, match="integers"):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)
 
 
 def test_root_neb_child_cannot_be_mixed_into_legacy_campaign(tmp_path):
@@ -832,7 +832,7 @@ def test_native_runtime_rejects_ambiguous_retry_owners(tmp_path, key):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -841,4 +841,4 @@ def test_native_runtime_rejects_ambiguous_retry_owners(tmp_path, key):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(ValueError, match="must equal worker"):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)

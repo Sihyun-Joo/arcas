@@ -1,4 +1,4 @@
-"""누리온 worker에서 Tower VASP task를 한 건씩 실행한다."""
+"""HPC worker 할당 안에서 Tower VASP task를 한 건씩 실행한다."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -324,7 +324,7 @@ def _run_claimed_task(
     """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
 
     if _successful_result_exists(repository, reference):
-        if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+        if bool(config.hpc.artifacts["remove_successful_work_directory"]):
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)
             if task_work_directory.exists():
                 shutil.rmtree(task_work_directory)
@@ -368,15 +368,15 @@ def _run_claimed_task(
 
             nonlocal last_heartbeat
             now = time.monotonic()
-            if now - last_heartbeat >= float(config.nurion.worker["heartbeat_s"]):
+            if now - last_heartbeat >= float(config.hpc.worker["heartbeat_s"]):
                 queue.heartbeat(reference, worker_id)
                 last_heartbeat = now
 
-        configured_timeout = float(config.nurion.worker["task_timeout_s"])
+        configured_timeout = float(config.hpc.worker["task_timeout_s"])
         try:
             effective_timeout, deadline_limited = _effective_vasp_timeout_s(
                 configured_timeout,
-                float(config.nurion.worker["worker_walltime_reserve_s"]),
+                float(config.hpc.worker["worker_walltime_reserve_s"]),
                 worker_deadline_epoch_s,
             )
         except RuntimeError as exc:
@@ -394,19 +394,19 @@ def _run_claimed_task(
                 work_directory,
                 timeout_s=effective_timeout,
                 poll_interval_s=float(
-                    config.nurion.worker["process_polling_interval_s"]
+                    config.hpc.worker["process_polling_interval_s"]
                 ),
                 termination_grace_s=float(
-                    config.nurion.worker["process_termination_grace_s"]
+                    config.hpc.worker["process_termination_grace_s"]
                 ),
                 stdout_maximum_bytes=int(
-                    config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                    config.hpc.artifacts["maximum_retained_stdout_bytes"]
                 ),
                 stdout_head_bytes=int(
-                    config.nurion.artifacts["retained_stdout_head_bytes"]
+                    config.hpc.artifacts["retained_stdout_head_bytes"]
                 ),
                 stdout_tail_bytes=int(
-                    config.nurion.artifacts["retained_stdout_tail_bytes"]
+                    config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=heartbeat_if_due,
             )
@@ -466,7 +466,7 @@ def _run_claimed_task(
             reference,
             run_id,
             work_directory,
-            config.nurion.artifacts,
+            config.hpc.artifacts,
         )
         repository.write_vasp_result_part(
             task_key,
@@ -520,9 +520,9 @@ def _run_claimed_task(
         ("WAVECAR", "remove_wavecar_after_success"),
         ("CHGCAR", "remove_chgcar_after_success"),
     ):
-        if bool(config.nurion.artifacts[enabled_key]):
+        if bool(config.hpc.artifacts[enabled_key]):
             (work_directory / name).unlink(missing_ok=True)
-    if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+    if bool(config.hpc.artifacts["remove_successful_work_directory"]):
         shutil.rmtree(campaign / "work" / task_key)
     queue.mark_done(reference, worker_id)
 
@@ -584,7 +584,7 @@ def run_tower_vasp_worker(
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
     try:
@@ -595,15 +595,15 @@ def run_tower_vasp_worker(
         ) from exc
     deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
     deadline = None if deadline_text is None else float(deadline_text)
-    maximum_tasks = int(tower_config.nurion.worker["maximum_tasks_per_worker"])
+    maximum_tasks = int(tower_config.hpc.worker["maximum_tasks_per_worker"])
     minimum_remaining = float(
-        tower_config.nurion.worker["minimum_remaining_walltime_s"]
+        tower_config.hpc.worker["minimum_remaining_walltime_s"]
     )
     maximum_calculation_attempts = int(
-        tower_config.nurion.worker["maximum_calculation_attempts"]
+        tower_config.hpc.worker["maximum_calculation_attempts"]
     )
     maximum_infrastructure_retries = int(
-        tower_config.nurion.worker["maximum_infrastructure_retries"]
+        tower_config.hpc.worker["maximum_infrastructure_retries"]
     )
     execution = _execution_provenance(worker_id, mpi_ranks)
 
@@ -678,13 +678,13 @@ def run_tower_vasp_worker(
             )
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)
             if bool(
-                tower_config.nurion.artifacts[
+                tower_config.hpc.artifacts[
                     "delete_failed_work_directory_after_audit"
                 ]
             ):
                 shutil.rmtree(task_work_directory, ignore_errors=False)
             elif bool(
-                tower_config.nurion.artifacts["delete_failed_stdout_after_audit"]
+                tower_config.hpc.artifacts["delete_failed_stdout_after_audit"]
             ):
                 (
                     task_work_directory

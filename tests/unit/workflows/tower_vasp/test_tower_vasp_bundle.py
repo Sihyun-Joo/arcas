@@ -11,10 +11,10 @@ from arcas.storage.atomic_documents import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
     copy_arcas_source_snapshot,
-    create_nurion_bundle,
-    extract_nurion_bundle,
+    create_tower_vasp_bundle,
+    extract_tower_vasp_bundle,
     verify_arcas_source_snapshot,
-    verify_nurion_bundle,
+    verify_tower_vasp_bundle,
 )
 import arcas.workflows.tower_vasp.bundle as tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
@@ -41,7 +41,7 @@ def _campaign(tmp_path, config: TowerVaspConfig):
     )
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion_template.yaml": config.nurion.source_path,
+        "hpc_template.yaml": config.hpc.source_path,
         "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -83,17 +83,17 @@ def test_bundle_round_trip_revalidates_every_file(tmp_path) -> None:
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = _campaign(tmp_path, config)
-    bundle = create_nurion_bundle(campaign, tmp_path / "campaign.tgz", config)
+    bundle = create_tower_vasp_bundle(campaign, tmp_path / "campaign.tgz", config)
     destination = tmp_path / "nurion"
     destination.mkdir()
 
-    extracted = extract_nurion_bundle(bundle, destination)
-    verify_nurion_bundle(extracted)
+    extracted = extract_tower_vasp_bundle(bundle, destination)
+    verify_tower_vasp_bundle(extracted)
     assert not (extracted / "package").exists()
     assert (extracted / "provenance/arcas_git.yaml").is_file()
     # 제출 뒤 생긴 runtime 파일은 허용하되 원래 checksum 파일은 다시 전부 검사합니다.
     (extracted / "provenance/runtime_snapshot.yaml").write_text("schema_version: 1\n")
-    assert extract_nurion_bundle(bundle, destination) == extracted
+    assert extract_tower_vasp_bundle(bundle, destination) == extracted
 
 
 def test_bundle_extraction_rejects_parent_traversal_before_writing(tmp_path) -> None:
@@ -109,7 +109,7 @@ def test_bundle_extraction_rejects_parent_traversal_before_writing(tmp_path) -> 
     destination.mkdir()
 
     with pytest.raises(ValueError, match="unsafe archive member"):
-        extract_nurion_bundle(bundle, destination)
+        extract_tower_vasp_bundle(bundle, destination)
     assert not (tmp_path / "escaped.txt").exists()
 
 

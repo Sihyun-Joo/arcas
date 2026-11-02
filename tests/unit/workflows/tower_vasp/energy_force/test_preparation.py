@@ -22,7 +22,7 @@ from arcas.storage.adsorption_traj_repository import (
 )
 from arcas.structures.base import AtomicStructure
 import arcas.workflows.tower_vasp.energy_force.preparation as energy_force_run
-from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
+from arcas.workflows.tower_vasp.bundle import extract_tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 
 
@@ -245,6 +245,6 @@ def test_create_bundle_reuses_reference_pool_without_recalculating(tmp_path, mon
 
     extracted_parent = tmp_path / "extracted"
     extracted_parent.mkdir()
-    extracted = extract_nurion_bundle(bundle, extracted_parent)
+    extracted = extract_tower_vasp_bundle(bundle, extracted_parent)
     assert (extracted / "checksums.sha256").is_file()
     assert (extracted / "configs/bundle_config.yaml").is_file()

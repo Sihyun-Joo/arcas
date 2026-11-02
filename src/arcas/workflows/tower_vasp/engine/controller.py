@@ -1,4 +1,8 @@
-"""누리온 PBS worker pool을 task queue 상태에 맞춰 조정하는 controller."""
+"""HPC scheduler의 worker pool을 task queue 상태에 맞춰 조정하는 controller.
+
+scheduler 고유 동작(조회·제출·script)은 site adapter(``for_<site>``)가 맡고, 이 모듈은
+queue 상태·lease·handoff 판단만 소유한다.
+"""
 
 from __future__ import annotations
 
@@ -21,12 +25,12 @@ from arcas.workflows.tower_vasp.configuration import (
 )
 from arcas.workflows.tower_vasp.for_nurion.pbs import (
     job_dead,
-    query_nurion_jobs,
-    submit_nurion_job,
+    query_pbs_jobs,
+    submit_pbs_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 
 def _write_recovered_claim_failures(
@@ -198,7 +202,7 @@ def _submit_native_worker(
     }
     write_atomic_yaml(path, receipt, replace_existing=False)
     try:
-        job_id = submit_nurion_job(str(runtime["qsub_executable"]), script)
+        job_id = submit_pbs_job(str(runtime["qsub_executable"]), script)
     except Exception:
         write_atomic_yaml(path, {**receipt, "status": "unknown"}, replace_existing=True)
         raise
@@ -257,24 +261,24 @@ def _user_queue_free_slots(
 ) -> int:
     """관측된 PBS queued 한도에서 현재 사용자의 active job을 뺀 여유를 반환한다."""
 
-    queue = config.nurion.queues[queue_name]
+    queue = config.hpc.queues[queue_name]
     maximum = int(queue["maximum_queued_jobs_per_user"])
     return max(0, maximum - len(_active_queue_jobs(queue_name, jobs)))
 
 
-def select_nurion_controller_queue(
+def select_controller_queue(
     jobs: Sequence[Mapping[str, str]],
     config: TowerVaspConfig,
 ) -> str | None:
     """계산하지 않는 controller의 독립 queue 우선순위에서 빈 slot을 찾는다."""
 
-    for name in config.nurion.controller["queue_priority"]:
+    for name in config.hpc.controller["queue_priority"]:
         if _user_queue_free_slots(str(name), jobs, config) > 0:
             return str(name)
     return None
 
 
-def select_nurion_worker_queue(
+def select_worker_queue(
     jobs: Sequence[Mapping[str, str]],
     config: TowerVaspConfig,
     *,
@@ -293,9 +297,9 @@ def select_nurion_worker_queue(
             and job.get("job_state") not in {"F", "C"}
             for job in jobs
         )
-        if active >= int(config.nurion.neb["maximum_active_band_jobs"]):
+        if active >= int(config.hpc.neb["maximum_active_band_jobs"]):
             return None
-    for item in config.nurion.worker["queue_plan"]:
+    for item in config.hpc.worker["queue_plan"]:
         name = str(item["queue_name"])
         queue_jobs = _active_queue_jobs(name, jobs)
         campaign_jobs = sum(
@@ -304,7 +308,7 @@ def select_nurion_worker_queue(
         campaign_free = int(item["maximum_active_worker_jobs"]) - campaign_jobs
         user_free = _user_queue_free_slots(name, jobs, config)
         if controller_queue == name:
-            user_free -= int(config.nurion.controller["self_reserve"])
+            user_free -= int(config.hpc.controller["self_reserve"])
         if min(campaign_free, user_free) > 0:
             return name
     return None
@@ -321,23 +325,23 @@ def _write_next_worker_script(
     existing = len(tuple((campaign / "launchers").glob("worker-*.pbs")))
     worker_id = f"worker-{existing + 1:05d}"
     script = campaign / "launchers" / f"worker-{existing + 1:05d}.pbs"
-    queue = config.nurion.queues[queue_name]
+    queue = config.hpc.queues[queue_name]
     write_worker_pbs_script(
         script,
         job_name=make_tower_vasp_job_name(
-            str(config.nurion.pbs["worker_job_name_prefix"]),
+            str(config.hpc.pbs["worker_job_name_prefix"]),
             config.campaign_id,
-            int(config.nurion.pbs["job_name_maximum_length"]),
+            int(config.hpc.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
-        account=str(config.nurion.pbs["account"]),
-        core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
+        account=str(config.hpc.pbs["account"]),
+        core_dump_limit_blocks=int(config.hpc.pbs["core_dump_limit_blocks"]),
         queue=queue,
-        module_loads=config.nurion.runtime["module_loads"],
+        module_loads=config.hpc.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
         arcas_source_directory=str(runtime["arcas_source_directory"]),
         runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
-        nurion_config_path=str(runtime["nurion_config_path"]),
+        hpc_config_path=str(runtime["hpc_config_path"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         worker_id=worker_id,
@@ -359,34 +363,34 @@ def _submit_next_controller(
     index = len(tuple((campaign / "launchers").glob("controller-*.pbs"))) + 1
     script = campaign / "launchers" / f"controller-{index:05d}.pbs"
     resources = {
-        **dict(config.nurion.controller),
-        "walltime": str(config.nurion.controller["walltime"]),
+        **dict(config.hpc.controller),
+        "walltime": str(config.hpc.controller["walltime"]),
     }
     write_controller_pbs_script(
         script,
         job_name=make_tower_vasp_job_name(
-            str(config.nurion.pbs["controller_job_name_prefix"]),
+            str(config.hpc.pbs["controller_job_name_prefix"]),
             config.campaign_id,
-            int(config.nurion.pbs["job_name_maximum_length"]),
+            int(config.hpc.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
-        account=str(config.nurion.pbs["account"]),
-        core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
-        queue=config.nurion.queues[queue_name],
+        account=str(config.hpc.pbs["account"]),
+        core_dump_limit_blocks=int(config.hpc.pbs["core_dump_limit_blocks"]),
+        queue=config.hpc.queues[queue_name],
         controller_resources=resources,
-        module_loads=config.nurion.runtime["module_loads"],
+        module_loads=config.hpc.runtime["module_loads"],
         python_executable=str(runtime["python_executable"]),
         arcas_source_directory=str(runtime["arcas_source_directory"]),
         runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
-        nurion_config_path=str(runtime["nurion_config_path"]),
+        hpc_config_path=str(runtime["hpc_config_path"]),
         config_root=campaign / "configs",
         campaign_directory=campaign,
         walltime_seconds=pbs_walltime_seconds(
-            str(config.nurion.controller["walltime"])
+            str(config.hpc.controller["walltime"])
         ),
         automatic_restart_count=automatic_restart_count,
     )
-    return submit_nurion_job(str(runtime["qsub_executable"]), script)
+    return submit_pbs_job(str(runtime["qsub_executable"]), script)
 
 
 def resubmit_tower_vasp_controller_after_failure(
@@ -405,7 +409,7 @@ def resubmit_tower_vasp_controller_after_failure(
     current_count = int(
         os.environ.get("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
     )
-    maximum = int(tower_config.nurion.controller["maximum_automatic_restarts"])
+    maximum = int(tower_config.hpc.controller["maximum_automatic_restarts"])
     pbs_job_id = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
     receipt_root = campaign / "provenance/controller_failures"
     receipt_root.mkdir(parents=True, exist_ok=True)
@@ -425,11 +429,11 @@ def resubmit_tower_vasp_controller_after_failure(
             replace_existing=True,
         )
         return None
-    jobs = query_nurion_jobs(
+    jobs = query_pbs_jobs(
         str(runtime["qstat_executable"]),
         user=getpass.getuser(),
     )
-    selected = select_nurion_controller_queue(jobs, tower_config)
+    selected = select_controller_queue(jobs, tower_config)
     if selected is None:
         write_atomic_yaml(
             receipt_path,
@@ -486,7 +490,7 @@ def run_tower_vasp_controller(
     campaign = Path(campaign_directory).expanduser().resolve()
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     repository = VaspValidationRepository.open_existing(campaign)
     runtime = load_campaign_runtime_snapshot(campaign)
@@ -508,7 +512,7 @@ def run_tower_vasp_controller(
             )
         else:
             heartbeat = float(claim.stat().st_mtime)
-        if time.time() - heartbeat <= int(tower_config.nurion.controller["lease_s"]):
+        if time.time() - heartbeat <= int(tower_config.hpc.controller["lease_s"]):
             raise RuntimeError("another Tower VASP controller owns this campaign")
         if native:
             previous_id = (
@@ -552,7 +556,7 @@ def run_tower_vasp_controller(
     )
     deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
     deadline = None if deadline_text is None else float(deadline_text)
-    polling = int(tower_config.nurion.controller["polling_interval_s"])
+    polling = int(tower_config.hpc.controller["polling_interval_s"])
     try:
         while True:
             write_atomic_yaml(
@@ -565,9 +569,9 @@ def run_tower_vasp_controller(
                 replace_existing=True,
             )
             queue.recover_expired(
-                lease_s=int(tower_config.nurion.worker["lease_s"]),
+                lease_s=int(tower_config.hpc.worker["lease_s"]),
                 maximum_infrastructure_retries=int(
-                    tower_config.nurion.worker["maximum_infrastructure_retries"]
+                    tower_config.hpc.worker["maximum_infrastructure_retries"]
                 ),
                 recovery_callback=lambda record: _recovery_audit(
                     campaign, tower_config, repository, record
@@ -582,14 +586,14 @@ def run_tower_vasp_controller(
             counts = queue.counts()
             if counts["pending"] == 0 and counts["claimed"] == 0:
                 return "complete"
-            jobs = query_nurion_jobs(
+            jobs = query_pbs_jobs(
                 str(runtime["qstat_executable"]),
                 user=getpass.getuser(),
             )
             if deadline is not None and deadline - time.time() <= int(
-                tower_config.nurion.controller["resubmit_margin_s"]
+                tower_config.hpc.controller["resubmit_margin_s"]
             ):
-                selected = select_nurion_controller_queue(jobs, tower_config)
+                selected = select_controller_queue(jobs, tower_config)
                 if selected is None:
                     raise RuntimeError(
                         "no queue slot is available for controller resubmit"
@@ -598,9 +602,9 @@ def run_tower_vasp_controller(
                 return "resubmitted"
 
             worker_job_name = make_tower_vasp_job_name(
-                str(tower_config.nurion.pbs["worker_job_name_prefix"]),
+                str(tower_config.hpc.pbs["worker_job_name_prefix"]),
                 tower_config.campaign_id,
-                int(tower_config.nurion.pbs["job_name_maximum_length"]),
+                int(tower_config.hpc.pbs["job_name_maximum_length"]),
             )
             active_worker_jobs = [
                 job
@@ -618,14 +622,14 @@ def run_tower_vasp_controller(
                     int(ready),
                     max(
                         0,
-                        int(tower_config.nurion.neb["maximum_active_band_jobs"])
+                        int(tower_config.hpc.neb["maximum_active_band_jobs"])
                         - occupied,
                     ),
                 )
             else:
                 needed = max(0, counts["pending"] - len(active_worker_jobs))
             for _ in range(needed):
-                selected = select_nurion_worker_queue(
+                selected = select_worker_queue(
                     jobs,
                     tower_config,
                     worker_job_name=worker_job_name,
@@ -642,11 +646,11 @@ def run_tower_vasp_controller(
                             campaign, runtime, script, _worker_id, selected
                         )
                     else:
-                        submit_nurion_job(str(runtime["qsub_executable"]), script)
+                        submit_pbs_job(str(runtime["qsub_executable"]), script)
                 except RuntimeError:
                     # qstat→qsub 사이 limit race는 다음 polling cycle에서 다시 판단합니다.
                     break
-                jobs = query_nurion_jobs(
+                jobs = query_pbs_jobs(
                     str(runtime["qstat_executable"]),
                     user=getpass.getuser(),
                 )
@@ -667,6 +671,6 @@ __all__ = [
     "make_tower_vasp_job_name",
     "run_tower_vasp_controller",
     "resubmit_tower_vasp_controller_after_failure",
-    "select_nurion_controller_queue",
-    "select_nurion_worker_queue",
+    "select_controller_queue",
+    "select_worker_queue",
 ]

@@ -115,7 +115,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
     (root / "runtime").mkdir(exist_ok=True)
     import shutil
 
-    shutil.copyfile(root / "configs/nurion_template.yaml", root / "runtime/nurion.yaml")
+    shutil.copyfile(root / "configs/hpc_template.yaml", root / "runtime/hpc.yaml")
     loaded = load_campaign_tower_vasp_config(root)
     potcar = tmp_path / "potcar"
     for symbol in ["Pt", "O", "H"]:
@@ -439,7 +439,7 @@ def test_deferred_ci_uses_captured_parent_after_original_repository_moves(
     path.write_text(yaml.safe_dump(values))
     root = neb.prepare_neb(path, tmp_path / "deferred")
     (root / "runtime").mkdir(exist_ok=True)
-    shutil.copyfile(root / "configs/nurion_template.yaml", root / "runtime/nurion.yaml")
+    shutil.copyfile(root / "configs/hpc_template.yaml", root / "runtime/hpc.yaml")
     for name in (
         "runtime_snapshot.yaml",
         "potcar_snapshot.yaml",
@@ -563,17 +563,17 @@ def test_ase_band_trajectories_preserve_evaluations_and_uids(tmp_path, monkeypat
 
 def test_native_bundle_round_trip_has_full_source_provenance(tmp_path, monkeypatch):
     from arcas.workflows.tower_vasp.bundle import (
-        create_nurion_bundle,
-        extract_nurion_bundle,
-        verify_nurion_bundle,
+        create_tower_vasp_bundle,
+        extract_tower_vasp_bundle,
+        verify_tower_vasp_bundle,
     )
 
     root, config = _setup(tmp_path, monkeypatch)
-    bundle = create_nurion_bundle(root, tmp_path / "native.tgz", config)
+    bundle = create_tower_vasp_bundle(root, tmp_path / "native.tgz", config)
     destination = tmp_path / "extract"
     destination.mkdir()
-    extracted = extract_nurion_bundle(bundle, destination)
-    verify_nurion_bundle(extracted)
+    extracted = extract_tower_vasp_bundle(bundle, destination)
+    verify_tower_vasp_bundle(extracted)
     manifest = yaml.safe_load((extracted / "manifest.yaml").read_text())
     assert manifest["arcas_source"]["source_tree_sha256"] == "f" * 64
     assert manifest["arcas_source"]["worktree_clean"] is True
@@ -625,7 +625,7 @@ def test_short_worker_walltime_does_not_claim_or_launch(tmp_path, monkeypatch):
         config,
         runner=lambda *a, **kw: pytest.fail("insufficient walltime must not launch"),
         worker_deadline_epoch_s=time.time()
-        + config.nurion.worker["minimum_remaining_walltime_s"]
+        + config.hpc.worker["minimum_remaining_walltime_s"]
         - 1,
         execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
     )

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.engine.worker as tower_vasp_worker
 import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.calculations.vasp.vasp_results import VaspInputRecord, VaspProcessResult
@@ -14,13 +14,13 @@ from arcas.storage.adsorption_traj_repository import (
 )
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
+from arcas.workflows.tower_vasp.bundle import extract_tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.energy_force.preparation import (
     build_energy_force_comparison_structures,
     build_vasp_task_rows,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -174,7 +174,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     repository.write_tasks("prepare", task_rows)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     task = task_rows[0]
     queue.register(
@@ -298,11 +298,11 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     )
     extracted = tmp_path / "extracted"
     extracted.mkdir()
-    campaign = extract_nurion_bundle(bundle, extracted)
+    campaign = extract_tower_vasp_bundle(bundle, extracted)
     repository = VaspValidationRepository.open_existing(campaign)
     config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=campaign / "configs/campaign.yaml",
-        nurion_config_path=campaign / "configs/nurion_template.yaml",
+        hpc_config_path=campaign / "configs/hpc_template.yaml",
         vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
         method_registry_path=campaign / "configs/calculation_methods.yaml",
     )
@@ -311,7 +311,7 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     assert prepared["source_to_calculation_cell_basis_permutation"] == [1, 0, 2]
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     queue.register(
         [

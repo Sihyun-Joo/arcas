@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 
-def query_nurion_jobs(
+def query_pbs_jobs(
     qstat_executable: str | Path,
     *,
     user: str | None = None,
@@ -139,7 +139,7 @@ def job_dead(
     return result
 
 
-def submit_nurion_job(qsub_executable: str | Path, script_path: str | Path) -> str:
+def submit_pbs_job(qsub_executable: str | Path, script_path: str | Path) -> str:
     """PBS script 하나를 제출하고 scheduler가 돌려준 전체 job ID를 반환한다."""
 
     executable = Path(qsub_executable).expanduser().resolve()
@@ -162,7 +162,7 @@ def submit_nurion_job(qsub_executable: str | Path, script_path: str | Path) -> s
     return job_id
 
 
-def cancel_nurion_job(qdel_executable: str | Path, job_id: str) -> None:
+def cancel_pbs_job(qdel_executable: str | Path, job_id: str) -> None:
     """명시한 job ID 하나를 qdel하며 실패를 조용히 무시하지 않는다."""
 
     executable = Path(qdel_executable).expanduser().resolve()
@@ -224,7 +224,7 @@ def write_worker_pbs_script(
     python_executable: str | Path,
     arcas_source_directory: str | Path,
     runtime_snapshot_path: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     worker_id: str,
@@ -253,8 +253,8 @@ def write_worker_pbs_script(
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
             f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
-            "export ARCAS_TOWER_VASP_NURION_CONFIG="
-            f"{shlex.quote(str(Path(nurion_config_path).resolve()))}",
+            "export ARCAS_TOWER_VASP_HPC_CONFIG="
+            f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
             f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
             "export ARCAS_TOWER_VASP_ARCHITECTURE="
@@ -296,7 +296,7 @@ def write_controller_pbs_script(
     python_executable: str | Path,
     arcas_source_directory: str | Path,
     runtime_snapshot_path: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
     config_root: str | Path,
     campaign_directory: str | Path,
     walltime_seconds: int,
@@ -333,8 +333,8 @@ def write_controller_pbs_script(
             f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
             "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
             f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
-            "export ARCAS_TOWER_VASP_NURION_CONFIG="
-            f"{shlex.quote(str(Path(nurion_config_path).resolve()))}",
+            "export ARCAS_TOWER_VASP_HPC_CONFIG="
+            f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
             "export ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT="
             f"{int(automatic_restart_count)}",
             f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
@@ -359,10 +359,10 @@ def write_controller_pbs_script(
 
 
 __all__ = [
-    "cancel_nurion_job",
+    "cancel_pbs_job",
     "job_dead",
-    "query_nurion_jobs",
-    "submit_nurion_job",
+    "query_pbs_jobs",
+    "submit_pbs_job",
     "write_controller_pbs_script",
     "write_worker_pbs_script",
 ]

@@ -17,7 +17,7 @@ from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
     find_arcas_git_repository,
     read_clean_arcas_git_identity,
-    verify_nurion_bundle,
+    verify_tower_vasp_bundle,
     write_directory_checksums,
 )
 from arcas.workflows.tower_vasp.configuration import (
@@ -256,7 +256,7 @@ def export_energy_force_subset(*, config_path: str | Path) -> Path:
     """
 
     config = EnergyForceSubsetConfig.from_yaml(config_path)
-    verify_nurion_bundle(config.result_directory, allow_runtime_files=True)
+    verify_tower_vasp_bundle(config.result_directory, allow_runtime_files=True)
     campaign_id, direction_threshold, report_config, manifest = (
         _source_result_settings(config.result_directory)
     )

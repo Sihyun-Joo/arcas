@@ -1,4 +1,4 @@
-"""누리온 다중 worker가 공유하는 sharded file task queue."""
+"""다중 worker가 공유하는 sharded file task queue (scheduler 무관)."""
 
 from __future__ import annotations
 

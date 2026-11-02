@@ -473,7 +473,7 @@ structures/orientation.py:30            ReductionResult
 properties/stability.py:36              ReferencePhase
 calculations/batch_profiles.py:18       default_execution_profile_path
 calculations/sevennet.py:18             default_artifact_manifest_path
-workflows/tower_vasp/for_nurion/pbs.py         cancel_nurion_job
+workflows/tower_vasp/for_nurion/pbs.py         cancel_pbs_job
 workflows/tower_vasp/for_nurion/worker.py      TowerVaspWorkerError
 ```
 
@@ -515,7 +515,7 @@ Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.p
 #### Tower VASP v4 runtime 계약 — 2026-08-14
 
 - bundle config와 누리온 runtime config를 분리한다. 제출 공개 API는 외부
-  `tower_vasp_nurion.yaml` 경로를 필수로 받고 campaign `runtime/nurion.yaml`에 원문 그대로
+  `tower_vasp_nurion.yaml` 경로를 필수로 받고 campaign `runtime/hpc.yaml`에 원문 그대로
   고정한다.
 - 계산 실패 횟수와 인프라 복구 횟수를 합치지 않는다. walltime/worker kill은 계산 실패 예산을
   소비하지 않는다.

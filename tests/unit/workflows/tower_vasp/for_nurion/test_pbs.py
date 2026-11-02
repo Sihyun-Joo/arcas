@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
+from arcas.workflows.tower_vasp.engine.controller import make_tower_vasp_job_name
 from arcas.workflows.tower_vasp.for_nurion.pbs import (
-    query_nurion_jobs,
-    submit_nurion_job,
+    query_pbs_jobs,
+    submit_pbs_job,
     write_controller_pbs_script,
     write_worker_pbs_script,
 )
@@ -36,7 +36,7 @@ def test_qstat_full_parser_does_not_depend_on_table_columns(tmp_path) -> None:
         "EOF\n",
     )
 
-    jobs = query_nurion_jobs(qstat, user="sihyun")
+    jobs = query_pbs_jobs(qstat, user="sihyun")
     assert jobs == (
         {
             "job_id": "1.server",
@@ -71,7 +71,7 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
         "python_executable": "/opt/python",
         "arcas_source_directory": tmp_path / "source directory",
         "runtime_snapshot_path": tmp_path / "runtime snapshot.yaml",
-        "nurion_config_path": tmp_path / "nurion.yaml",
+        "hpc_config_path": tmp_path / "nurion.yaml",
         "config_root": tmp_path / "configs",
         "campaign_directory": tmp_path / "campaign",
         "walltime_seconds": 100,
@@ -103,7 +103,7 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     assert "export PYTHONDONTWRITEBYTECODE=1" in controller.read_text()
     assert "ulimit -c 0" in worker.read_text()
     assert "ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT=" in worker.read_text()
-    assert "ARCAS_TOWER_VASP_NURION_CONFIG=" in controller.read_text()
+    assert "ARCAS_TOWER_VASP_HPC_CONFIG=" in controller.read_text()
     assert "'" in worker.read_text()  # 공백이 있는 source 경로가 quote됩니다.
 
 
@@ -113,7 +113,7 @@ def test_qsub_returns_scheduler_job_id(tmp_path) -> None:
     qsub = _executable(tmp_path / "qsub", "echo 12345.server\n")
     script = tmp_path / "job.pbs"
     script.write_text("#!/bin/sh\n")
-    assert submit_nurion_job(qsub, script) == "12345.server"
+    assert submit_pbs_job(qsub, script) == "12345.server"
 
 
 def test_short_pbs_names_keep_worker_and_controller_roles_distinct() -> None:
