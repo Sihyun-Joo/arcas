@@ -33,7 +33,7 @@ modal, D3 조건, 함께 써야 하는 adsorbate reference set ID를 담는다.
 | `mpa` | **`mpa`** | PBE | 없음 | bulk energy-above-hull **전용** |
 
 ⚠️ **`mpa`가 `mpa` modal인 것은 선택이 아니라 필수다.** hull reference
-(`assets/databases/bulk/hull_reference_lemat.parquet`)가 LeMat-Bulk의 **PBE(+U) DFT** 에너지이므로,
+(`assets/databases/bulk/hull_reference_lemat/`의 `reference.csv`. legacy parquet도 읽힌다)가 LeMat-Bulk의 **PBE(+U) DFT** 에너지이므로,
 평가할 구조도 PBE를 학습한 `mpa` modal로 계산해야 눈금이 맞는다. RPBE를 학습한 `oc20`을 쓰면
 EAH가 통째로 틀리는데 **값은 그럴듯하게 나온다.** 그래서 `run_energy_above_hull`은 executor의
 functional이 `mpa`가 아니면 즉시 오류를 낸다.

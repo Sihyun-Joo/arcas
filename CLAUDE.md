@@ -320,6 +320,19 @@ Nurion schema 5(`vasp_binary_environment_variables {standard, gamma}`), snapshot
 worker가 Γ-only 입력만 vasp_gam으로 보낸다. 근거·거부한 대안은
 `docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`의 2026-08-26 절.
 
+### 2026-11-02 hull reference CSV 폴더 지원 후 (한강)
+
+```text
+tests/  798 tests 통과 + 2 skipped (두 multi 환경: x86_64 clogin, aarch64 glogin)
+```
+
+`HullReferenceRepository`가 reference 폴더(`reference.csv` + `provenance.json`, 515만 행,
+`reference_id` `lemat_pbe17_filtered_20261026`)를 기본으로 읽고 legacy parquet도 경로를 주면 읽는다.
+결과 `hull_reference_id`는 폴더면 `provenance.json`의 `reference_id`, parquet이면 파일 이름(기존과 동일).
+hull 공식·property schema·`PROPERTY_SCHEMA_VERSION`은 바꾸지 않았다. 근거는
+`docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`, 구현 기록은 `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §11.
+한강의 `multi` 환경은 ASE 3.27.0이다(2026-11-02 다운그레이드).
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |

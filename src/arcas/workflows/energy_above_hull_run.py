@@ -10,8 +10,8 @@ Bulk
 
 왜 ``mpa`` method 여야 하는가
 ---------------------------
-hull reference(``assets/databases/bulk/hull_reference_lemat.parquet``)는 LeMat-Bulk의
-**PBE(+U) DFT** 에너지다. hull과 평가할 구조의 에너지는 같은 이론 수준이어야 하므로, SevenNet도
+hull reference(기본값 ``assets/databases/bulk/hull_reference_lemat/`` 폴더의 ``reference.csv``,
+515만 상. legacy parquet도 읽는다)는 LeMat-Bulk의 **PBE(+U) DFT** 에너지다. hull과 평가할 구조의 에너지는 같은 이론 수준이어야 하므로, SevenNet도
 PBE를 학습한 ``mpa`` modal을 써야 한다. RPBE를 학습한 ``oc20`` modal(= ``oc20``/``oc20-d3``
 method)을 쓰면 hull과 눈금이 어긋나 EAH가 통째로 틀린다. 이 workflow는 method의 functional이
 ``pbe``(즉 ``mpa`` method)가 아니면 오류를 낸다.
@@ -39,8 +39,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
-from arcas.properties import PropertyConfig, EnergyAboveHull, calculate_energy_above_hull
 from arcas.calculations import CalculationExecutor
+from arcas.properties import (
+    EnergyAboveHull,
+    PropertyConfig,
+    calculate_energy_above_hull,
+)
 from arcas.storage import (
     CalculationRunRepository,
     HullReferenceRepository,
@@ -107,7 +111,7 @@ def run_energy_above_hull(
     executor
         ``functional='pbe'``인 :class:`CalculationExecutor`(= ``mpa`` method). 다른 method는 거부한다.
     hull_reference
-        실행 시작 시 한 번 만든 :class:`HullReferenceRepository`. 199만 행을 메모리에
+        실행 시작 시 한 번 만든 :class:`HullReferenceRepository`. 수백만 행을 메모리에
         올리므로 Bulk마다 새로 만들지 않는다.
     property_repository, part_name
         결과를 저장할 저장소와 part 이름. ``None``이면 저장하지 않고 결과만 돌려준다.
@@ -234,7 +238,7 @@ def run_energy_above_hull(
                 "is_stable": stability.is_stable,
                 "is_metastable": stability.is_metastable,
                 "n_reference_entries": stability.n_reference_entries,
-                "hull_reference_id": str(hull_reference.path.name),
+                "hull_reference_id": str(hull_reference.reference_id),
                 "method_id": executor.method.method_id,
                 "protocol_id": raw.protocol_id,
                 "run_id": raw.run_id,

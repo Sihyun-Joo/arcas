@@ -12,8 +12,7 @@ from ase.calculators.calculator import Calculator, all_changes
 
 from arcas.adsorption import Adsorbate
 from arcas.adsorption.adsorption_config import AdsorptionConfig
-from arcas.workflows.adsorption_run import store_adsorption_results
-from arcas.calculations import CalculationExecutor, CalculationConfig
+from arcas.calculations import CalculationConfig, CalculationExecutor
 from arcas.storage import PropertyRepository
 from arcas.structures import Bulk, CellType, Slab
 from arcas.workflows import (
@@ -23,6 +22,7 @@ from arcas.workflows import (
     run_surface_energy,
     run_wulff,
 )
+from arcas.workflows.adsorption_run import store_adsorption_results
 
 
 def _synthetic_energy(atoms) -> float:
@@ -235,8 +235,12 @@ def test_relaxed_gamma_cuts_slabs_from_the_relaxed_bulk(
     assert len(seen) == 1
     cut_from = seen[0]
     assert cut_from.metadata.get("bulk_relaxed") is True
-    assert cut_from.bulk_id == cubic_bulk.bulk_id  # 신원은 그대로 → surface_id 도 그대로
-    assert cubic_bulk.metadata.get("bulk_relaxed") is None  # 원본 Bulk 는 건드리지 않는다
+    assert (
+        cut_from.bulk_id == cubic_bulk.bulk_id
+    )  # 신원은 그대로 → surface_id 도 그대로
+    assert (
+        cubic_bulk.metadata.get("bulk_relaxed") is None
+    )  # 원본 Bulk 는 건드리지 않는다
 
     # relax=False 면 완화 단계가 없으므로 원본 Bulk 를 그대로 쓴다.
     seen.clear()
@@ -277,9 +281,27 @@ def test_relaxed_bulk_keeps_identity_and_cell(cubic_bulk, executor) -> None:
 
 def test_surface_ranking_marks_one_best_termination_per_miller() -> None:
     rows = [
-        {"surface_id": "b_m_t1", "bulk_id": "b", "miller": "(1,1,1)", "t_idx": 1, "gamma": 4.0},
-        {"surface_id": "b_m_t3", "bulk_id": "b", "miller": "(1,1,1)", "t_idx": 3, "gamma": 3.5},
-        {"surface_id": "b_n_t1", "bulk_id": "b", "miller": "(1,0,0)", "t_idx": 1, "gamma": 2.0},
+        {
+            "surface_id": "b_m_t1",
+            "bulk_id": "b",
+            "miller": "(1,1,1)",
+            "t_idx": 1,
+            "gamma": 4.0,
+        },
+        {
+            "surface_id": "b_m_t3",
+            "bulk_id": "b",
+            "miller": "(1,1,1)",
+            "t_idx": 3,
+            "gamma": 3.5,
+        },
+        {
+            "surface_id": "b_n_t1",
+            "bulk_id": "b",
+            "miller": "(1,0,0)",
+            "t_idx": 1,
+            "gamma": 2.0,
+        },
     ]
     ranking = {row["surface_id"]: row for row in build_surface_ranking_rows(rows)}
     assert ranking["b_m_t3"]["is_best_termination"] is True
@@ -292,8 +314,20 @@ def test_surface_ranking_keeps_negative_gamma_as_the_representative() -> None:
     """음수 γ 는 저차원성의 실제 정보이므로 L4 에서 지우지 않는다."""
 
     rows = [
-        {"surface_id": "b_m_t1", "bulk_id": "b", "miller": "(1,1,1)", "t_idx": 1, "gamma": 1.5},
-        {"surface_id": "b_m_t2", "bulk_id": "b", "miller": "(1,1,1)", "t_idx": 2, "gamma": -0.2},
+        {
+            "surface_id": "b_m_t1",
+            "bulk_id": "b",
+            "miller": "(1,1,1)",
+            "t_idx": 1,
+            "gamma": 1.5,
+        },
+        {
+            "surface_id": "b_m_t2",
+            "bulk_id": "b",
+            "miller": "(1,1,1)",
+            "t_idx": 2,
+            "gamma": -0.2,
+        },
     ]
     ranking = {row["surface_id"]: row for row in build_surface_ranking_rows(rows)}
     assert ranking["b_m_t2"]["is_best_termination"] is True
@@ -310,7 +344,7 @@ def test_surface_ranking_and_wulff_always_pick_the_same_termination() -> None:
 
     from ase.build import bulk as ase_bulk
 
-    from arcas.properties import PropertyConfig, FacetEnergy, build_wulff_result
+    from arcas.properties import FacetEnergy, PropertyConfig, build_wulff_result
 
     # γ 최솟값이 t_idx 1 이 아닌 Miller, 동률 Miller, 단일 termination Miller 를 섞는다.
     facets = [
@@ -417,7 +451,9 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
     assert clean.relaxed_atoms is None  # 기본값은 legacy와 같이 relaxation 없음
 
     config = AdsorptionConfig.from_yaml()
-    config = replace(config, anomalies=replace(config.anomalies, desorption_contact_multiplier=1.6))
+    config = replace(
+        config, anomalies=replace(config.anomalies, desorption_contact_multiplier=1.6)
+    )
     result = run_adsorption(
         tagged_slab,
         adsorbate,
@@ -434,9 +470,7 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
     assert result.configurations, "적어도 한 configuration은 성공해야 한다"
     # 모든 configuration이 같은 clean slab 에너지를 재사용해야 한다.
     assert {item.evaluation for item in result.configurations}
-    assert all(
-        result.slab_energy_eV == clean.energy_eV for _ in result.configurations
-    )
+    assert all(result.slab_energy_eV == clean.energy_eV for _ in result.configurations)
     # E_ads = E_adslab - E_slab - E_ref 가 그대로 성립해야 한다.
     for record in result.configurations:
         expected = (
@@ -448,32 +482,68 @@ def test_adsorption_workflow_reuses_one_clean_slab_energy(
 
     import pyarrow.parquet as pq
     import yaml
+
     repository = PropertyRepository(tmp_path / "adsorption-properties", create=True)
-    options = dict(property_repository=repository, bulk_id="test-cu", miller="(1,1,1)",
-                   adsorbates={"O": adsorbate}, method_id="oc20", adsorbate_reference_set_id="test-refs")
+    options = dict(
+        property_repository=repository,
+        bulk_id="test-cu",
+        miller="(1,1,1)",
+        adsorbates={"O": adsorbate},
+        method_id="oc20",
+        adsorbate_reference_set_id="test-refs",
+    )
     store_adsorption_results([result], part_name="settings", **options)
     table = pq.read_table(repository.stage_parts("adsorption")[0])
     metadata = table.schema.metadata
-    assert yaml.safe_load(metadata[b"arcas_adsorption_anomaly_config_yaml"])["desorption_contact_multiplier"] == 1.6
+    assert (
+        yaml.safe_load(metadata[b"arcas_adsorption_anomaly_config_yaml"])[
+            "desorption_contact_multiplier"
+        ]
+        == 1.6
+    )
     assert metadata[b"arcas_desorption_rule"] == b"covalent_contact_v1"
     assert metadata[b"arcas_ase_version"]
     assert "desorption_contact_multiplier" not in table.column_names
-    other = replace(result, anomaly_config=replace(result.anomaly_config, desorption_contact_multiplier=1.5))
+    other = replace(
+        result,
+        anomaly_config=replace(
+            result.anomaly_config, desorption_contact_multiplier=1.5
+        ),
+    )
     with pytest.raises(ValueError, match="separate property parts"):
         store_adsorption_results([result, other], part_name="mixed", **options)
     assert len(repository.stage_parts("adsorption")) == 1
 
 
-def test_archival_config_is_rejected_before_relaxation(tagged_slab, executor, monkeypatch) -> None:
+def test_archival_config_is_rejected_before_relaxation(
+    tagged_slab, executor, monkeypatch
+) -> None:
     config = AdsorptionConfig.from_yaml()
     adsorbate = Adsorbate(Atoms("O"), binding_indices=(0,), smiles="*O")
+
     def forbidden(*args, **kwargs):
         pytest.fail("archival config must be rejected before calculation")
+
     monkeypatch.setattr(executor, "relaxation", forbidden)
-    for anomalies in (None, replace(config.anomalies, desorption_contact_multiplier=None, desorption_height_A=1.5)):
+    for anomalies in (
+        None,
+        replace(
+            config.anomalies,
+            desorption_contact_multiplier=None,
+            desorption_height_A=1.5,
+        ),
+    ):
         with pytest.raises(ValueError, match="archival"):
-            run_adsorption(tagged_slab, adsorbate, executor=executor, n_heuristic=1, n_random=1,
-                           base_seed=2026, adsorbate_label="O", adsorption_config=replace(config, anomalies=anomalies))
+            run_adsorption(
+                tagged_slab,
+                adsorbate,
+                executor=executor,
+                n_heuristic=1,
+                n_random=1,
+                base_seed=2026,
+                adsorbate_label="O",
+                adsorption_config=replace(config, anomalies=anomalies),
+            )
 
 
 def test_adsorption_best_excludes_anomalies(tagged_slab, executor) -> None:
@@ -540,9 +610,7 @@ def test_gamma_can_be_computed_with_or_without_relaxation(
     # 합성 backend는 force가 0이라 relaxation이 좌표를 바꾸지 않는다. 따라서 두 경로의
     # γ가 같아야 하고, 그것으로 배선이 맞았음을 확인한다.
     for surface_id, value in static.energies.items():
-        assert relaxed.energies[surface_id].gamma == pytest.approx(
-            value.gamma
-        )
+        assert relaxed.energies[surface_id].gamma == pytest.approx(value.gamma)
 
 
 def test_adsorbate_only_uses_the_original_slab_for_placement(
@@ -625,6 +693,7 @@ def test_energy_above_hull_rejects_a_non_pbe_method(cubic_bulk, executor) -> Non
 
     class _FakeHullReference:
         path = __import__("pathlib").Path("fake.parquet")
+        reference_id = "fake.parquet"
 
         def missing_elemental_references(self, elements):
             return ()
@@ -646,8 +715,8 @@ def test_energy_above_hull_rejects_a_non_pbe_method(cubic_bulk, executor) -> Non
 def test_bulk_only_method_has_no_adsorbate_reference_set() -> None:
     """pbe method로 흡착종 기준 에너지를 조회하면 대체하지 않고 오류여야 한다."""
 
-    from arcas.storage import AdsorbateReferenceEnergyRepository
     from arcas.calculations import CalculationMethodRegistry
+    from arcas.storage import AdsorbateReferenceEnergyRepository
 
     method = CalculationMethodRegistry.from_yaml().get("mpa")
     assert method.adsorbate_reference_set_id is None

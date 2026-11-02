@@ -11,8 +11,41 @@ artifacts:
     cell_type: conventional
     cell_type_source: dataset_schema_and_nsites_conv
 
+  hull_reference_lemat_pbe17:
+    role: bulk_hull_reference_dataset
+    # 2026-11-02부터 기본 reference. 폴더(reference.csv + provenance.json)를 HullReferenceRepository가 읽는다.
+    # 한강에서는 ~/04_DATABASE/03_Reference/01_hull_lemat 를 가리키는 링크다.
+    packaged_path: assets/databases/bulk/hull_reference_lemat/
+    original_path: /home/users/sihyun/03_GEN/09_ValidationTest/04_BulkSelection/data/compatible_pbe (17 parquet, provenance.json 참조)
+    reference_id: lemat_pbe17_filtered_20261026
+    format: reference directory (reference.csv + provenance.json)
+    files:
+      reference.csv:
+        size_bytes: 405919136
+        sha256: 59d16333aad1937a04b82345bebafb78efa65fff876737cfddfa68a38e2a7dd5
+      provenance.json:
+        sha256: d260e1ace0e93a4e727989cfa8d46c86f87d79bd772cf788262da9e1c3c5dc99
+    records: 5157877
+    # 원본 5,335,298행에서 max force > 0.05 eV/Å 와 OQMD Bi 를 제외(177,421행). OC20 envelope는 쓰지 않았다.
+    # 행은 원본 CSV와 byte 단위로 같고 에너지 보정이 없다(provenance.json energy_policy).
+    functional: pbe
+    energy_unit: eV
+    columns:
+      - id                # mp / agm / oqmd 접두어. bulk_id 와 같은 LeMat immutable_id
+      - formula           # 조성 (entry composition)
+      - system            # 예: "Ir-Os-Y" (hull_system)
+      - natoms
+      - energy            # eV, 총 에너지 (읽지 않음)
+      - epa               # eV/atom (energy_per_atom_eV)
+      - functional        # 값은 따옴표를 포함한 문자열 '"pbe"'
+      - compatibility     # 모두 true
+    distinct_hull_systems: 660882
+    elemental_systems: 89
+
   hull_reference_lemat:
     role: bulk_hull_reference_dataset
+    # legacy. 2026-11-02에 이 표의 이상이 확인되어 기본 reference에서 제외했다. 옛 결과(hull_reference_id =
+    # "hull_reference_lemat.parquet")의 출처 추적용으로 항목을 남긴다. 경로를 직접 주면 지금도 읽힌다.
     packaged_path: assets/databases/bulk/hull_reference_lemat.parquet
     original_path: /home/users/sihyun/_public/02_DB/01_CatalsytGEN/01_LeMAT_bulk/EAH_lemat_after_oc20enveloped.parquet
     size_bytes: 178257920

@@ -165,7 +165,8 @@ Bulk
 
 ### 왜 `mpa` method 여야 하는가
 
-hull reference(`assets/databases/bulk/hull_reference_lemat.parquet`, LeMat-Bulk 199만 상)는
+hull reference(`assets/databases/bulk/hull_reference_lemat/`의 `reference.csv`, LeMat-Bulk 515만 상.
+`reference_id` `lemat_pbe17_filtered_20261026`. legacy parquet 199만 상도 경로를 주면 읽힌다)는
 **PBE(+U) DFT** 에너지다. hull과 평가할 구조가 같은 이론 수준이어야 하므로 SevenNet도 PBE를
 학습한 `mpa` modal을 써야 한다. RPBE를 학습한 `oc20` modal(= `oc20`/`oc20-d3`)을 쓰면 눈금이
 어긋나 EAH가 통째로 틀린다.
@@ -192,14 +193,19 @@ A-B-C 삼원계의 hull은 부분계 **전부**를 필요로 한다.
 {A}, {B}, {C}, {A,B}, {A,C}, {B,C}, {A,B,C}
 ```
 
-`HullReferenceRepository`가 199만 행을 `hull_system` → 행 목록으로 한 번만 색인하므로, 조회는
+`HullReferenceRepository`가 515만 행을 `hull_system` → 행 목록으로 한 번만 색인하므로, 조회는
 부분계 이름을 만들어 dictionary를 찾는 것으로 끝난다. **실행 시작 시 한 번만 만들어 재사용한다.**
 
 단원소 기준 상이 없는 원소가 있으면 hull이 정의되지 않으므로 그 bulk는 실패로 기록한다
-(`missing_elemental_references`). 참조표는 55개 원소의 단원소 상을 모두 갖고 있다.
+(`missing_elemental_references`). 새 참조표는 89개 원소의 단원소 상을 갖고 있다(legacy parquet은 55개).
+
+결과의 `hull_reference_id`는 폴더면 `provenance.json`의 `reference_id`, parquet이면 파일 이름이다.
+두 표는 행 수와 필터가 달라 같은 bulk의 EAH가 다를 수 있으므로 이 열로 구분한다. 실데이터 확인(2026-11-02,
+한강): 5,157,877행·660,882 화학계, `id` 정렬 후 seed 0 표본 300개를 각자의 hull 위에 올리면 단원소 누락 0,
+hull 아래 0, hull 위 7, EAH 0.0000–3.1102(중앙값 0.2342) eV/atom.
 
 ```python
-hull = HullReferenceRepository()        # 실행당 1회 (약 23초, 199만 행)
+hull = HullReferenceRepository()        # 실행당 1회 (한강 glogin 약 37초, 515만 행, peak RSS 5.1 GiB)
 results, failures = run_energy_above_hull(
     bulks, executor=CalculationExecutor("mpa"), hull_reference=hull,
     property_repository=repository, part_name="b0001",

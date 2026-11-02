@@ -30,7 +30,8 @@ calculation_methods:
 
   # bulk 안정성(energy above hull) 전용. 흡착 계산에는 쓰지 않는다.
   #
-  # hull reference(`assets/databases/bulk/hull_reference_lemat.parquet`)는 LeMat-Bulk 의
+  # hull reference(`assets/databases/bulk/hull_reference_lemat/` 폴더의 reference.csv, 515만 상.
+  # legacy parquet도 읽힌다)는 LeMat-Bulk 의
   # PBE(+U) DFT 에너지다. 같은 눈금에서 비교하려면 SevenNet 도 PBE 를 학습한 mpa modal 을
   # 써야 하며, RPBE 를 학습한 oc20 modal 을 쓰면 hull 과 눈금이 어긋난다.
   #
