@@ -400,3 +400,9 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
     → 작은 계를 많은 GPU rank에 band 분산할 때의 OpenACC 빌드 문제. 대응: pilot은 `n_images_total: 6`
     (image당 2 rank)로 `5thEx: {NCORE: 1, KPAR: 2}`. 운영 campaign(57원자)은 수동 Pd/Cd(8 rank, KPAR=1)가
     정상이었으므로 그대로 두되 첫 campaign에서 endpoint 단계를 확인한다. stage별 자원 지정(§9)의 필요 근거.
+- 2026-11-03 pilot v2 (`pilot_cu111_h_v2`, 6 images, GPU KPAR=2): **Slurm 경로 end-to-end 완료.** controller
+  1202395 → worker 2개 → endpoint 2개 완화(5 step) → IDPP → ordinary NEB 14 step(checkpoint commit 5·10·14)
+  → finalize `status.yaml complete`. 물리 결과는 `ordinary_invalid: neb_residual_not_converged`(ARCAS raw-force
+  잔차 기준 미달, 40 step 한도의 장난감 계)라 CI는 `blocked_parent`로 끝났다 — Slurm과 무관한 평가 결과.
+  새 코드(cgroup 기반 사망 검증 `d744d28`)는 이 campaign의 source snapshot에 없으므로 scancel 복구·handoff는
+  pilot v3(`hangang_slurm_neb_pilot_gpu_recovery.yaml`: worker lease 600 s, controller walltime 30 min)로 검증한다.
