@@ -372,3 +372,21 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
     VTST GPU probe 완료(std·gam ordinary/climbing rc=0, VTST 5.1, TOTAL-FORCE=raw force 확인). CPU probe는
     `5thEx_cpu` 대기 중(Priority).
   - 남은 것: CPU VTST probe → manifest schema 2 작성, Phase 3 pilot(toy NEB, scancel 복구, handoff), Phase 4.
+
+## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
+
+| 항목 | 검토 결과 | 조치 |
+|---|---|---|
+| 잘못된 전제 | §2.2 B-0 "`reference.csv`가 풀려 있지 않다"는 `ls \| head` 출력이 잘린 것을 잘못 읽은 것 | 삭제. 실데이터 sha256 재확인 |
+| ssh hop 가정 (§3.2, §4) | 계산 노드→로그인 노드 ssh는 공개키 인증이 막혀 있다. 반면 계산 노드에서 두 파티션 모두 로컬 `sbatch`가 된다 | controller는 로컬 제출. `submit_host`는 선택 키로만 유지 |
+| 대원칙 [4] 중복 | Slurm/PBS adapter가 export·entrypoint 줄을 각자 만들면 두 벌 | `engine/scheduler.py` 공용 helper로 통합 |
+| 대원칙 [3] 하드코딩 | 상태 문자 표·housekeeping step 접미사·job name 규칙은 scheduler 어휘(schema)라 모듈 상수. 한강 comment/한도/경로는 전부 YAML | 그대로 |
+| 대원칙 [6] 용어 | `queue`(엔진 어휘)와 Slurm `partition`이 섞일 수 있음 | adapter 경계에서만 변환(`partition`→`queue`), 엔진·YAML은 `queue` |
+| 다른 부분 수정 | hull 묶음 B를 제외하면 `storage/vasp_validation_repository.py`의 열 이름(계획된 provenance 변경)만 건드렸다. 물리 설정·NEB 평가 로직·property schema 무변경 | — |
+| 버그 위험 1 | `sbatch --parsable`이 stderr 경고와 함께 `jobid;cluster`를 낼 수 있음 | 숫자로 시작하는 마지막 줄만 받고 `;` 앞만 사용 (테스트 고정) |
+| 버그 위험 2 | 한강 cli_filter가 제출 cwd를 /scratch·/appsdata로 제한 | 제출 cwd를 script 디렉터리(campaign/launchers)로 고정 |
+| 버그 위험 3 | `squeue --json`의 `job_state`가 목록이고 `sacct`는 "CANCELLED by uid" 형태 | 첫 token만 기본 상태로 해석 (테스트 고정) |
+| 버그 위험 4 | 환경변수(`VASP_GPU_STD` 등)가 ssh 비대화 shell·batch job에 전달되는가 | 계산 노드 probe에서 확인됨(sbatch `--export=ALL`). preflight가 미정의면 즉시 오류 |
+| 버그 위험 5 | preflight Python이 queue Python과 다르면 controller import 버전 불일치 | `_require_submission_python`: controller 후보 queue의 Python과 같아야 함 |
+| 버그 위험 6 | 복구 generation에서 queue를 새로 켜는 경우 | 원 snapshot에 있던 queue는 불변 검사, 새 queue는 새 generation에 pin |
+| 미검증 | Slurm adapter는 fixture 기반 단위 테스트만 통과했다. 실제 `sbatch`·`sacct`·`scontrol show hostnames`·`squeue --steps` 호출과 24 h handoff는 Phase 3 pilot에서 검증한다 | Phase 3 |
