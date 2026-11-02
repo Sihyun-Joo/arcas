@@ -1,147 +1,166 @@
-schema_version: 5
-# 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot입니다.
+# 누리온(KISTI Nurion, PBS) runtime 정책 — schema 7 (2026-11-03, 값은 schema 5와 동일).
+# 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot(2026-08-14)입니다.
+# 키 뜻: nodes(PBS select), cpus_per_node(ncpus), ranks_per_node(mpiprocs), threads_per_rank(ompthreads),
+#        placement(place). gres/exclusive/submit_host는 Slurm용이며 PBS에서는 null/false다.
+# runtime: 절의 값이 모든 queue의 기본 실행 환경이고, queue마다 runtime: 으로 덮어쓸 수 있다.
+schema_version: 7
+site: nurion
 policy_snapshot_date: 2026-08-14
-
-runtime:
-  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
-  module_loads: [intel/19.1.2, impi/19.1.2]
-  # variant별 VASP 실행파일 환경변수. worker가 task 입력이 Γ-only이면 gamma(vasp_gam)를,
-  # 아니면 standard(vasp_std)를 고른다. 제출 시 둘 다 해석·sha256 고정된다.
-  vasp_binary_environment_variables:
-    standard: VASP_BIN
-    gamma: VASP_GAM_BIN
-  potcar_root_environment_variable: PP_PBE
-  mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
-  mpi_arguments: [-np, "{mpi_ranks}", "{vasp_binary}"]
-
-pbs:
-  account: vasp
-  # VASP/MPI 비정상 종료가 수십 GB core dump를 남기지 않도록 PBS shell에 적용합니다.
-  core_dump_limit_blocks: 0
+scheduler:
+  kind: pbs
   controller_job_name_prefix: arcas_tv_ctrl
   worker_job_name_prefix: arcas_tv_worker
   job_name_maximum_length: 15
-
+  core_dump_limit_blocks: 0
+  pbs:
+    account: vasp
+runtime:
+  potcar_root_environment_variable: PP_PBE
+  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
+  mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
+  mpi_arguments:
+  - -np
+  - '{mpi_ranks}'
+  - '{vasp_binary}'
+  vasp_binary_environment_variables:
+    standard: VASP_BIN
+    gamma: VASP_GAM_BIN
+  shell_prelude:
+  - module load intel/19.1.2
+  - module load impi/19.1.2
 controller:
-  # Controller는 계산하지 않으므로 worker node 전체가 아니라 CPU 1개만 요청합니다.
-  select: 1
-  ncpus: 1
-  mpiprocs: 1
-  ompthreads: 1
+  nodes: 1
+  cpus_per_node: 1
+  ranks_per_node: 1
+  cpus_per_rank: 1
+  threads_per_rank: 1
+  gres: null
+  exclusive: false
   placement: scatter
-  # Controller는 VASP를 실행하지 않습니다. worker queue 우선순위와 분리합니다.
-  queue_priority: [debug, flat, normal]
+  queue_priority:
+  - debug
+  - flat
+  - normal
   self_reserve: 2
-  walltime: "12:00:00"
+  walltime: '12:00:00'
   polling_interval_s: 120
   lease_s: 1800
   resubmit_margin_s: 900
   submission_recovery_grace_s: 300
   submission_recovery_polling_s: 10
-  # 예상하지 못한 controller 종료는 이 횟수까지만 자동 후속 제출하고 이후 수동 resume합니다.
   maximum_automatic_restarts: 2
-
 worker:
-  # 누리온 제출 시 외부 YAML 전체를 campaign runtime snapshot으로 고정합니다.
-  # 아래 순서는 worker queue 우선순위이며 값은 Q/R/H/W/T 상태를 합친 campaign 상한입니다.
   queue_plan:
-    - queue_name: norm_skl
-      maximum_active_worker_jobs: 6
-    - queue_name: flat
-      maximum_active_worker_jobs: 50
-    - queue_name: normal
-      maximum_active_worker_jobs: 300
-    - queue_name: long
-      maximum_active_worker_jobs: 30
+  - queue_name: norm_skl
+    maximum_active_worker_jobs: 6
+  - queue_name: flat
+    maximum_active_worker_jobs: 50
+  - queue_name: normal
+    maximum_active_worker_jobs: 300
+  - queue_name: long
+    maximum_active_worker_jobs: 30
   lease_s: 7200
   heartbeat_s: 3600
-  # 계산 자체의 실패와 PBS/worker 중단을 다른 예산으로 관리합니다.
   maximum_calculation_attempts: 3
   maximum_infrastructure_retries: 5
   maximum_tasks_per_worker: 300
   minimum_remaining_walltime_s: 7200
-  # PBS 종료 전에 VASP process와 결과 저장을 정리할 시간입니다.
   worker_walltime_reserve_s: 900
   task_timeout_s: 21600
   process_polling_interval_s: 10
   process_termination_grace_s: 10
   queue_state_shard_count: 64
-
 queues:
   norm_skl:
     enabled: true
     architecture: skl
-    select: 1
-    ncpus: 40
-    mpiprocs: 40
-    ompthreads: 1
-    walltime: "24:00:00"
+    nodes: 1
+    cpus_per_node: 40
+    ranks_per_node: 40
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
+    walltime: '24:00:00'
     maximum_queued_jobs_per_user: 6
     maximum_running_jobs_per_user: 3
-    placement: scatter
   debug:
     enabled: true
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
-    walltime: "12:00:00"
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter:shared
+    submit_host: null
+    walltime: '12:00:00'
     maximum_queued_jobs_per_user: 2
     maximum_running_jobs_per_user: 2
-    placement: scatter:shared
   flat:
     enabled: true
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
-    walltime: "24:00:00"
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
+    walltime: '24:00:00'
     maximum_queued_jobs_per_user: 50
     maximum_running_jobs_per_user: 40
-    placement: scatter
   normal:
     enabled: true
     architecture: knl
-    select: 2
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
-    walltime: "24:00:00"
+    nodes: 2
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
+    walltime: '24:00:00'
     maximum_queued_jobs_per_user: 1000
     maximum_running_jobs_per_user: 700
-    placement: scatter
   long:
     enabled: true
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
-    walltime: "72:00:00"
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
+    walltime: '72:00:00'
     maximum_queued_jobs_per_user: 30
     maximum_running_jobs_per_user: 30
-    placement: scatter
-
 artifacts:
   keep_successful_inputs: true
   keep_successful_light_outputs: true
   gzip_outcar: true
   gzip_vasprun_xml: true
   gzip_compression_level: 6
-  # stdout은 계속 drain하되 head+tail만 남겨 SCF 발산의 디스크 폭증을 막습니다.
   maximum_retained_stdout_bytes: 268435456
   retained_stdout_head_bytes: 16777216
   retained_stdout_tail_bytes: 251654144
-  # 현재 campaign은 진단이 끝날 때까지 실패 파일을 삭제하지 않습니다.
   delete_failed_stdout_after_audit: false
   delete_failed_work_directory_after_audit: false
   remove_successful_work_directory: true
   tasks_per_archive: 100
   remove_wavecar_after_success: true
   remove_chgcar_after_success: true
-
 bundle_validation:
   maximum_archive_members: 100000
   maximum_uncompressed_bytes: 53687091200

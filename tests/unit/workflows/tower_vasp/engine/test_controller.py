@@ -37,7 +37,7 @@ def test_terminal_controller_finishes_without_querying_or_submitting_pbs(
     )
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
-        {"schema_version": 2, "arcas_source_directory": str(tmp_path / "source")},
+        {"schema_version": 3, "arcas_source_directory": str(tmp_path / "source")},
         replace_existing=False,
     )
     queue = TowerVaspFileQueue(
@@ -116,12 +116,12 @@ def test_expired_worker_claim_is_written_as_infrastructure_failure(
     claimed = queue.claim(
         "worker-1",
         execution_provenance={
-            "pbs_job_id": "123.server",
-            "pbs_queue": "normal",
+            "scheduler_job_id": "123.server",
+            "queue_name": "normal",
             "compute_architecture": "knl",
-            "pbs_select": 2,
-            "mpiprocs_per_node": 64,
-            "ompthreads": 1,
+            "node_count": 2,
+            "ranks_per_node": 64,
+            "threads_per_rank": 1,
             "mpi_ranks": 128,
             "compute_node_names": ["node1", "node2"],
         },
@@ -149,7 +149,7 @@ def test_expired_worker_claim_is_written_as_infrastructure_failure(
     assert failure["failure_category"] == "infrastructure"
     assert failure["infrastructure_retry_count"] == 1
     assert failure["calculation_failure_count"] == 0
-    assert failure["pbs_job_id"] == "123.server"
+    assert failure["scheduler_job_id"] == "123.server"
 
 
 def test_controller_failure_restart_is_bounded_and_audited(
@@ -277,7 +277,7 @@ def test_native_missing_live_job_requires_historical_terminal_record(
     path = directory / "worker-1.yaml"
     write_atomic_yaml(
         path,
-        {"schema_version": 1, "status": "submitted", "pbs_job_id": "123.server"},
+        {"schema_version": 1, "status": "submitted", "scheduler_job_id": "123.server"},
         replace_existing=False,
     )
     alive = SimpleNamespace(

@@ -28,6 +28,7 @@ from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
+    runtime_for_queue,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.task_queue import (
@@ -493,7 +494,11 @@ def run_tower_vasp_worker(
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
     scheduler = scheduler_for(tower_config)
-    runtime = load_campaign_runtime_snapshot(campaign)
+    # worker는 자기 queue(script가 export한 ARCAS_TOWER_VASP_QUEUE_NAME)의 runtime 항목만 쓴다.
+    runtime = runtime_for_queue(
+        load_campaign_runtime_snapshot(campaign),
+        os.environ.get("ARCAS_TOWER_VASP_QUEUE_NAME"),
+    )
     # native 분기도 같은 고정 source 증명을 검사한 뒤에만 실행을 위임합니다.
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     if tower_config.neb is not None:

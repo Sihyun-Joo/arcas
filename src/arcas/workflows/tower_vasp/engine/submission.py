@@ -25,12 +25,13 @@ from arcas.workflows.tower_vasp.bundle import (
     read_clean_arcas_git_identity,
 )
 from arcas.workflows.tower_vasp.configuration import (
+    HPC_CONFIG_SCHEMA_VERSION,
     RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     HpcConfig,
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
     load_campaign_tower_vasp_config,
-    pbs_walltime_seconds,
+    walltime_seconds,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import ACTIVE_STATES, scheduler_for
 
@@ -82,18 +83,21 @@ def _required_executable(value: str | Path, name: str) -> Path:
     return path
 
 
-def _resolved_vasp_binaries(hpc: HpcConfig) -> dict[str, dict[str, str]]:
-    """runtime YAML이 지정한 환경변수에서 variant별 VASP 실행파일을 해석해 신원을 만든다.
+def _resolved_vasp_binaries(
+    environment_names: Mapping[str, str],
+) -> dict[str, dict[str, str]]:
+    """queue runtime이 지정한 환경변수에서 variant별 VASP 실행파일을 해석해 신원을 만든다.
 
     두 variant가 같은 파일을 가리키면 설정 실수(예: 둘 다 vasp_std)이므로 거부한다 —
     Γ-only task가 조용히 느린 실행파일로 돌거나 그 반대가 되는 것을 막기 위해서다.
+    다른 아키텍처의 실행파일도 공유 파일시스템에 있으면 경로·sha256을 고정할 수 있다
+    (실행하지 않고 내용만 hash한다).
     """
 
-    environment_names = hpc.runtime["vasp_binary_environment_variables"]
     missing = [name for name in environment_names.values() if name not in os.environ]
     if missing:
         raise RuntimeError(
-            f"Nurion preflight requires VASP environment variables {sorted(missing)}"
+            f"preflight requires VASP environment variables {sorted(missing)}"
         )
     resolved = {
         variant: _required_executable(os.environ[name], f"VASP {variant}")
@@ -109,6 +113,59 @@ def _resolved_vasp_binaries(hpc: HpcConfig) -> dict[str, dict[str, str]]:
         variant: {"path": str(path), "sha256": file_sha256(path)}
         for variant, path in resolved.items()
     }
+
+
+def _resolved_queue_runtime(hpc: HpcConfig, queue_name: str) -> dict[str, Any]:
+    """queue runtime의 Python/MPI launcher/VASP 실행파일을 해석·hash해 snapshot 항목을 만든다."""
+
+    runtime = hpc.queue_runtime(queue_name)
+    python = _required_executable(
+        str(runtime["python_executable"]), f"queue {queue_name!r} Python"
+    )
+    launcher = _required_executable(
+        str(runtime["mpi_launcher"]), f"queue {queue_name!r} MPI launcher"
+    )
+    return {
+        "python_executable": str(python),
+        "python_executable_sha256": file_sha256(python),
+        "mpi_launcher": str(launcher),
+        "mpi_launcher_sha256": file_sha256(launcher),
+        "mpi_arguments": list(runtime["mpi_arguments"]),
+        "shell_prelude": list(runtime["shell_prelude"]),
+        # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
+        "vasp_binaries": _resolved_vasp_binaries(
+            runtime["vasp_binary_environment_variables"]
+        ),
+    }
+
+
+def _resolved_enabled_queue_runtimes(hpc: HpcConfig) -> dict[str, dict[str, Any]]:
+    """enabled queue 전부의 runtime 신원을 queue 이름별로 만든다."""
+
+    return {
+        name: _resolved_queue_runtime(hpc, name)
+        for name, queue in hpc.queues.items()
+        if queue["enabled"]
+    }
+
+
+def _require_submission_python(
+    hpc: HpcConfig, resolved: Mapping[str, Mapping[str, Any]]
+):
+    """이 process의 Python이 controller 후보 queue의 Python과 같은지 검사한다.
+
+    controller script는 queue runtime의 Python을 실행하므로, 제출하는 쪽이 다른 환경이면
+    controller가 import하는 ARCAS/의존성 버전이 preflight와 달라질 수 있다.
+    """
+
+    current = Path(sys.executable).resolve()
+    for name in hpc.controller["queue_priority"]:
+        configured = Path(str(resolved[str(name)]["python_executable"])).resolve()
+        if current != configured:
+            raise RuntimeError(
+                "submission process is not running with the controller queue Python: "
+                f"runtime={current}, queue {name!r} configured={configured}"
+            )
 
 
 def _require_unchanged_vasp_binaries(
@@ -228,37 +285,48 @@ def _create_recovery_runtime_generation(
     source_document = yaml.safe_load(
         source_config.source_path.read_text(encoding="utf-8")
     )
-    if not isinstance(source_document, dict) or source_document.get(
-        "schema_version"
-    ) not in {5, 6}:
-        raise ValueError("resume-campaign requires a Nurion schema_version 5 or 6 YAML")
+    if (
+        not isinstance(source_document, dict)
+        or source_document.get("schema_version") != HPC_CONFIG_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            f"resume-campaign requires an HPC schema_version {HPC_CONFIG_SCHEMA_VERSION} YAML"
+        )
     original_path = campaign / "provenance/runtime_snapshot.yaml"
     original = yaml.safe_load(original_path.read_text(encoding="utf-8"))
     if (
         not isinstance(original, dict)
         or original.get("schema_version") != RUNTIME_SNAPSHOT_SCHEMA_VERSION
+        or not isinstance(original.get("queues"), dict)
     ):
         raise ValueError("campaign original runtime snapshot is invalid")
-    configured_python = Path(str(source_config.runtime["python_executable"])).resolve()
-    if not _same_resolved_runtime_path(
-        configured_python,
-        str(original["python_executable"]),
-    ):
-        raise RuntimeError("recovery cannot change the campaign Python executable")
-    if Path(sys.executable).resolve() != configured_python:
-        raise RuntimeError(
-            "resume-campaign is not running with configured Nurion Python"
+    resolved_queues = _resolved_enabled_queue_runtimes(source_config)
+    _require_submission_python(source_config, resolved_queues)
+    # 원 campaign에 pin된 queue는 Python/launcher/명령 template/VASP 실행파일을 바꿀 수 없다.
+    # 원 snapshot에 없던 queue(예: 나중에 enabled로 바꾼 queue)는 이 generation에서 새로 pin된다.
+    for name, resolved in resolved_queues.items():
+        recorded = original["queues"].get(name)
+        if recorded is None:
+            continue
+        if not _same_resolved_runtime_path(
+            resolved["python_executable"], str(recorded["python_executable"])
+        ):
+            raise RuntimeError(
+                f"recovery cannot change the campaign Python executable of queue {name!r}"
+            )
+        if not _same_resolved_runtime_path(
+            resolved["mpi_launcher"], str(recorded["mpi_launcher"])
+        ):
+            raise RuntimeError(
+                f"recovery cannot change the campaign MPI launcher of queue {name!r}"
+            )
+        if list(resolved["mpi_arguments"]) != list(recorded["mpi_arguments"]):
+            raise RuntimeError(
+                f"recovery cannot change the campaign MPI command template of queue {name!r}"
+            )
+        _require_unchanged_vasp_binaries(
+            resolved["vasp_binaries"], recorded.get("vasp_binaries")
         )
-    if not _same_resolved_runtime_path(
-        str(source_config.runtime["mpi_launcher"]),
-        str(original["mpi_launcher"]),
-    ):
-        raise RuntimeError("recovery cannot change the campaign MPI launcher")
-    if list(source_config.runtime["mpi_arguments"]) != list(original["mpi_arguments"]):
-        raise RuntimeError("recovery cannot change the campaign MPI command template")
-    _require_unchanged_vasp_binaries(
-        _resolved_vasp_binaries(source_config), original.get("vasp_binaries")
-    )
 
     generation = _next_runtime_generation(campaign)
     name = f"generation-{generation:04d}"
@@ -325,26 +393,16 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         campaign / "runtime/arcas_source",
         expected_commit=str(arcas_git["commit"]),
     )
-    configured_python = _required_executable(
-        str(config.hpc.runtime["python_executable"]), "Python"
-    )
-    if Path(sys.executable).resolve() != configured_python:
-        raise RuntimeError(
-            "Nurion submission child is not running with configured Python: "
-            f"runtime={Path(sys.executable).resolve()}, configured={configured_python}"
-        )
-    mpi_launcher = _required_executable(
-        str(config.hpc.runtime["mpi_launcher"]), "MPI launcher"
-    )
-    vasp_binaries = _resolved_vasp_binaries(config.hpc)
+    queue_runtimes = _resolved_enabled_queue_runtimes(config.hpc)
+    _require_submission_python(config.hpc, queue_runtimes)
     potcar_environment = str(config.hpc.runtime["potcar_root_environment_variable"])
     if potcar_environment not in os.environ:
         raise RuntimeError(
-            f"Nurion preflight requires environment variable {potcar_environment!r}"
+            f"preflight requires environment variable {potcar_environment!r}"
         )
     potcar_root = Path(os.environ[potcar_environment]).expanduser().resolve()
     if not potcar_root.is_dir():
-        raise FileNotFoundError(f"Nurion POTCAR root is missing: {potcar_root}")
+        raise FileNotFoundError(f"POTCAR root is missing: {potcar_root}")
     scheduler = scheduler_for(config)
     scheduler_paths = {}
     for command in scheduler.required_commands():
@@ -365,7 +423,14 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         from arcas.workflows.tower_vasp.neb import check_capabilities, neb_symbols
 
         symbols = list(neb_symbols(campaign))
-        check_capabilities(campaign, config, vasp_binaries)
+        check_capabilities(
+            campaign,
+            config,
+            {
+                name: runtime["vasp_binaries"]
+                for name, runtime in queue_runtimes.items()
+            },
+        )
         capability_sha256 = file_sha256(campaign / "provenance/neb_capabilities.yaml")
     else:
         atomic_numbers = sorted(
@@ -390,21 +455,20 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         write_atomic_yaml(potcar_path, potcar_snapshot, replace_existing=False)
     runtime_snapshot = {
         "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
-        "python_executable": str(configured_python),
-        "python_executable_sha256": file_sha256(configured_python),
+        "site": str(config.hpc.site),
+        "scheduler_kind": str(config.hpc.kind),
+        # preflight를 실행한 Python(= controller 후보 queue의 Python). queue별 Python·launcher·
+        # VASP 실행파일 신원은 queues.<name> 아래에 있고 worker는 자기 queue 항목을 읽는다.
+        "submission_python_executable": str(Path(sys.executable).resolve()),
         "python_version": sys.version.split()[0],
         "python_prefix": sys.prefix,
         "arcas_version": importlib.metadata.version("arcas"),
         "arcas_repository_directory": str(arcas_repository),
         "arcas_source_directory": str(source_snapshot),
         "arcas_git": arcas_git,
-        # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
-        "vasp_binaries": vasp_binaries,
+        "queues": queue_runtimes,
         "vasp_version_source": "each_worker_OUTCAR",
         "potcar_root": str(potcar_root),
-        "mpi_launcher": str(mpi_launcher),
-        "mpi_launcher_sha256": file_sha256(mpi_launcher),
-        "mpi_arguments": list(config.hpc.runtime["mpi_arguments"]),
         # scheduler 명령 경로와 sha256. adapter는 자기 명령 이름(qstat, squeue …)으로 찾는다.
         **{f"{command}_executable": path for command, path in scheduler_paths.items()},
         **{
@@ -430,7 +494,7 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
     if runtime_path.exists():
         existing = yaml.safe_load(runtime_path.read_text(encoding="utf-8"))
         if existing != runtime_snapshot:
-            raise RuntimeError("Nurion runtime identity changed after preflight")
+            raise RuntimeError("runtime identity changed after preflight")
     else:
         write_atomic_yaml(runtime_path, runtime_snapshot, replace_existing=False)
     return {
@@ -485,9 +549,9 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
     runtime = _hpc_preflight(campaign, config)
     _register_bundle_tasks(campaign, config)
     submission_path = campaign / "submission.yaml"
-    maximum_name = int(config.hpc.pbs["job_name_maximum_length"])
+    maximum_name = int(config.hpc.scheduler["job_name_maximum_length"])
     job_name = make_tower_vasp_job_name(
-        str(config.hpc.pbs["controller_job_name_prefix"]),
+        str(config.hpc.scheduler["controller_job_name_prefix"]),
         config.campaign_id,
         maximum_name,
     )
@@ -551,9 +615,7 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
             runtime=runtime,
             config_root=campaign / "configs",
             campaign_directory=campaign,
-            walltime_seconds=pbs_walltime_seconds(
-                str(config.hpc.controller["walltime"])
-            ),
+            walltime_seconds=walltime_seconds(str(config.hpc.controller["walltime"])),
             automatic_restart_count=0,
         )
         write_atomic_yaml(
@@ -631,18 +693,18 @@ def resume_tower_vasp_campaign(
     )
     scheduler = scheduler_for(original_config)
     jobs = scheduler.query_jobs(original_runtime, user=getpass.getuser())
-    maximum_name = int(source_config.pbs["job_name_maximum_length"])
+    maximum_name = int(source_config.scheduler["job_name_maximum_length"])
     expected_names = {
         make_tower_vasp_job_name(
-            str(original_config.hpc.pbs[key]),
+            str(original_config.hpc.scheduler[key]),
             original_config.campaign_id,
-            int(original_config.hpc.pbs["job_name_maximum_length"]),
+            int(original_config.hpc.scheduler["job_name_maximum_length"]),
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
     }
     expected_names.update(
         make_tower_vasp_job_name(
-            str(source_config.pbs[key]),
+            str(source_config.scheduler[key]),
             original_config.campaign_id,
             maximum_name,
         )
@@ -701,7 +763,7 @@ def resume_tower_vasp_campaign(
         )
         if native:
             worker_name = make_tower_vasp_job_name(
-                str(config.hpc.pbs["worker_job_name_prefix"]),
+                str(config.hpc.scheduler["worker_job_name_prefix"]),
                 config.campaign_id,
                 maximum_name,
             )

@@ -126,9 +126,9 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
         "arcas_source_directory": str(tmp_path / "arcas/src"),
     }
     name = make_tower_vasp_job_name(
-        str(config.hpc.pbs["controller_job_name_prefix"]),
+        str(config.hpc.scheduler["controller_job_name_prefix"]),
         config.energy_force.campaign_id,
-        int(config.hpc.pbs["job_name_maximum_length"]),
+        int(config.hpc.scheduler["job_name_maximum_length"]),
     )
     write_atomic_yaml(
         campaign / "submission.yaml",
@@ -285,7 +285,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     write_atomic_yaml(claim_state, state, replace_existing=True)
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
-        {"schema_version": 2, "qstat_executable": "/bin/true"},
+        {"schema_version": 3, "qstat_executable": "/bin/true"},
         replace_existing=False,
     )
     write_atomic_yaml(
@@ -379,7 +379,8 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(
     monkeypatch.setenv("VASP_BIN", str(binaries["vasp_std"]))
     monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_gam"]))
 
-    resolved = energy_force_run._resolved_vasp_binaries(config.hpc)
+    names = config.hpc.queue_runtime("normal")["vasp_binary_environment_variables"]
+    resolved = energy_force_run._resolved_vasp_binaries(names)
     assert set(resolved) == {"standard", "gamma"}
     assert resolved["gamma"]["path"] == str(binaries["vasp_gam"].resolve())
     assert resolved["gamma"]["sha256"] == file_sha256(binaries["vasp_gam"])
@@ -396,11 +397,11 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(
 
     monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_std"]))
     with pytest.raises(RuntimeError, match="different executables"):
-        energy_force_run._resolved_vasp_binaries(config.hpc)
+        energy_force_run._resolved_vasp_binaries(names)
     monkeypatch.delenv("VASP_GAM_BIN")
     assert "VASP_GAM_BIN" not in os.environ
     with pytest.raises(RuntimeError, match="VASP_GAM_BIN"):
-        energy_force_run._resolved_vasp_binaries(config.hpc)
+        energy_force_run._resolved_vasp_binaries(names)
 
 
 def test_native_task_registration_delegates_to_the_neb_workflow(tmp_path, monkeypatch):
@@ -436,16 +437,22 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
     root = tmp_path / "potcars"
     root.mkdir()
     monkeypatch.setenv("TEST_POTCAR_ROOT", str(root))
+    queue_runtime = {
+        "python_executable": str(executable),
+        "mpi_launcher": str(executable),
+        "mpi_arguments": [],
+        "shell_prelude": [],
+        "vasp_binary_environment_variables": {"standard": "A", "gamma": "B"},
+    }
     config = SimpleNamespace(
         neb=object() if native else None,
         hpc=SimpleNamespace(
             site="nurion",
-            runtime={
-                "python_executable": str(executable),
-                "mpi_launcher": str(executable),
-                "potcar_root_environment_variable": "TEST_POTCAR_ROOT",
-                "mpi_arguments": [],
-            },
+            kind="pbs",
+            runtime={"potcar_root_environment_variable": "TEST_POTCAR_ROOT"},
+            queues={"q": {"enabled": True, "runtime": queue_runtime}},
+            controller={"queue_priority": ["q"]},
+            queue_runtime=lambda name: queue_runtime,
         ),
         vasp_protocol=object(),
     )
@@ -462,7 +469,7 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
     monkeypatch.setattr(
         energy_force_run,
         "_resolved_vasp_binaries",
-        lambda config: {
+        lambda names: {
             "standard": {"path": str(executable), "sha256": file_sha256(executable)}
         },
     )

@@ -21,7 +21,7 @@ from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
-    pbs_walltime_seconds,
+    walltime_seconds,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import (
     ACTIVE_STATES,
@@ -48,14 +48,14 @@ def _write_recovered_claim_failures(
         task_id = str(reference["task_id"])
         provenance = {
             "worker_id": worker_id,
-            "pbs_job_id": str(execution.get("pbs_job_id", "unknown")),
-            "pbs_queue": str(execution.get("pbs_queue", "unknown")),
+            "scheduler_job_id": str(execution.get("scheduler_job_id", "unknown")),
+            "queue_name": str(execution.get("queue_name", "unknown")),
             "compute_architecture": str(
                 execution.get("compute_architecture", "unknown")
             ),
-            "pbs_select": int(execution.get("pbs_select", 0)),
-            "mpiprocs_per_node": int(execution.get("mpiprocs_per_node", 0)),
-            "ompthreads": int(execution.get("ompthreads", 0)),
+            "node_count": int(execution.get("node_count", 0)),
+            "ranks_per_node": int(execution.get("ranks_per_node", 0)),
+            "threads_per_rank": int(execution.get("threads_per_rank", 0)),
             "mpi_ranks": int(execution.get("mpi_ranks", 0)),
             "compute_node_names": list(execution.get("compute_node_names", ())),
         }
@@ -100,7 +100,7 @@ def _claim_dead(
 ) -> dict[str, object]:
     """scheduler 종료와 site가 남긴 같은 allocation의 정리 근거를 함께 읽는다."""
     execution = dict(record.get("execution_provenance") or {})
-    job_id = str(execution.get("pbs_job_id", ""))
+    job_id = str(execution.get("scheduler_job_id", ""))
     if not job_id or job_id == "unknown":
         return {"verified_dead": False, "reason": "missing_scheduler_identity"}
     path = campaign / "provenance" / "mpi_cleanup" / f"{text_sha256(job_id)}.yaml"
@@ -145,7 +145,9 @@ def _native_occupied(
             state = queue._read_document(claim / "state.yaml")
         except FileNotFoundError:
             continue
-        job_id = str((state.get("execution_provenance") or {}).get("pbs_job_id", ""))
+        job_id = str(
+            (state.get("execution_provenance") or {}).get("scheduler_job_id", "")
+        )
         if job_id:
             claimed_ids.add(job_id)
     occupied.update(claimed_ids)
@@ -156,7 +158,7 @@ def _native_occupied(
             raise ValueError("invalid native worker submission receipt")
         if receipt.get("status") == "finished":
             continue
-        job_id = receipt.get("pbs_job_id")
+        job_id = receipt.get("scheduler_job_id")
         if not job_id:
             occupied.add(f"unknown:{path.name}")
             continue
@@ -196,7 +198,7 @@ def _submit_native_worker(
         "status": "submitting",
         "worker_id": worker_id,
         "script": script.relative_to(campaign).as_posix(),
-        "pbs_queue": queue_name,
+        "queue_name": queue_name,
     }
     write_atomic_yaml(path, receipt, replace_existing=False)
     try:
@@ -206,7 +208,7 @@ def _submit_native_worker(
         raise
     write_atomic_yaml(
         path,
-        {**receipt, "status": "submitted", "pbs_job_id": job_id},
+        {**receipt, "status": "submitted", "scheduler_job_id": job_id},
         replace_existing=True,
     )
     return job_id
@@ -328,9 +330,9 @@ def _write_next_worker_script(
     scheduler.write_worker_script(
         script,
         job_name=make_tower_vasp_job_name(
-            str(config.hpc.pbs["worker_job_name_prefix"]),
+            str(config.hpc.scheduler["worker_job_name_prefix"]),
             config.campaign_id,
-            int(config.hpc.pbs["job_name_maximum_length"]),
+            int(config.hpc.scheduler["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
         hpc=config.hpc,
@@ -338,7 +340,7 @@ def _write_next_worker_script(
         config_root=campaign / "configs",
         campaign_directory=campaign,
         worker_id=worker_id,
-        walltime_seconds=pbs_walltime_seconds(str(queue["walltime"])),
+        walltime_seconds=walltime_seconds(str(queue["walltime"])),
     )
     return script, worker_id
 
@@ -359,16 +361,16 @@ def _submit_next_controller(
     scheduler.write_controller_script(
         script,
         job_name=make_tower_vasp_job_name(
-            str(config.hpc.pbs["controller_job_name_prefix"]),
+            str(config.hpc.scheduler["controller_job_name_prefix"]),
             config.campaign_id,
-            int(config.hpc.pbs["job_name_maximum_length"]),
+            int(config.hpc.scheduler["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
         hpc=config.hpc,
         runtime=runtime,
         config_root=campaign / "configs",
         campaign_directory=campaign,
-        walltime_seconds=pbs_walltime_seconds(str(config.hpc.controller["walltime"])),
+        walltime_seconds=walltime_seconds(str(config.hpc.controller["walltime"])),
         automatic_restart_count=automatic_restart_count,
     )
     return scheduler.submit(
@@ -509,7 +511,7 @@ def run_tower_vasp_controller(
                     runtime,
                     previous_id,
                     cleanup={
-                        "pbs_job_id": previous_id,
+                        "scheduler_job_id": previous_id,
                         "ranks_gone": True,
                         "scope": "controller",
                     },
@@ -586,9 +588,9 @@ def run_tower_vasp_controller(
                 return "resubmitted"
 
             worker_job_name = make_tower_vasp_job_name(
-                str(tower_config.hpc.pbs["worker_job_name_prefix"]),
+                str(tower_config.hpc.scheduler["worker_job_name_prefix"]),
                 tower_config.campaign_id,
-                int(tower_config.hpc.pbs["job_name_maximum_length"]),
+                int(tower_config.hpc.scheduler["job_name_maximum_length"]),
             )
             active_worker_jobs = [
                 job

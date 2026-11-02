@@ -494,7 +494,7 @@ class TowerVaspFileQueue:
                 return None
             owner = None
             if reference.band_id:
-                if not provenance.get("pbs_job_id"):
+                if not provenance.get("scheduler_job_id"):
                     raise ValueError("native band claim requires a PBS job identity")
                 path = self._owner_path(reference.band_id)
                 owner = self._read_document(path) if path.exists() else None
@@ -531,7 +531,7 @@ class TowerVaspFileQueue:
                     "task_id": reference.task_id,
                     "generation": reference.generation,
                     "attempt_id": reference.attempt_id,
-                    "pbs_job_id": provenance["pbs_job_id"],
+                    "scheduler_job_id": provenance["scheduler_job_id"],
                     "active": True,
                     "claim_phase": "preparing",
                 }
@@ -709,7 +709,7 @@ class TowerVaspFileQueue:
                 **receipt,
                 "eligible": bool(eligible),
                 "task_id": reference.task_id,
-                "pbs_job_id": state["execution_provenance"]["pbs_job_id"],
+                "scheduler_job_id": state["execution_provenance"]["scheduler_job_id"],
             }
             self._move_claim_state(
                 reference,
@@ -978,8 +978,10 @@ class TowerVaspFileQueue:
                     verified = evidence is True or (
                         isinstance(evidence, dict)
                         and evidence.get("verified_dead") is True
-                        and evidence.get("pbs_job_id")
-                        == document.get("execution_provenance", {}).get("pbs_job_id")
+                        and evidence.get("scheduler_job_id")
+                        == document.get("execution_provenance", {}).get(
+                            "scheduler_job_id"
+                        )
                     )
                     if not verified:
                         continue

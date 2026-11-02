@@ -205,7 +205,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "mpi_launcher": "/usr/bin/true",
             "vasp_binaries": {
                 "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
@@ -340,7 +340,7 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "mpi_launcher": "/usr/bin/true",
             "vasp_binaries": {
                 "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
@@ -446,7 +446,7 @@ def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatc
     config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=default_config_path("workflows/tower_vasp/neb.yaml")
     )
-    expected = {"pbs_job_id": "51.server", "mpi_ranks": 64}
+    expected = {"scheduler_job_id": "51.server", "mpi_ranks": 64}
     monkeypatch.setenv("PBS_JOBID", "51.server")
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
     monkeypatch.setenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", "1234.5")

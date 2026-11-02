@@ -51,6 +51,7 @@ from arcas.workflows.tower_vasp.bundle import (
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
+    runtime_for_queue,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.task_queue import (
@@ -469,8 +470,30 @@ def neb_symbols(campaign):
     )
 
 
-def check_capabilities(campaign, config, vasp_binaries):
-    """실행하지 않고 binary hash와 실제 VTST probe 증거를 교차 검증한다.
+def _manifest_binaries_by_queue(document, queue_names):
+    """capability manifest(schema 1·2)를 queue 이름 → variant → record 모양으로 읽는다.
+
+    schema 1(``binaries``)은 누리온처럼 모든 queue가 같은 실행파일을 쓰는 site의 manifest이며
+    enabled queue 전부에 같은 record를 적용한다. schema 2(``binaries_by_queue``)는 queue마다
+    다른 아키텍처의 실행파일(한강 CPU/GPU)을 따로 증명한다.
+    """
+    schema = document.get("schema_version")
+    if schema == 1 and isinstance(document.get("binaries"), dict):
+        return {name: document["binaries"] for name in queue_names}
+    if schema == 2 and isinstance(document.get("binaries_by_queue"), dict):
+        return {
+            str(name): values for name, values in document["binaries_by_queue"].items()
+        }
+    raise ValueError("invalid VTST capability manifest")
+
+
+def check_capabilities(campaign, config, vasp_binaries_by_queue):
+    """실행하지 않고 queue별 binary hash와 실제 VTST probe 증거를 교차 검증한다.
+
+    입력값
+    ------
+    vasp_binaries_by_queue
+        preflight가 해석한 ``{queue_name: {variant: {"path", "sha256"}}}``.
 
     주의
     ----
@@ -483,37 +506,42 @@ def check_capabilities(campaign, config, vasp_binaries):
     if not path.is_absolute():
         path = (config.hpc.source_path.parent / path).resolve()
     document = load_yaml_mapping(path)
-    if document.get("schema_version") != 1 or not isinstance(
-        document.get("binaries"), dict
-    ):
-        raise ValueError("invalid VTST capability manifest")
-    for variant, actual in vasp_binaries.items():
-        record = document["binaries"].get(variant)
-        if (
-            not isinstance(record, dict)
-            or record.get("path") != actual["path"]
-            or record.get("sha256") != actual["sha256"]
-        ):
-            raise ValueError("VTST capability binary identity mismatch")
-        if (
-            record.get("vtst_verified") is not True
-            or record.get("ordinary_verified") is not True
-            or record.get("climbing_verified") is not True
-        ):
-            raise ValueError("ordinary and climbing VTST probes must be verified")
-        proofs = record.get("evidence_files")
-        if not isinstance(proofs, list) or not proofs:
-            raise ValueError("native capability requires hashed probe output evidence")
-        for proof in proofs:
-            source = Path(str(proof["path"]))
-            if not source.is_absolute():
-                source = (path.parent / source).resolve()
-            if file_sha256(source) != proof["sha256"]:
-                raise ValueError("VTST probe evidence changed")
+    by_queue = _manifest_binaries_by_queue(document, tuple(vasp_binaries_by_queue))
+    verified_by_queue = {}
+    for queue_name, vasp_binaries in vasp_binaries_by_queue.items():
+        records = by_queue.get(queue_name)
+        if not isinstance(records, dict):
+            raise ValueError(f"VTST capability manifest lacks queue {queue_name!r}")
+        for variant, actual in vasp_binaries.items():
+            record = records.get(variant)
+            if (
+                not isinstance(record, dict)
+                or record.get("path") != actual["path"]
+                or record.get("sha256") != actual["sha256"]
+            ):
+                raise ValueError("VTST capability binary identity mismatch")
+            if (
+                record.get("vtst_verified") is not True
+                or record.get("ordinary_verified") is not True
+                or record.get("climbing_verified") is not True
+            ):
+                raise ValueError("ordinary and climbing VTST probes must be verified")
+            proofs = record.get("evidence_files")
+            if not isinstance(proofs, list) or not proofs:
+                raise ValueError(
+                    "native capability requires hashed probe output evidence"
+                )
+            for proof in proofs:
+                source = Path(str(proof["path"]))
+                if not source.is_absolute():
+                    source = (path.parent / source).resolve()
+                if file_sha256(source) != proof["sha256"]:
+                    raise ValueError("VTST probe evidence changed")
+        verified_by_queue[queue_name] = records
     output = {
-        "schema_version": 1,
+        "schema_version": 2,
         "manifest_sha256": file_sha256(path),
-        "binaries": document["binaries"],
+        "binaries_by_queue": verified_by_queue,
     }
     target = Path(campaign) / "provenance/neb_capabilities.yaml"
     if target.exists():
@@ -1060,7 +1088,7 @@ def _run_task(
             validate=lambda r: repository.read(r["commit_id"]),
         )
         return
-    resources = dict(config.hpc.neb["resources"])
+    resources = dict(config.hpc.neb_resources(str(execution["queue_name"])))
     mpi_ranks = int(execution["mpi_ranks"])
     if reference.task_kind == "endpoint_relaxation":
         source = initial if stage == "endpoint_initial" else final
@@ -1504,8 +1532,8 @@ def _run_task(
         raise ValueError("warm-start stage protocol changed")
     variant = "gamma" if inputs.record.is_gamma_only else "standard"
     capability = load_yaml_mapping(root / "provenance/neb_capabilities.yaml")[
-        "binaries"
-    ][variant]
+        "binaries_by_queue"
+    ][str(runtime["queue_name"])][variant]
     force_source = "raw" if capability.get("raw_force_verified") is True else "unknown"
     endpoint_sorted = tuple(
         _sorted(frame, inputs.record.poscar_to_arcas_atom_index)
@@ -1740,7 +1768,10 @@ def run_neb_worker(
     if config.neb is None:
         raise ValueError("native NEB configuration required")
     verify_arcas_source_snapshot(root / "provenance/arcas_source")
-    runtime = load_campaign_runtime_snapshot(root)
+    queue_name = (execution_provenance or {}).get("queue_name") or os.environ.get(
+        "ARCAS_TOWER_VASP_QUEUE_NAME"
+    )
+    runtime = runtime_for_queue(load_campaign_runtime_snapshot(root), queue_name)
     capability = root / "provenance/neb_capabilities.yaml"
     if not capability.is_file():
         raise ValueError(
@@ -1751,8 +1782,9 @@ def run_neb_worker(
         "neb_capabilities_sha256"
     ] != file_sha256(capability):
         raise ValueError("worker capability proof differs from runtime pin")
+    queue_proofs = verified.get("binaries_by_queue", {}).get(queue_name, {})
     for variant, record in runtime["vasp_binaries"].items():
-        proof = verified["binaries"].get(variant, {})
+        proof = queue_proofs.get(variant, {})
         if (
             proof.get("sha256") != record["sha256"]
             or proof.get("path") != record["path"]
@@ -1766,15 +1798,19 @@ def run_neb_worker(
         if not job:
             raise RuntimeError("native worker requires a scheduler allocation")
         execution = {
-            "pbs_job_id": job,
+            "scheduler_job_id": job,
+            "queue_name": queue_name,
             "mpi_ranks": int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"]),
         }
     if (
-        not execution.get("pbs_job_id")
+        not execution.get("scheduler_job_id")
+        or not execution.get("queue_name")
         or not isinstance(execution.get("mpi_ranks"), int)
         or execution["mpi_ranks"] < 1
     ):
-        raise ValueError("worker requires PBS identity and MPI rank provenance")
+        raise ValueError(
+            "worker requires scheduler identity, queue name and MPI rank provenance"
+        )
     queue = TowerVaspFileQueue(
         root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
@@ -1827,7 +1863,7 @@ def run_neb_worker(
                     "attempt_id": reference.attempt_id,
                     "exception": type(exc).__name__,
                     "message": str(exc),
-                    "pbs_job_id": execution["pbs_job_id"],
+                    "scheduler_job_id": execution["scheduler_job_id"],
                     "failure_category": "infrastructure"
                     if isinstance(exc, TimeoutError)
                     else "calculation",
@@ -1869,7 +1905,7 @@ def run_neb_worker(
             proof = cleanup_check(execution) if cleanup_check is not None else None
             verified_cleanup = (
                 isinstance(proof, Mapping)
-                and proof.get("pbs_job_id") == execution["pbs_job_id"]
+                and proof.get("scheduler_job_id") == execution["scheduler_job_id"]
                 and proof.get("ranks_gone") is True
                 and proof.get("scope") == scheduler.mpi_cleanup_scope()
             )
@@ -1879,7 +1915,7 @@ def run_neb_worker(
                 path = (
                     root
                     / "provenance/mpi_cleanup"
-                    / (text_sha256(execution["pbs_job_id"]) + ".yaml")
+                    / (text_sha256(execution["scheduler_job_id"]) + ".yaml")
                 )
                 path.parent.mkdir(parents=True, exist_ok=True)
                 write_atomic_yaml(path, dict(proof), replace_existing=path.exists())

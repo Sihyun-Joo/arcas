@@ -202,12 +202,12 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("frame_id", pa.string()),
         ("attempt", pa.int16()),
         ("worker_id", pa.string()),
-        ("pbs_job_id", pa.string()),
-        ("pbs_queue", pa.string()),
+        ("scheduler_job_id", pa.string()),
+        ("queue_name", pa.string()),
         ("compute_architecture", pa.string()),
-        ("pbs_select", pa.int16()),
-        ("mpiprocs_per_node", pa.int16()),
-        ("ompthreads", pa.int16()),
+        ("node_count", pa.int16()),
+        ("ranks_per_node", pa.int16()),
+        ("threads_per_rank", pa.int16()),
         ("mpi_ranks", pa.int32()),
         ("compute_node_names", _LIST_TEXT),
         ("status", pa.string()),
@@ -242,7 +242,7 @@ VASP_RESULT_SCHEMA = pa.schema(
         ("vasp_binary_variant", pa.string()),
         ("artifact_path", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_results_v3"},
+    metadata={b"schema_name": b"arcas_tower_vasp_results_v4"},
 )
 
 FAILURE_SCHEMA = pa.schema(
@@ -256,12 +256,12 @@ FAILURE_SCHEMA = pa.schema(
         ("calculation_failure_count", pa.int16()),
         ("infrastructure_retry_count", pa.int16()),
         ("worker_id", pa.string()),
-        ("pbs_job_id", pa.string()),
-        ("pbs_queue", pa.string()),
+        ("scheduler_job_id", pa.string()),
+        ("queue_name", pa.string()),
         ("compute_architecture", pa.string()),
-        ("pbs_select", pa.int16()),
-        ("mpiprocs_per_node", pa.int16()),
-        ("ompthreads", pa.int16()),
+        ("node_count", pa.int16()),
+        ("ranks_per_node", pa.int16()),
+        ("threads_per_rank", pa.int16()),
         ("mpi_ranks", pa.int32()),
         ("compute_node_names", _LIST_TEXT),
         ("retryable", pa.bool_()),
@@ -273,7 +273,7 @@ FAILURE_SCHEMA = pa.schema(
         ("kpoint_centering", pa.string()),
         ("vasp_binary_variant", pa.string()),
     ],
-    metadata={b"schema_name": b"arcas_tower_vasp_failures_v4"},
+    metadata={b"schema_name": b"arcas_tower_vasp_failures_v5"},
 )
 
 # 성공/실패를 한 행으로 정규화한 공통 회수 표입니다. 상세 실행 provenance와 재시도

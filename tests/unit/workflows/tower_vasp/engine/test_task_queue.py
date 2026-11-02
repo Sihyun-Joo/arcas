@@ -45,8 +45,8 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
     first = queue.claim(
         "worker-1",
         execution_provenance={
-            "pbs_job_id": "1.server",
-            "pbs_queue": "flat",
+            "scheduler_job_id": "1.server",
+            "queue_name": "flat",
         },
     )
     assert first in {_task("a"), _task("b")}
@@ -54,7 +54,7 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
         (queue._claim_directory(first.task_id) / "state.yaml").read_text()
     )
     assert claimed_state["heartbeat_epoch_s"] == claimed_state["claimed_epoch_s"]
-    assert claimed_state["execution_provenance"]["pbs_job_id"] == "1.server"
+    assert claimed_state["execution_provenance"]["scheduler_job_id"] == "1.server"
     assert queue.counts() == {
         "pending": 1,
         "claimed": 1,
@@ -517,7 +517,7 @@ def _band_task(name, *, stage="ordinary", parents=(), required=()):
 
 
 def _band_claim(queue, worker="worker"):
-    return queue.claim(worker, execution_provenance={"pbs_job_id": "1.server"})
+    return queue.claim(worker, execution_provenance={"scheduler_job_id": "1.server"})
 
 
 def _receipt(reference, *, checkpoint=False):
@@ -594,7 +594,7 @@ def test_native_lease_alone_cannot_take_over_live_or_unknown_mpi(tmp_path):
             **policy,
             job_dead=lambda doc: {
                 "verified_dead": True,
-                "pbs_job_id": "another.server",
+                "scheduler_job_id": "another.server",
             },
         )
         == ()
@@ -606,7 +606,7 @@ def test_native_lease_alone_cannot_take_over_live_or_unknown_mpi(tmp_path):
                 **policy,
                 job_dead=lambda doc: {
                     "verified_dead": True,
-                    "pbs_job_id": "1.server",
+                    "scheduler_job_id": "1.server",
                     "ranks_gone": True,
                 },
             )

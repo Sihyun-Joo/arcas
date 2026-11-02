@@ -3,6 +3,17 @@
 공통 엔진(``engine/``)은 :class:`PbsScheduler` 를 ``engine.scheduler.SchedulerAdapter`` 계약으로만
 쓴다. 이 모듈의 공개 함수(``query_pbs_jobs`` 등)는 adapter 메서드가 호출하는 PBS 고유 구현이다.
 
+schema 7 queue 키 → PBS directive
+---------------------------------
+```text
+nodes            → select=
+cpus_per_node    → ncpus=
+ranks_per_node   → mpiprocs=
+threads_per_rank → ompthreads=
+placement        → -l place=
+```
+``cpus_per_rank``·``gres``·``exclusive``·``submit_host``는 Slurm용이며 PBS script에는 쓰지 않는다.
+
 PBS 상태 문자 → 정규화 상태
 ---------------------------
 ```text
@@ -131,7 +142,7 @@ def job_dead(
 
     입력값
     ------
-    cleanup : site에서 검증한 pbs_job_id/ranks_gone/scope 근거. launcher 종료만으로 만들면 안 된다.
+    cleanup : site에서 검증한 scheduler_job_id/ranks_gone/scope 근거. launcher 종료만으로 만들면 안 된다.
 
     반환값
     ------
@@ -154,7 +165,7 @@ def job_dead(
         [str(executable), "-xf", job_id], check=False, capture_output=True, text=True
     )
     result = {
-        "pbs_job_id": job_id,
+        "scheduler_job_id": job_id,
         "verified_dead": False,
         "terminal": False,
         "reason": "scheduler_history_unknown",
@@ -179,7 +190,7 @@ def job_dead(
     if (
         terminal
         and isinstance(cleanup, Mapping)
-        and cleanup.get("pbs_job_id") == job_id
+        and cleanup.get("scheduler_job_id") == job_id
         and cleanup.get("ranks_gone") is True
         and cleanup.get("scope")
         == ("controller" if role == "controller" else MPI_CLEANUP_SCOPE)
@@ -230,6 +241,16 @@ def cancel_pbs_job(qdel_executable: str | Path, job_id: str) -> None:
     )
 
 
+#: worker script가 export하고 provenance가 읽는 환경변수. 엔진 공통 이름이며 Slurm adapter도 같다.
+PROVENANCE_ENVIRONMENT = {
+    "queue_name": "ARCAS_TOWER_VASP_QUEUE_NAME",
+    "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
+    "node_count": "ARCAS_TOWER_VASP_NODES",
+    "ranks_per_node": "ARCAS_TOWER_VASP_RANKS_PER_NODE",
+    "threads_per_rank": "ARCAS_TOWER_VASP_THREADS_PER_RANK",
+}
+
+
 def pbs_execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
     """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
 
@@ -237,26 +258,20 @@ def pbs_execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
     변수를 추정하지 않고 즉시 오류로 처리해 SKL/KNL 결과가 섞여도 출처를 잃지 않습니다.
     """
 
-    pbs_job_id = os.environ.get("PBS_JOBID")
-    if pbs_job_id is None:
+    job_id = os.environ.get("PBS_JOBID")
+    if job_id is None:
         return {
             "worker_id": worker_id,
-            "pbs_job_id": "local-unset",
-            "pbs_queue": "local-unset",
+            "scheduler_job_id": "local-unset",
+            "queue_name": "local-unset",
             "compute_architecture": "local-unset",
-            "pbs_select": 1,
-            "mpiprocs_per_node": mpi_ranks,
-            "ompthreads": 1,
+            "node_count": 1,
+            "ranks_per_node": mpi_ranks,
+            "threads_per_rank": 1,
             "mpi_ranks": mpi_ranks,
             "compute_node_names": ["local-unset"],
         }
-    required = {
-        "pbs_queue": "ARCAS_TOWER_VASP_QUEUE_NAME",
-        "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
-        "pbs_select": "ARCAS_TOWER_VASP_SELECT",
-        "mpiprocs_per_node": "ARCAS_TOWER_VASP_MPIPROCS_PER_NODE",
-        "ompthreads": "ARCAS_TOWER_VASP_OMPTHREADS",
-    }
+    required = PROVENANCE_ENVIRONMENT
     missing = [name for name in required.values() if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
@@ -278,16 +293,16 @@ def pbs_execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
     values = {
         key: int(os.environ[environment_name])
         for key, environment_name in required.items()
-        if key not in {"pbs_queue", "compute_architecture"}
+        if key not in {"queue_name", "compute_architecture"}
     }
-    if values["pbs_select"] != len(node_names):
+    if values["node_count"] != len(node_names):
         raise ValueError("PBS select does not match unique PBS_NODEFILE node count")
-    if values["pbs_select"] * values["mpiprocs_per_node"] != mpi_ranks:
+    if values["node_count"] * values["ranks_per_node"] != mpi_ranks:
         raise ValueError("PBS resources do not match worker MPI rank count")
     return {
         "worker_id": worker_id,
-        "pbs_job_id": str(pbs_job_id),
-        "pbs_queue": str(os.environ[required["pbs_queue"]]),
+        "scheduler_job_id": str(job_id),
+        "queue_name": str(os.environ[required["queue_name"]]),
         "compute_architecture": str(os.environ[required["compute_architecture"]]),
         **values,
         "mpi_ranks": mpi_ranks,
@@ -301,17 +316,21 @@ def _pbs_lines(
     queue_name: str,
     account: str,
     core_dump_limit_blocks: int,
-    queue: Mapping[str, Any],
-    module_loads: Sequence[str],
+    resources: Mapping[str, Any],
+    shell_prelude: Sequence[str],
 ) -> list[str]:
-    """controller와 worker가 공유하는 PBS directive/module prefix를 만든다."""
+    """controller와 worker가 공유하는 PBS directive/prelude prefix를 만든다."""
 
-    text_values = (job_name, queue_name, account, str(queue["placement"]))
+    placement = resources.get("placement")
+    if placement is None:
+        raise ValueError("PBS resources require placement")
+    text_values = (job_name, queue_name, account, str(placement))
     if any(not value or any(char in value for char in "\n\r") for value in text_values):
         raise ValueError("PBS text values cannot be empty or contain newlines")
     resource = (
-        f"select={int(queue['select'])}:ncpus={int(queue['ncpus'])}:"
-        f"mpiprocs={int(queue['mpiprocs'])}:ompthreads={int(queue['ompthreads'])}"
+        f"select={int(resources['nodes'])}:ncpus={int(resources['cpus_per_node'])}:"
+        f"mpiprocs={int(resources['ranks_per_node'])}:"
+        f"ompthreads={int(resources['threads_per_rank'])}"
     )
     lines = [
         "#!/bin/bash",
@@ -319,17 +338,38 @@ def _pbs_lines(
         f"#PBS -A {account}",
         f"#PBS -q {queue_name}",
         f"#PBS -l {resource}",
-        f"#PBS -l walltime={queue['walltime']}",
-        f"#PBS -l place={queue['placement']}",
+        f"#PBS -l walltime={resources['walltime']}",
+        f"#PBS -l place={placement}",
         "set -euo pipefail",
         f"ulimit -c {int(core_dump_limit_blocks)}",
         # runtime source snapshot은 읽기 전용 실행 입력입니다. 각 PBS process가 같은
         # Lustre directory에 __pycache__를 만들지 않게 Python bytecode 쓰기를 막습니다.
         "export PYTHONDONTWRITEBYTECODE=1",
     ]
-    for module in module_loads:
-        lines.append(f"module load {shlex.quote(str(module))}")
+    # shell_prelude는 YAML이 소유한 shell 문장(module load …)이라 quoting하지 않고 그대로 쓴다.
+    lines.extend(str(line) for line in shell_prelude)
     return lines
+
+
+def _common_exports(
+    *,
+    arcas_source_directory: str | Path,
+    runtime_snapshot_path: str | Path,
+    hpc_config_path: str | Path,
+    config_root: str | Path,
+    queue_name: str,
+    walltime_seconds: int,
+) -> list[str]:
+    return [
+        f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
+        "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
+        f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
+        "export ARCAS_TOWER_VASP_HPC_CONFIG="
+        f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
+        f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
+        f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
+        f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
+    ]
 
 
 def write_worker_pbs_script(
@@ -340,7 +380,7 @@ def write_worker_pbs_script(
     account: str,
     core_dump_limit_blocks: int,
     queue: Mapping[str, Any],
-    module_loads: Sequence[str],
+    shell_prelude: Sequence[str],
     python_executable: str | Path,
     arcas_source_directory: str | Path,
     runtime_snapshot_path: str | Path,
@@ -359,31 +399,33 @@ def write_worker_pbs_script(
             if target.exists()
             else FileNotFoundError(target.parent)
         )
-    mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
+    mpi_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
     lines = _pbs_lines(
         job_name=job_name,
         queue_name=queue_name,
         account=account,
         core_dump_limit_blocks=core_dump_limit_blocks,
-        queue=queue,
-        module_loads=module_loads,
+        resources=queue,
+        shell_prelude=shell_prelude,
+    )
+    lines.extend(
+        _common_exports(
+            arcas_source_directory=arcas_source_directory,
+            runtime_snapshot_path=runtime_snapshot_path,
+            hpc_config_path=hpc_config_path,
+            config_root=config_root,
+            queue_name=queue_name,
+            walltime_seconds=walltime_seconds,
+        )
     )
     lines.extend(
         [
-            f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
-            "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
-            f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
-            "export ARCAS_TOWER_VASP_HPC_CONFIG="
-            f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
-            f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
-            f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
             "export ARCAS_TOWER_VASP_ARCHITECTURE="
             f"{shlex.quote(str(queue['architecture']))}",
-            f"export ARCAS_TOWER_VASP_SELECT={int(queue['select'])}",
-            f"export ARCAS_TOWER_VASP_MPIPROCS_PER_NODE={int(queue['mpiprocs'])}",
-            f"export ARCAS_TOWER_VASP_OMPTHREADS={int(queue['ompthreads'])}",
+            f"export ARCAS_TOWER_VASP_NODES={int(queue['nodes'])}",
+            f"export ARCAS_TOWER_VASP_RANKS_PER_NODE={int(queue['ranks_per_node'])}",
+            f"export ARCAS_TOWER_VASP_THREADS_PER_RANK={int(queue['threads_per_rank'])}",
             f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
-            f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
             f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
             " ".join(
                 shlex.quote(value)
@@ -410,9 +452,8 @@ def write_controller_pbs_script(
     queue_name: str,
     account: str,
     core_dump_limit_blocks: int,
-    queue: Mapping[str, Any],
     controller_resources: Mapping[str, Any],
-    module_loads: Sequence[str],
+    shell_prelude: Sequence[str],
     python_executable: str | Path,
     arcas_source_directory: str | Path,
     runtime_snapshot_path: str | Path,
@@ -422,7 +463,11 @@ def write_controller_pbs_script(
     walltime_seconds: int,
     automatic_restart_count: int = 0,
 ) -> Path:
-    """controller entrypoint만 호출하는 얇은 PBS script를 쓴다."""
+    """controller entrypoint만 호출하는 얇은 PBS script를 쓴다.
+
+    ``controller_resources``는 YAML ``controller:`` 절(nodes·cpus_per_node·ranks_per_node·
+    threads_per_rank·placement·walltime)이다. queue 자원은 쓰지 않는다 — controller는 계산하지 않는다.
+    """
 
     target = Path(script_path).expanduser().resolve()
     if not target.parent.is_dir() or target.exists():
@@ -431,35 +476,28 @@ def write_controller_pbs_script(
             if target.exists()
             else FileNotFoundError(target.parent)
         )
-    controller_queue = {
-        **dict(queue),
-        "select": int(controller_resources["select"]),
-        "ncpus": int(controller_resources["ncpus"]),
-        "mpiprocs": int(controller_resources["mpiprocs"]),
-        "ompthreads": int(controller_resources["ompthreads"]),
-        "placement": str(controller_resources["placement"]),
-        "walltime": str(controller_resources["walltime"]),
-    }
     lines = _pbs_lines(
         job_name=job_name,
         queue_name=queue_name,
         account=account,
         core_dump_limit_blocks=core_dump_limit_blocks,
-        queue=controller_queue,
-        module_loads=module_loads,
+        resources=controller_resources,
+        shell_prelude=shell_prelude,
+    )
+    lines.extend(
+        _common_exports(
+            arcas_source_directory=arcas_source_directory,
+            runtime_snapshot_path=runtime_snapshot_path,
+            hpc_config_path=hpc_config_path,
+            config_root=config_root,
+            queue_name=queue_name,
+            walltime_seconds=walltime_seconds,
+        )
     )
     lines.extend(
         [
-            f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
-            "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
-            f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
-            "export ARCAS_TOWER_VASP_HPC_CONFIG="
-            f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
             "export ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT="
             f"{int(automatic_restart_count)}",
-            f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
-            f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
-            f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
             f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
             " ".join(
                 shlex.quote(value)
@@ -550,15 +588,16 @@ class PbsScheduler:
         worker_id: str,
         walltime_seconds: int,
     ) -> Path:
+        queue_runtime = hpc.queue_runtime(queue_name)
         return write_worker_pbs_script(
             script_path,
             job_name=job_name,
             queue_name=queue_name,
-            account=str(hpc.pbs["account"]),
-            core_dump_limit_blocks=int(hpc.pbs["core_dump_limit_blocks"]),
+            account=str(hpc.scheduler["pbs"]["account"]),
+            core_dump_limit_blocks=int(hpc.scheduler["core_dump_limit_blocks"]),
             queue=hpc.queues[queue_name],
-            module_loads=hpc.runtime["module_loads"],
-            python_executable=str(runtime["python_executable"]),
+            shell_prelude=queue_runtime["shell_prelude"],
+            python_executable=str(queue_runtime["python_executable"]),
             arcas_source_directory=str(runtime["arcas_source_directory"]),
             runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
             hpc_config_path=str(runtime["hpc_config_path"]),
@@ -581,20 +620,16 @@ class PbsScheduler:
         walltime_seconds: int,
         automatic_restart_count: int = 0,
     ) -> Path:
-        resources = {
-            **dict(hpc.controller),
-            "walltime": str(hpc.controller["walltime"]),
-        }
+        queue_runtime = hpc.queue_runtime(queue_name)
         return write_controller_pbs_script(
             script_path,
             job_name=job_name,
             queue_name=queue_name,
-            account=str(hpc.pbs["account"]),
-            core_dump_limit_blocks=int(hpc.pbs["core_dump_limit_blocks"]),
-            queue=hpc.queues[queue_name],
-            controller_resources=resources,
-            module_loads=hpc.runtime["module_loads"],
-            python_executable=str(runtime["python_executable"]),
+            account=str(hpc.scheduler["pbs"]["account"]),
+            core_dump_limit_blocks=int(hpc.scheduler["core_dump_limit_blocks"]),
+            controller_resources=hpc.controller,
+            shell_prelude=queue_runtime["shell_prelude"],
+            python_executable=str(queue_runtime["python_executable"]),
             arcas_source_directory=str(runtime["arcas_source_directory"]),
             runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
             hpc_config_path=str(runtime["hpc_config_path"]),
@@ -607,6 +642,7 @@ class PbsScheduler:
 
 __all__ = [
     "MPI_CLEANUP_SCOPE",
+    "PROVENANCE_ENVIRONMENT",
     "PbsScheduler",
     "cancel_pbs_job",
     "job_dead",

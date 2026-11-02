@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt_path,
         {
             "schema_version": 1,
-            "pbs_job_id": controller_job_id,
+            "scheduler_job_id": controller_job_id,
             "status": "started",
         },
         replace_existing=True,
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt_path,
             {
                 "schema_version": 1,
-                "pbs_job_id": controller_job_id,
+                "scheduler_job_id": controller_job_id,
                 "status": status,
             },
             replace_existing=True,
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt_path,
             {
                 "schema_version": 1,
-                "pbs_job_id": controller_job_id,
+                "scheduler_job_id": controller_job_id,
                 "status": "failed",
                 "exception_type": type(exc).__name__,
                 "message": str(exc),

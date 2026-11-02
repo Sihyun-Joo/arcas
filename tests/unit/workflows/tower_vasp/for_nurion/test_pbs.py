@@ -51,14 +51,19 @@ def test_qstat_full_parser_does_not_depend_on_table_columns(tmp_path) -> None:
 def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
     tmp_path,
 ) -> None:
-    """controller/worker resource가 섞이지 않고 shell command가 token quoting된다."""
+    """controller/worker resource가 섞이지 않고 shell command가 token quoting된다.
+
+    schema 7 키(nodes/cpus_per_node/ranks_per_node/threads_per_rank/placement)가 PBS
+    directive(select/ncpus/mpiprocs/ompthreads/place)로 옮겨지고 shell_prelude가 그대로 들어간다.
+    """
 
     queue = {
         "architecture": "knl",
-        "select": 2,
-        "ncpus": 68,
-        "mpiprocs": 64,
-        "ompthreads": 1,
+        "nodes": 2,
+        "cpus_per_node": 68,
+        "ranks_per_node": 64,
+        "cpus_per_rank": 1,
+        "threads_per_rank": 1,
         "walltime": "08:00:00",
         "placement": "scatter",
     }
@@ -66,12 +71,11 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
         "account": "vasp",
         "core_dump_limit_blocks": 0,
         "queue_name": "normal",
-        "queue": queue,
-        "module_loads": ["intel/19.1.2", "impi/19.1.2"],
+        "shell_prelude": ["module load intel/19.1.2", "module load impi/19.1.2"],
         "python_executable": "/opt/python",
         "arcas_source_directory": tmp_path / "source directory",
         "runtime_snapshot_path": tmp_path / "runtime snapshot.yaml",
-        "hpc_config_path": tmp_path / "nurion.yaml",
+        "hpc_config_path": tmp_path / "hpc.yaml",
         "config_root": tmp_path / "configs",
         "campaign_directory": tmp_path / "campaign",
         "walltime_seconds": 100,
@@ -80,31 +84,41 @@ def test_pbs_renderers_keep_controller_at_one_cpu_and_worker_at_queue_ranks(
         tmp_path / "worker.pbs",
         job_name="worker",
         worker_id="worker-1",
+        queue=queue,
         **common,
     )
     controller = write_controller_pbs_script(
         tmp_path / "controller.pbs",
         job_name="controller",
         controller_resources={
-            "select": 1,
-            "ncpus": 1,
-            "mpiprocs": 1,
-            "ompthreads": 1,
+            "nodes": 1,
+            "cpus_per_node": 1,
+            "ranks_per_node": 1,
+            "cpus_per_rank": 1,
+            "threads_per_rank": 1,
             "placement": "scatter",
             "walltime": "06:00:00",
         },
         **common,
     )
 
-    assert "select=2:ncpus=68:mpiprocs=64:ompthreads=1" in worker.read_text()
-    assert "ARCAS_TOWER_VASP_MPI_RANKS=128" in worker.read_text()
-    assert "select=1:ncpus=1:mpiprocs=1:ompthreads=1" in controller.read_text()
-    assert "export PYTHONDONTWRITEBYTECODE=1" in worker.read_text()
-    assert "export PYTHONDONTWRITEBYTECODE=1" in controller.read_text()
-    assert "ulimit -c 0" in worker.read_text()
-    assert "ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT=" in worker.read_text()
-    assert "ARCAS_TOWER_VASP_HPC_CONFIG=" in controller.read_text()
-    assert "'" in worker.read_text()  # 공백이 있는 source 경로가 quote됩니다.
+    worker_text = worker.read_text()
+    controller_text = controller.read_text()
+    assert "select=2:ncpus=68:mpiprocs=64:ompthreads=1" in worker_text
+    assert "#PBS -l place=scatter" in worker_text
+    assert "ARCAS_TOWER_VASP_MPI_RANKS=128" in worker_text
+    assert "ARCAS_TOWER_VASP_NODES=2" in worker_text
+    assert "ARCAS_TOWER_VASP_RANKS_PER_NODE=64" in worker_text
+    assert "ARCAS_TOWER_VASP_THREADS_PER_RANK=1" in worker_text
+    assert "module load intel/19.1.2\nmodule load impi/19.1.2\n" in worker_text
+    assert "select=1:ncpus=1:mpiprocs=1:ompthreads=1" in controller_text
+    assert "walltime=06:00:00" in controller_text
+    assert "export PYTHONDONTWRITEBYTECODE=1" in worker_text
+    assert "export PYTHONDONTWRITEBYTECODE=1" in controller_text
+    assert "ulimit -c 0" in worker_text
+    assert "ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT=" in worker_text
+    assert "ARCAS_TOWER_VASP_HPC_CONFIG=" in controller_text
+    assert "'" in worker_text  # 공백이 있는 source 경로가 quote됩니다.
 
 
 def test_qsub_returns_scheduler_job_id(tmp_path) -> None:
@@ -141,7 +155,7 @@ def test_native_job_death_requires_exact_history_and_allocation_cleanup(tmp_path
         qstat,
         "different.server",
         cleanup={
-            "pbs_job_id": "123.server",
+            "scheduler_job_id": "123.server",
             "ranks_gone": True,
             "scope": "pbs_allocation",
         },
@@ -150,7 +164,7 @@ def test_native_job_death_requires_exact_history_and_allocation_cleanup(tmp_path
         qstat,
         "123.server",
         cleanup={
-            "pbs_job_id": "different.server",
+            "scheduler_job_id": "different.server",
             "ranks_gone": True,
             "scope": "pbs_allocation",
         },
@@ -159,7 +173,7 @@ def test_native_job_death_requires_exact_history_and_allocation_cleanup(tmp_path
         qstat,
         "123.server",
         cleanup={
-            "pbs_job_id": "123.server",
+            "scheduler_job_id": "123.server",
             "ranks_gone": True,
             "scope": "local_process_group",
         },
@@ -168,7 +182,7 @@ def test_native_job_death_requires_exact_history_and_allocation_cleanup(tmp_path
         qstat,
         "123.server",
         cleanup={
-            "pbs_job_id": "123.server",
+            "scheduler_job_id": "123.server",
             "ranks_gone": True,
             "scope": "pbs_allocation",
             "site_test": "verified",
@@ -190,7 +204,7 @@ def test_missing_or_active_scheduler_job_never_proves_mpi_shutdown(tmp_path):
         active,
         "123.server",
         cleanup={
-            "pbs_job_id": "123.server",
+            "scheduler_job_id": "123.server",
             "ranks_gone": True,
             "scope": "pbs_allocation",
         },
@@ -204,7 +218,11 @@ def test_controller_shutdown_proof_cannot_release_a_worker_allocation(tmp_path):
         tmp_path / "qstat",
         "cat <<'EOF'\nJob Id: 123.server\n    job_state = F\n    Exit_status = 0\nEOF\n",
     )
-    proof = {"pbs_job_id": "123.server", "ranks_gone": True, "scope": "controller"}
+    proof = {
+        "scheduler_job_id": "123.server",
+        "ranks_gone": True,
+        "scope": "controller",
+    }
     assert not job_dead(qstat, "123.server", cleanup=proof)["verified_dead"]
     assert job_dead(qstat, "123.server", cleanup=proof, role="controller")[
         "verified_dead"
