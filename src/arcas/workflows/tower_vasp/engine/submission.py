@@ -32,6 +32,7 @@ from arcas.workflows.tower_vasp.configuration import (
     load_campaign_tower_vasp_config,
     pbs_walltime_seconds,
 )
+from arcas.workflows.tower_vasp.engine.scheduler import ACTIVE_STATES, scheduler_for
 
 
 def _snapshot_hpc_config(
@@ -344,11 +345,12 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
     potcar_root = Path(os.environ[potcar_environment]).expanduser().resolve()
     if not potcar_root.is_dir():
         raise FileNotFoundError(f"Nurion POTCAR root is missing: {potcar_root}")
+    scheduler = scheduler_for(config)
     scheduler_paths = {}
-    for command in ("qsub", "qstat", "qdel"):
+    for command in scheduler.required_commands():
         found = system_shutil.which(command)
         if found is None:
-            raise FileNotFoundError(f"Nurion scheduler command is missing: {command}")
+            raise FileNotFoundError(f"scheduler command is missing: {command}")
         scheduler_paths[command] = str(_required_executable(found, command))
     try:
         import matplotlib  # noqa: F401
@@ -403,12 +405,12 @@ def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
         "mpi_launcher": str(mpi_launcher),
         "mpi_launcher_sha256": file_sha256(mpi_launcher),
         "mpi_arguments": list(config.hpc.runtime["mpi_arguments"]),
-        "qsub_executable": scheduler_paths["qsub"],
-        "qsub_executable_sha256": file_sha256(scheduler_paths["qsub"]),
-        "qstat_executable": scheduler_paths["qstat"],
-        "qstat_executable_sha256": file_sha256(scheduler_paths["qstat"]),
-        "qdel_executable": scheduler_paths["qdel"],
-        "qdel_executable_sha256": file_sha256(scheduler_paths["qdel"]),
+        # scheduler 명령 경로와 sha256. adapter는 자기 명령 이름(qstat, squeue …)으로 찾는다.
+        **{f"{command}_executable": path for command, path in scheduler_paths.items()},
+        **{
+            f"{command}_executable_sha256": file_sha256(path)
+            for command, path in scheduler_paths.items()
+        },
         "user": getpass.getuser(),
         "dependency_versions": {
             name: importlib.metadata.version(name)
@@ -476,14 +478,10 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
         make_tower_vasp_job_name,
         select_controller_queue,
     )
-    from arcas.workflows.tower_vasp.for_nurion.pbs import (
-        query_pbs_jobs,
-        submit_pbs_job,
-        write_controller_pbs_script,
-    )
 
     campaign = Path(campaign_directory).expanduser().resolve()
     config = load_campaign_tower_vasp_config(campaign)
+    scheduler = scheduler_for(config)
     runtime = _hpc_preflight(campaign, config)
     _register_bundle_tasks(campaign, config)
     submission_path = campaign / "submission.yaml"
@@ -504,10 +502,8 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
             interval = int(config.hpc.controller["submission_recovery_polling_s"])
             deadline = time.time() + grace
             while True:
-                jobs = query_pbs_jobs(
-                    str(runtime["qstat_executable"]), user=getpass.getuser()
-                )
-                matches = [job for job in jobs if job.get("Job_Name") == job_name]
+                jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
+                matches = [job for job in jobs if job["name"] == job_name]
                 if len(matches) == 1:
                     write_atomic_yaml(
                         submission_path,
@@ -531,38 +527,28 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
                         replace_existing=True,
                     )
                     raise RuntimeError(
-                        "controller submission remains ambiguous; refusing duplicate qsub"
+                        "controller submission remains ambiguous; "
+                        "refusing duplicate submission"
                     )
                 time.sleep(interval)
         raise RuntimeError(
             f"Tower VASP submission is not resumable: {state.get('status')}"
         )
 
-    jobs = query_pbs_jobs(str(runtime["qstat_executable"]), user=getpass.getuser())
+    jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
     selected_queue = select_controller_queue(jobs, config)
     if selected_queue is None:
-        raise RuntimeError("no configured Nurion queue has room for the controller")
+        raise RuntimeError("no configured queue has room for the controller")
     launch_claim = campaign / "queue/submission_claim"
     launch_claim.mkdir()
     try:
         script = campaign / "launchers/controller-00001.pbs"
-        controller_resources = {
-            **dict(config.hpc.controller),
-            "walltime": str(config.hpc.controller["walltime"]),
-        }
-        write_controller_pbs_script(
+        scheduler.write_controller_script(
             script,
             job_name=job_name,
             queue_name=selected_queue,
-            account=str(config.hpc.pbs["account"]),
-            core_dump_limit_blocks=int(config.hpc.pbs["core_dump_limit_blocks"]),
-            queue=config.hpc.queues[selected_queue],
-            controller_resources=controller_resources,
-            module_loads=config.hpc.runtime["module_loads"],
-            python_executable=str(runtime["python_executable"]),
-            arcas_source_directory=runtime["arcas_source_directory"],
-            runtime_snapshot_path=runtime["runtime_snapshot_path"],
-            hpc_config_path=runtime["hpc_config_path"],
+            hpc=config.hpc,
+            runtime=runtime,
             config_root=campaign / "configs",
             campaign_directory=campaign,
             walltime_seconds=pbs_walltime_seconds(
@@ -582,7 +568,11 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
             },
             replace_existing=False,
         )
-        job_id = submit_pbs_job(str(runtime["qsub_executable"]), script)
+        job_id = scheduler.submit(
+            runtime,
+            script,
+            submit_host=config.hpc.queues[selected_queue].get("submit_host"),
+        )
         write_atomic_yaml(
             submission_path,
             {
@@ -622,7 +612,6 @@ def resume_tower_vasp_campaign(
         select_controller_queue,
     )
     from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
-    from arcas.workflows.tower_vasp.for_nurion.pbs import query_pbs_jobs
 
     if expired_claim_action not in {"retry", "fail"}:
         raise ValueError("expired_claim_action must be 'retry' or 'fail'")
@@ -640,10 +629,8 @@ def resume_tower_vasp_campaign(
         runtime_snapshot_path=campaign / "provenance/runtime_snapshot.yaml",
         hpc_config_path=campaign / "runtime/hpc.yaml",
     )
-    jobs = query_pbs_jobs(
-        str(original_runtime["qstat_executable"]),
-        user=getpass.getuser(),
-    )
+    scheduler = scheduler_for(original_config)
+    jobs = scheduler.query_jobs(original_runtime, user=getpass.getuser())
     maximum_name = int(source_config.pbs["job_name_maximum_length"])
     expected_names = {
         make_tower_vasp_job_name(
@@ -661,15 +648,13 @@ def resume_tower_vasp_campaign(
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
     )
-    active_states = {"Q", "R", "H", "W", "T"}
     active_campaign_jobs = [
         job
         for job in jobs
-        if job.get("Job_Name") in expected_names
-        and job.get("job_state") in active_states
+        if job["name"] in expected_names and job["state"] in ACTIVE_STATES
     ]
     if active_campaign_jobs:
-        identifiers = [str(job.get("job_id")) for job in active_campaign_jobs]
+        identifiers = [str(job["job_id"]) for job in active_campaign_jobs]
         raise RuntimeError(
             "cannot resume while Tower VASP controller/worker jobs are active: "
             f"{identifiers}"
@@ -705,7 +690,11 @@ def resume_tower_vasp_campaign(
                 campaign, config, result_repository, record
             ),
             **(
-                {"job_dead": lambda record: _claim_dead(campaign, runtime, record)}
+                {
+                    "job_dead": lambda record: _claim_dead(
+                        campaign, scheduler, runtime, record
+                    )
+                }
                 if native
                 else {}
             ),
@@ -716,15 +705,14 @@ def resume_tower_vasp_campaign(
                 config.campaign_id,
                 maximum_name,
             )
-            if _native_occupied(campaign, config, runtime, jobs, queue, worker_name):
+            if _native_occupied(campaign, scheduler, runtime, jobs, queue, worker_name):
                 raise RuntimeError(
-                    "native worker allocation or submission remains active/unknown; refusing duplicate resume"
+                    "native worker allocation or submission remains active/unknown; "
+                    "refusing duplicate resume"
                 )
         selected_queue = select_controller_queue(jobs, config)
         if selected_queue is None:
-            raise RuntimeError(
-                "no configured Nurion queue has room for resumed controller"
-            )
+            raise RuntimeError("no configured queue has room for resumed controller")
         receipt_root = campaign / "provenance/resume_submissions"
         receipt_root.mkdir(parents=True, exist_ok=True)
         receipt_path = receipt_root / f"generation-{generation:04d}.yaml"

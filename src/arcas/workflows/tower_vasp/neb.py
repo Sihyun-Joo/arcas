@@ -52,6 +52,7 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
 )
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
@@ -1726,7 +1727,7 @@ def run_neb_worker(
     worker_deadline_epoch_s=None,
     cleanup_check=None,
 ):
-    """기존 PBS worker allocation 안에서 native DAG의 ready task만 실행한다.
+    """기존 scheduler worker allocation 안에서 native DAG의 ready task만 실행한다.
 
     입력값/기능
     -----------
@@ -1758,11 +1759,12 @@ def run_neb_worker(
         ):
             raise ValueError("worker binary differs from native capability proof")
     potcar = load_yaml_mapping(root / "provenance/potcar_snapshot.yaml")
+    scheduler = scheduler_for(config)
     execution = dict(execution_provenance or {})
     if not execution:
-        job = os.environ.get("PBS_JOBID")
+        job = scheduler.current_job_id()
         if not job:
-            raise RuntimeError("native worker requires a PBS allocation")
+            raise RuntimeError("native worker requires a scheduler allocation")
         execution = {
             "pbs_job_id": job,
             "mpi_ranks": int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"]),
@@ -1869,7 +1871,7 @@ def run_neb_worker(
                 isinstance(proof, Mapping)
                 and proof.get("pbs_job_id") == execution["pbs_job_id"]
                 and proof.get("ranks_gone") is True
-                and proof.get("scope") == "pbs_allocation"
+                and proof.get("scope") == scheduler.mpi_cleanup_scope()
             )
             safe_prelaunch = not run_state["launched"]
             completed_process = run_state["returned"] and run_state["return_code"] == 0

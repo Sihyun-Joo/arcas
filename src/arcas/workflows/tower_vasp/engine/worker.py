@@ -29,6 +29,7 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
 )
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
@@ -139,71 +140,6 @@ def _effective_vasp_timeout_s(
     if available < configured_timeout_s:
         return available, True
     return configured_timeout_s, False
-
-
-def _execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
-    """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
-
-    PBS 밖의 단위시험은 ``local-unset``으로 명확히 표시합니다. PBS job에서는 빠진 환경
-    변수를 추정하지 않고 즉시 오류로 처리해 SKL/KNL 결과가 섞여도 출처를 잃지 않습니다.
-    """
-
-    pbs_job_id = os.environ.get("PBS_JOBID")
-    if pbs_job_id is None:
-        return {
-            "worker_id": worker_id,
-            "pbs_job_id": "local-unset",
-            "pbs_queue": "local-unset",
-            "compute_architecture": "local-unset",
-            "pbs_select": 1,
-            "mpiprocs_per_node": mpi_ranks,
-            "ompthreads": 1,
-            "mpi_ranks": mpi_ranks,
-            "compute_node_names": ["local-unset"],
-        }
-    required = {
-        "pbs_queue": "ARCAS_TOWER_VASP_QUEUE_NAME",
-        "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
-        "pbs_select": "ARCAS_TOWER_VASP_SELECT",
-        "mpiprocs_per_node": "ARCAS_TOWER_VASP_MPIPROCS_PER_NODE",
-        "ompthreads": "ARCAS_TOWER_VASP_OMPTHREADS",
-    }
-    missing = [name for name in required.values() if not os.environ.get(name)]
-    if missing:
-        raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
-    nodefile_value = os.environ.get("PBS_NODEFILE")
-    if not nodefile_value:
-        raise RuntimeError(
-            "PBS worker requires PBS_NODEFILE for compute-node provenance"
-        )
-    nodefile = Path(nodefile_value).expanduser().resolve()
-    if not nodefile.is_file():
-        raise FileNotFoundError(nodefile)
-    node_names = tuple(
-        dict.fromkeys(
-            line.strip() for line in nodefile.read_text().splitlines() if line.strip()
-        )
-    )
-    if not node_names:
-        raise ValueError("PBS_NODEFILE contains no compute node names")
-    values = {
-        key: int(os.environ[environment_name])
-        for key, environment_name in required.items()
-        if key not in {"pbs_queue", "compute_architecture"}
-    }
-    if values["pbs_select"] != len(node_names):
-        raise ValueError("PBS select does not match unique PBS_NODEFILE node count")
-    if values["pbs_select"] * values["mpiprocs_per_node"] != mpi_ranks:
-        raise ValueError("PBS resources do not match worker MPI rank count")
-    return {
-        "worker_id": worker_id,
-        "pbs_job_id": str(pbs_job_id),
-        "pbs_queue": str(os.environ[required["pbs_queue"]]),
-        "compute_architecture": str(os.environ[required["compute_architecture"]]),
-        **values,
-        "mpi_ranks": mpi_ranks,
-        "compute_node_names": list(node_names),
-    }
 
 
 def _copy_or_gzip(source: Path, destination: Path, *, gzip_level: int | None) -> None:
@@ -556,14 +492,15 @@ def run_tower_vasp_worker(
     if not isinstance(tower_config, TowerVaspConfig):
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
+    scheduler = scheduler_for(tower_config)
     runtime = load_campaign_runtime_snapshot(campaign)
     # native 분기도 같은 고정 source 증명을 검사한 뒤에만 실행을 위임합니다.
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     if tower_config.neb is not None:
         from arcas.workflows.tower_vasp.neb import run_neb_worker
 
-        if not os.environ.get("PBS_JOBID"):
-            raise RuntimeError("native worker requires a PBS allocation")
+        if scheduler.current_job_id() is None:
+            raise RuntimeError("native worker requires a scheduler allocation")
         try:
             mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
         except (KeyError, ValueError) as exc:
@@ -576,8 +513,9 @@ def run_tower_vasp_worker(
             campaign_directory,
             worker_id,
             tower_config,
-            execution_provenance=_execution_provenance(worker_id, mpi_ranks),
+            execution_provenance=scheduler.execution_provenance(worker_id, mpi_ranks),
             worker_deadline_epoch_s=deadline,
+            cleanup_check=scheduler.mpi_cleanup_check,
         )
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
@@ -601,7 +539,7 @@ def run_tower_vasp_worker(
     maximum_infrastructure_retries = int(
         tower_config.hpc.worker["maximum_infrastructure_retries"]
     )
-    execution = _execution_provenance(worker_id, mpi_ranks)
+    execution = scheduler.execution_provenance(worker_id, mpi_ranks)
 
     for _ in range(maximum_tasks):
         if deadline is not None and deadline - time.time() < minimum_remaining:

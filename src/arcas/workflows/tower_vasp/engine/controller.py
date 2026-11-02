@@ -23,14 +23,13 @@ from arcas.workflows.tower_vasp.configuration import (
     load_campaign_runtime_snapshot,
     pbs_walltime_seconds,
 )
-from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
-from arcas.workflows.tower_vasp.for_nurion.pbs import (
-    job_dead,
-    query_pbs_jobs,
-    submit_pbs_job,
-    write_controller_pbs_script,
-    write_worker_pbs_script,
+from arcas.workflows.tower_vasp.engine.scheduler import (
+    ACTIVE_STATES,
+    FINISHED_STATE,
+    SchedulerAdapter,
+    scheduler_for,
 )
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 
 def _write_recovered_claim_failures(
@@ -94,18 +93,21 @@ def _write_recovered_claim_failures(
 
 
 def _claim_dead(
-    campaign: Path, runtime: Mapping[str, object], record: Mapping[str, object]
+    campaign: Path,
+    scheduler: SchedulerAdapter,
+    runtime: Mapping[str, object],
+    record: Mapping[str, object],
 ) -> dict[str, object]:
-    """scheduler 종료와 site가 남긴 같은 PBS allocation의 정리 근거를 함께 읽는다."""
+    """scheduler 종료와 site가 남긴 같은 allocation의 정리 근거를 함께 읽는다."""
     execution = dict(record.get("execution_provenance") or {})
     job_id = str(execution.get("pbs_job_id", ""))
     if not job_id or job_id == "unknown":
-        return {"verified_dead": False, "reason": "missing_pbs_identity"}
+        return {"verified_dead": False, "reason": "missing_scheduler_identity"}
     path = campaign / "provenance" / "mpi_cleanup" / f"{text_sha256(job_id)}.yaml"
     cleanup = (
         yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
     )
-    return job_dead(str(runtime["qstat_executable"]), job_id, cleanup=cleanup)
+    return scheduler.job_dead(runtime, job_id, cleanup=cleanup)
 
 
 def _recovery_audit(
@@ -125,9 +127,9 @@ def _recovery_audit(
 
 def _native_occupied(
     campaign: Path,
-    config: TowerVaspConfig,
+    scheduler: SchedulerAdapter,
     runtime: Mapping[str, object],
-    jobs: Sequence[Mapping[str, str]],
+    jobs: Sequence[Mapping[str, object]],
     queue: TowerVaspFileQueue,
     worker_job_name: str,
 ) -> int:
@@ -135,8 +137,7 @@ def _native_occupied(
     occupied = {
         str(job["job_id"])
         for job in jobs
-        if job.get("Job_Name") == worker_job_name
-        and job.get("job_state") not in {"F", "C"}
+        if job["name"] == worker_job_name and job["state"] != FINISHED_STATE
     }
     claimed_ids = set()
     for claim in queue._iter_state_entries("claimed"):
@@ -162,17 +163,11 @@ def _native_occupied(
         job_id = str(job_id)
         if job_id in occupied:
             continue
-        observed = next((job for job in jobs if job.get("job_id") == job_id), None)
-        terminal = bool(
-            observed
-            and observed.get("job_state") in {"F", "C"}
-            and "Exit_status" in observed
-        )
+        observed = next((job for job in jobs if job["job_id"] == job_id), None)
+        terminal = bool(observed and observed["state"] == FINISHED_STATE)
         if observed is None:
-            # live qstat에서 사라진 사실만으로는 끝났다고 할 수 없다.
-            terminal = bool(
-                job_dead(str(runtime["qstat_executable"]), job_id).get("terminal")
-            )
+            # live 조회에서 사라진 사실만으로는 끝났다고 할 수 없다.
+            terminal = bool(scheduler.job_dead(runtime, job_id).get("terminal"))
         if terminal and job_id not in claimed_ids:
             write_atomic_yaml(
                 path, {**receipt, "status": "finished"}, replace_existing=True
@@ -184,12 +179,15 @@ def _native_occupied(
 
 def _submit_native_worker(
     campaign: Path,
+    scheduler: SchedulerAdapter,
     runtime: Mapping[str, object],
     script: Path,
     worker_id: str,
     queue_name: str,
+    *,
+    submit_host: str | None = None,
 ) -> str:
-    """qsub 전에 durable receipt를 남겨 응답 유실을 다음 제출로 덮지 못하게 한다."""
+    """제출 전에 durable receipt를 남겨 응답 유실을 다음 제출로 덮지 못하게 한다."""
     directory = campaign / "provenance" / "worker_submissions"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{worker_id}.yaml"
@@ -202,7 +200,7 @@ def _submit_native_worker(
     }
     write_atomic_yaml(path, receipt, replace_existing=False)
     try:
-        job_id = submit_pbs_job(str(runtime["qsub_executable"]), script)
+        job_id = scheduler.submit(runtime, script, submit_host=submit_host)
     except Exception:
         write_atomic_yaml(path, {**receipt, "status": "unknown"}, replace_existing=True)
         raise
@@ -219,7 +217,7 @@ def make_tower_vasp_job_name(
     campaign_id: str,
     maximum_length: int,
 ) -> str:
-    """role prefix와 campaign digest가 모두 남는 PBS job name을 만든다.
+    """role prefix와 campaign digest가 모두 남는 scheduler job name을 만든다.
 
     긴 ``arcas_tv_worker``를 앞에서 단순 절단하면 controller의 ``arcas_tv_ctrl``과 둘 다
     ``arcas_tv``가 됩니다. 앞 token의 첫 글자와 마지막 role token을 결합해 worker/controller가
@@ -230,7 +228,7 @@ def make_tower_vasp_job_name(
     digest = text_sha256(f"{campaign_id}:{prefix}")[:6]
     available = maximum_length - len(digest) - 1
     if available < 1:
-        raise ValueError("PBS job-name limit is too short for stable digest")
+        raise ValueError("job-name limit is too short for stable digest")
     tokens = tuple(value for value in prefix.split("_") if value)
     compact = (
         "".join(value[0] for value in tokens[:-1]) + tokens[-1]
@@ -242,24 +240,23 @@ def make_tower_vasp_job_name(
 
 def _active_queue_jobs(
     queue_name: str,
-    jobs: Sequence[Mapping[str, str]],
-) -> tuple[Mapping[str, str], ...]:
-    """PBS가 아직 terminal로 보지 않는 해당 queue의 사용자 job만 반환한다."""
+    jobs: Sequence[Mapping[str, object]],
+) -> tuple[Mapping[str, object], ...]:
+    """scheduler가 사용자 slot 점유로 보는 해당 queue의 job만 반환한다."""
 
-    active_states = {"Q", "R", "H", "W", "T"}
     return tuple(
         job
         for job in jobs
-        if job.get("queue") == queue_name and job.get("job_state") in active_states
+        if job["queue"] == queue_name and job["state"] in ACTIVE_STATES
     )
 
 
 def _user_queue_free_slots(
     queue_name: str,
-    jobs: Sequence[Mapping[str, str]],
+    jobs: Sequence[Mapping[str, object]],
     config: TowerVaspConfig,
 ) -> int:
-    """관측된 PBS queued 한도에서 현재 사용자의 active job을 뺀 여유를 반환한다."""
+    """YAML의 사용자 queued 한도에서 현재 사용자의 active job을 뺀 여유를 반환한다."""
 
     queue = config.hpc.queues[queue_name]
     maximum = int(queue["maximum_queued_jobs_per_user"])
@@ -267,7 +264,7 @@ def _user_queue_free_slots(
 
 
 def select_controller_queue(
-    jobs: Sequence[Mapping[str, str]],
+    jobs: Sequence[Mapping[str, object]],
     config: TowerVaspConfig,
 ) -> str | None:
     """계산하지 않는 controller의 독립 queue 우선순위에서 빈 slot을 찾는다."""
@@ -279,13 +276,13 @@ def select_controller_queue(
 
 
 def select_worker_queue(
-    jobs: Sequence[Mapping[str, str]],
+    jobs: Sequence[Mapping[str, object]],
     config: TowerVaspConfig,
     *,
     worker_job_name: str,
     controller_queue: str | None,
 ) -> str | None:
-    """bundle의 queue별 campaign 한도와 PBS 사용자 한도를 함께 지킨다.
+    """bundle의 queue별 campaign 한도와 scheduler 사용자 한도를 함께 지킨다.
 
     Queue 목록 순서가 worker 제출 우선순위입니다. Controller와 같은 queue에서는 다음
     controller handoff가 막히지 않도록 YAML self-reserve만큼 사용자 queued slot을 남깁니다.
@@ -293,8 +290,7 @@ def select_worker_queue(
 
     if getattr(config, "neb", None) is not None:
         active = sum(
-            job.get("Job_Name") == worker_job_name
-            and job.get("job_state") not in {"F", "C"}
+            job["name"] == worker_job_name and job["state"] != FINISHED_STATE
             for job in jobs
         )
         if active >= int(config.hpc.neb["maximum_active_band_jobs"]):
@@ -302,9 +298,7 @@ def select_worker_queue(
     for item in config.hpc.worker["queue_plan"]:
         name = str(item["queue_name"])
         queue_jobs = _active_queue_jobs(name, jobs)
-        campaign_jobs = sum(
-            job.get("Job_Name") == worker_job_name for job in queue_jobs
-        )
+        campaign_jobs = sum(job["name"] == worker_job_name for job in queue_jobs)
         campaign_free = int(item["maximum_active_worker_jobs"]) - campaign_jobs
         user_free = _user_queue_free_slots(name, jobs, config)
         if controller_queue == name:
@@ -316,17 +310,22 @@ def select_worker_queue(
 
 def _write_next_worker_script(
     campaign: Path,
+    scheduler: SchedulerAdapter,
     queue_name: str,
     config: TowerVaspConfig,
     runtime: Mapping[str, object],
 ) -> tuple[Path, str]:
-    """겹치지 않는 worker ID/script path를 찾아 PBS script 하나를 쓴다."""
+    """겹치지 않는 worker ID/script path를 찾아 job script 하나를 쓴다.
+
+    script 확장자는 scheduler와 무관하게 ``.job``이 아니라 기존 campaign과의 호환을 위해
+    ``.pbs``를 유지한다(launchers/ 아래 번호 매기기가 이 glob에 의존한다).
+    """
 
     existing = len(tuple((campaign / "launchers").glob("worker-*.pbs")))
     worker_id = f"worker-{existing + 1:05d}"
     script = campaign / "launchers" / f"worker-{existing + 1:05d}.pbs"
     queue = config.hpc.queues[queue_name]
-    write_worker_pbs_script(
+    scheduler.write_worker_script(
         script,
         job_name=make_tower_vasp_job_name(
             str(config.hpc.pbs["worker_job_name_prefix"]),
@@ -334,14 +333,8 @@ def _write_next_worker_script(
             int(config.hpc.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
-        account=str(config.hpc.pbs["account"]),
-        core_dump_limit_blocks=int(config.hpc.pbs["core_dump_limit_blocks"]),
-        queue=queue,
-        module_loads=config.hpc.runtime["module_loads"],
-        python_executable=str(runtime["python_executable"]),
-        arcas_source_directory=str(runtime["arcas_source_directory"]),
-        runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
-        hpc_config_path=str(runtime["hpc_config_path"]),
+        hpc=config.hpc,
+        runtime=runtime,
         config_root=campaign / "configs",
         campaign_directory=campaign,
         worker_id=worker_id,
@@ -360,13 +353,10 @@ def _submit_next_controller(
 ) -> str:
     """walltime handoff용 새 controller script/job을 제출한다."""
 
+    scheduler = scheduler_for(config)
     index = len(tuple((campaign / "launchers").glob("controller-*.pbs"))) + 1
     script = campaign / "launchers" / f"controller-{index:05d}.pbs"
-    resources = {
-        **dict(config.hpc.controller),
-        "walltime": str(config.hpc.controller["walltime"]),
-    }
-    write_controller_pbs_script(
+    scheduler.write_controller_script(
         script,
         job_name=make_tower_vasp_job_name(
             str(config.hpc.pbs["controller_job_name_prefix"]),
@@ -374,21 +364,16 @@ def _submit_next_controller(
             int(config.hpc.pbs["job_name_maximum_length"]),
         ),
         queue_name=queue_name,
-        account=str(config.hpc.pbs["account"]),
-        core_dump_limit_blocks=int(config.hpc.pbs["core_dump_limit_blocks"]),
-        queue=config.hpc.queues[queue_name],
-        controller_resources=resources,
-        module_loads=config.hpc.runtime["module_loads"],
-        python_executable=str(runtime["python_executable"]),
-        arcas_source_directory=str(runtime["arcas_source_directory"]),
-        runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
-        hpc_config_path=str(runtime["hpc_config_path"]),
+        hpc=config.hpc,
+        runtime=runtime,
         config_root=campaign / "configs",
         campaign_directory=campaign,
         walltime_seconds=pbs_walltime_seconds(str(config.hpc.controller["walltime"])),
         automatic_restart_count=automatic_restart_count,
     )
-    return submit_pbs_job(str(runtime["qsub_executable"]), script)
+    return scheduler.submit(
+        runtime, script, submit_host=config.hpc.queues[queue_name].get("submit_host")
+    )
 
 
 def resubmit_tower_vasp_controller_after_failure(
@@ -403,18 +388,19 @@ def resubmit_tower_vasp_controller_after_failure(
     """
 
     campaign = Path(campaign_directory).expanduser().resolve()
+    scheduler = scheduler_for(tower_config)
     runtime = load_campaign_runtime_snapshot(campaign)
     current_count = int(
         os.environ.get("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
     )
     maximum = int(tower_config.hpc.controller["maximum_automatic_restarts"])
-    pbs_job_id = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
+    controller_job_id = scheduler.current_job_id() or f"local-{os.getpid()}"
     receipt_root = campaign / "provenance/controller_failures"
     receipt_root.mkdir(parents=True, exist_ok=True)
-    receipt_path = receipt_root / f"{text_sha256(pbs_job_id)}.yaml"
+    receipt_path = receipt_root / f"{text_sha256(controller_job_id)}.yaml"
     receipt = {
         "schema_version": 1,
-        "failed_controller_job_id": pbs_job_id,
+        "failed_controller_job_id": controller_job_id,
         "automatic_restart_count": current_count,
         "maximum_automatic_restarts": maximum,
         "exception_type": type(error).__name__,
@@ -427,10 +413,7 @@ def resubmit_tower_vasp_controller_after_failure(
             replace_existing=True,
         )
         return None
-    jobs = query_pbs_jobs(
-        str(runtime["qstat_executable"]),
-        user=getpass.getuser(),
-    )
+    jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
     selected = select_controller_queue(jobs, tower_config)
     if selected is None:
         write_atomic_yaml(
@@ -477,7 +460,7 @@ def run_tower_vasp_controller(
     campaign_directory: str | Path,
     tower_config: TowerVaspConfig,
 ) -> Literal["complete", "resubmitted"]:
-    """queue/PBS 상태를 반복 확인해 필요한 worker만 제출한다.
+    """queue/scheduler 상태를 반복 확인해 필요한 worker만 제출한다.
 
     controller는 VASP output을 읽지 않습니다. terminal task 수만 확인하며 walltime margin에
     들어가면 새 controller를 먼저 제출한 뒤 ``resubmitted``로 종료합니다.
@@ -491,10 +474,11 @@ def run_tower_vasp_controller(
         shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     repository = VaspValidationRepository.open_existing(campaign)
+    scheduler = scheduler_for(tower_config)
     runtime = load_campaign_runtime_snapshot(campaign)
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     claim = campaign / "queue/controller_claim"
-    controller_identity = str(os.environ.get("PBS_JOBID", f"local-{os.getpid()}"))
+    controller_identity = scheduler.current_job_id() or f"local-{os.getpid()}"
     native = getattr(tower_config, "neb", None) is not None
     try:
         claim.mkdir()
@@ -521,8 +505,8 @@ def run_tower_vasp_controller(
             if (
                 not isinstance(previous_id, str)
                 or previous_id.startswith("local-")
-                or not job_dead(
-                    str(runtime["qstat_executable"]),
+                or not scheduler.job_dead(
+                    runtime,
                     previous_id,
                     cleanup={
                         "pbs_job_id": previous_id,
@@ -533,7 +517,8 @@ def run_tower_vasp_controller(
                 ).get("verified_dead")
             ):
                 raise RuntimeError(
-                    "native controller lease expired but PBS termination is unverified"
+                    "native controller lease expired but scheduler termination "
+                    "is unverified"
                 )
         metadata_path.unlink(missing_ok=True)
         claim.rmdir()
@@ -575,7 +560,11 @@ def run_tower_vasp_controller(
                     campaign, tower_config, repository, record
                 ),
                 **(
-                    {"job_dead": lambda record: _claim_dead(campaign, runtime, record)}
+                    {
+                        "job_dead": lambda record: _claim_dead(
+                            campaign, scheduler, runtime, record
+                        )
+                    }
                     if native
                     else {}
                 ),
@@ -584,10 +573,7 @@ def run_tower_vasp_controller(
             counts = queue.counts()
             if counts["pending"] == 0 and counts["claimed"] == 0:
                 return "complete"
-            jobs = query_pbs_jobs(
-                str(runtime["qstat_executable"]),
-                user=getpass.getuser(),
-            )
+            jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
             if deadline is not None and deadline - time.time() <= int(
                 tower_config.hpc.controller["resubmit_margin_s"]
             ):
@@ -607,14 +593,13 @@ def run_tower_vasp_controller(
             active_worker_jobs = [
                 job
                 for job in jobs
-                if job.get("Job_Name") == worker_job_name
-                and job.get("job_state") in {"Q", "R", "H", "W", "T"}
+                if job["name"] == worker_job_name and job["state"] in ACTIVE_STATES
             ]
             # Worker 하나가 여러 task를 처리할 수 있어도 병렬도와 worker 수명을 결합하지
             # 않습니다. Queue별 campaign 한도까지 채우되 실제 pending보다 많이 만들지 않습니다.
             if native:
                 occupied = _native_occupied(
-                    campaign, tower_config, runtime, jobs, queue, worker_job_name
+                    campaign, scheduler, runtime, jobs, queue, worker_job_name
                 )
                 needed = min(
                     int(ready),
@@ -636,22 +621,26 @@ def run_tower_vasp_controller(
                 if selected is None:
                     break
                 script, _worker_id = _write_next_worker_script(
-                    campaign, selected, tower_config, runtime
+                    campaign, scheduler, selected, tower_config, runtime
                 )
+                submit_host = tower_config.hpc.queues[selected].get("submit_host")
                 try:
                     if native:
                         _submit_native_worker(
-                            campaign, runtime, script, _worker_id, selected
+                            campaign,
+                            scheduler,
+                            runtime,
+                            script,
+                            _worker_id,
+                            selected,
+                            submit_host=submit_host,
                         )
                     else:
-                        submit_pbs_job(str(runtime["qsub_executable"]), script)
+                        scheduler.submit(runtime, script, submit_host=submit_host)
                 except RuntimeError:
-                    # qstat→qsub 사이 limit race는 다음 polling cycle에서 다시 판단합니다.
+                    # 조회→제출 사이 limit race는 다음 polling cycle에서 다시 판단합니다.
                     break
-                jobs = query_pbs_jobs(
-                    str(runtime["qstat_executable"]),
-                    user=getpass.getuser(),
-                )
+                jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
             time.sleep(polling)
     finally:
         metadata_path = claim / "claim.yaml"

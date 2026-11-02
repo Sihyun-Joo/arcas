@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from arcas.workflows.tower_vasp.engine.controller import (
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
 )
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.submission import (
     resume_tower_vasp_campaign,
     run_tower_vasp_campaign,
@@ -32,7 +32,7 @@ from arcas.workflows.tower_vasp.single_point import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    """사용자 명령과 PBS 내부 명령을 해당 workflow 함수로만 전달한다."""
+    """사용자 명령과 scheduler 내부 명령을 해당 workflow 함수로만 전달한다."""
 
     arguments_list = list(sys.argv[1:] if argv is None else argv)
     is_internal = bool(arguments_list and arguments_list[0].startswith("_"))
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             finalize_energy_force_validation(campaign, config)
         return 0
-    controller_job_id = str(os.environ.get("PBS_JOBID", "unknown"))
+    controller_job_id = scheduler_for(config).current_job_id() or "unknown"
     receipt_path = campaign / "provenance/controller_receipt.yaml"
     write_atomic_yaml(
         receipt_path,

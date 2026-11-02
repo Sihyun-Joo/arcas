@@ -450,10 +450,12 @@ def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatc
     monkeypatch.setenv("PBS_JOBID", "51.server")
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
     monkeypatch.setenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", "1234.5")
+    from arcas.workflows.tower_vasp.for_nurion.pbs import PbsScheduler
+
     monkeypatch.setattr(
-        tower_vasp_worker,
-        "_execution_provenance",
-        lambda worker, ranks: expected if (worker, ranks) == ("w", 64) else None,
+        PbsScheduler,
+        "execution_provenance",
+        lambda self, worker, ranks: expected if (worker, ranks) == ("w", 64) else None,
     )
     observed = {}
 
@@ -485,7 +487,7 @@ def test_native_worker_requires_actual_pbs_environment(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("PBS_JOBID", raising=False)
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
-    with pytest.raises(RuntimeError, match="PBS allocation"):
+    with pytest.raises(RuntimeError, match="scheduler allocation"):
         tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
     monkeypatch.setenv("PBS_JOBID", "51.server")
     monkeypatch.delenv("ARCAS_TOWER_VASP_MPI_RANKS", raising=False)

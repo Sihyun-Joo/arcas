@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import yaml
 
 import arcas.workflows.tower_vasp.engine.controller as tower_vasp_controller
@@ -69,11 +71,7 @@ def test_worker_queue_selection_respects_per_queue_campaign_limit() -> None:
     config = TowerVaspConfig.from_yaml_paths()
     worker_name = "worker-campaign"
     jobs = tuple(
-        {
-            "queue": queue_name,
-            "job_state": "R",
-            "Job_Name": worker_name,
-        }
+        {"queue": queue_name, "state": "RUNNING", "name": worker_name}
         for queue_name, count in (("norm_skl", 6), ("flat", 50))
         for _ in range(count)
     )
@@ -164,14 +162,20 @@ def test_controller_failure_restart_is_bounded_and_audited(
     VaspValidationRepository.create_new(
         campaign, calculation_type="energy_force_validation"
     )
-    monkeypatch.setenv("PBS_JOBID", "123.server")
     monkeypatch.setenv("ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT", "0")
     monkeypatch.setattr(
         tower_vasp_controller,
         "load_campaign_runtime_snapshot",
         lambda _campaign: {"qstat_executable": "/bin/true"},
     )
-    monkeypatch.setattr(tower_vasp_controller, "query_pbs_jobs", lambda *a, **k: ())
+    # scheduler adapter를 통째로 바꿔 끼운다: 현재 job 신원과 빈 queue 조회만 흉내 낸다.
+    fake_scheduler = SimpleNamespace(
+        current_job_id=lambda: "123.server",
+        query_jobs=lambda *a, **k: (),
+    )
+    monkeypatch.setattr(
+        tower_vasp_controller, "scheduler_for", lambda _config: fake_scheduler
+    )
     monkeypatch.setattr(
         tower_vasp_controller,
         "select_controller_queue",
@@ -210,8 +214,6 @@ def test_controller_failure_restart_is_bounded_and_audited(
 
 
 def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
-    from types import SimpleNamespace
-
     original = TowerVaspConfig.from_yaml_paths()
     config = SimpleNamespace(
         neb=object(),
@@ -222,7 +224,8 @@ def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
             controller=original.hpc.controller,
         ),
     )
-    jobs = [{"queue": "normal", "Job_Name": "native-worker", "job_state": "E"}]
+    # UNKNOWN(= scheduler가 끝났다고 하지 않은 상태)도 band 상한에 포함된다.
+    jobs = [{"queue": "normal", "name": "native-worker", "state": "UNKNOWN"}]
     assert (
         select_worker_queue(
             jobs, config, worker_job_name="native-worker", controller_queue="debug"
@@ -232,8 +235,6 @@ def test_native_worker_global_cap_includes_unknown_live_states_across_queues():
 
 
 def test_native_unknown_qsub_receipt_blocks_another_allocation(tmp_path):
-    from types import SimpleNamespace
-
     from arcas.workflows.tower_vasp.engine.controller import _native_occupied
 
     campaign = tmp_path / "native"
@@ -264,8 +265,6 @@ def test_native_unknown_qsub_receipt_blocks_another_allocation(tmp_path):
 def test_native_missing_live_job_requires_historical_terminal_record(
     tmp_path, monkeypatch
 ):
-    from types import SimpleNamespace
-
     from arcas.workflows.tower_vasp.engine.controller import _native_occupied
 
     campaign = tmp_path / "native"
@@ -281,15 +280,13 @@ def test_native_missing_live_job_requires_historical_terminal_record(
         {"schema_version": 1, "status": "submitted", "pbs_job_id": "123.server"},
         replace_existing=False,
     )
-    monkeypatch.setattr(
-        tower_vasp_controller,
-        "job_dead",
-        lambda *a, **k: {"terminal": False, "verified_dead": False},
+    alive = SimpleNamespace(
+        job_dead=lambda *a, **k: {"terminal": False, "verified_dead": False}
     )
     assert (
         _native_occupied(
             campaign,
-            SimpleNamespace(),
+            alive,
             {"qstat_executable": "/bin/true"},
             (),
             queue,
@@ -297,15 +294,13 @@ def test_native_missing_live_job_requires_historical_terminal_record(
         )
         == 1
     )
-    monkeypatch.setattr(
-        tower_vasp_controller,
-        "job_dead",
-        lambda *a, **k: {"terminal": True, "verified_dead": False},
+    finished = SimpleNamespace(
+        job_dead=lambda *a, **k: {"terminal": True, "verified_dead": False}
     )
     assert (
         _native_occupied(
             campaign,
-            SimpleNamespace(),
+            finished,
             {"qstat_executable": "/bin/true"},
             (),
             queue,
@@ -328,15 +323,20 @@ def test_native_ambiguous_qsub_is_durably_recorded_before_retry(tmp_path, monkey
     script = campaign / "launchers/worker-1.pbs"
     script.write_text("#!/bin/sh\n")
 
-    def lost_response(*args):
+    def lost_response(*args, **kwargs):
         path = campaign / "provenance/worker_submissions/worker-1.yaml"
         assert yaml.safe_load(path.read_text())["status"] == "submitting"
-        raise RuntimeError("qsub response lost")
+        raise RuntimeError("submit response lost")
 
-    monkeypatch.setattr(tower_vasp_controller, "submit_pbs_job", lost_response)
+    scheduler = SimpleNamespace(submit=lost_response)
     with pytest.raises(RuntimeError, match="response lost"):
         _submit_native_worker(
-            campaign, {"qsub_executable": "/bin/true"}, script, "worker-1", "normal"
+            campaign,
+            scheduler,
+            {"qsub_executable": "/bin/true"},
+            script,
+            "worker-1",
+            "normal",
         )
     assert (
         yaml.safe_load(

@@ -913,10 +913,17 @@ class HpcConfig:
     source_path: Path
     source_sha256: str
     neb: Mapping[str, Any] | None = None
+    #: scheduler adapter 패키지 이름(``for_<site>``). schema 5·6 YAML은 ``site`` 키가 없고
+    #: 누리온 전용이므로 기본값 ``nurion``이다. schema 7부터 필수 키다.
+    site: str = "nurion"
 
     def __post_init__(self) -> None:
-        """누리온 runtime/PBS/lease/resource 값을 immutable하게 고정하고 검증한다."""
+        """HPC runtime/scheduler/lease/resource 값을 immutable하게 고정하고 검증한다."""
 
+        if not isinstance(self.site, str) or not self.site.isidentifier():
+            raise ValueError(
+                "HPC site must be a Python identifier (for_<site> package)"
+            )
         runtime = dict(self.runtime)
         pbs = dict(self.pbs)
         controller = dict(self.controller)
@@ -1346,6 +1353,7 @@ class HpcConfig:
             source_path=source,
             source_sha256=file_sha256(source),
             neb=document.get("neb_runtime"),
+            site=str(document.get("site", "nurion")),
             **sections,
         )
 

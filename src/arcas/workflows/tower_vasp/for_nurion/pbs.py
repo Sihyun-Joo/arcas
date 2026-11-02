@@ -1,11 +1,41 @@
-"""누리온 PBS 조회·제출과 controller/worker script rendering."""
+"""누리온 PBS adapter: 조회·제출·종료 검증과 controller/worker script rendering.
+
+공통 엔진(``engine/``)은 :class:`PbsScheduler` 를 ``engine.scheduler.SchedulerAdapter`` 계약으로만
+쓴다. 이 모듈의 공개 함수(``query_pbs_jobs`` 등)는 adapter 메서드가 호출하는 PBS 고유 구현이다.
+
+PBS 상태 문자 → 정규화 상태
+---------------------------
+```text
+Q, W, T  → QUEUED      H → HELD      R, E → RUNNING
+F, C     → FINISHED (Exit_status가 있을 때만; 없으면 UNKNOWN)
+그 밖    → UNKNOWN
+```
+"""
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from arcas.workflows.tower_vasp.engine.scheduler import make_job_record
+
+#: ``job_dead``가 worker allocation 정리 증거에 요구하는 scope 값.
+MPI_CLEANUP_SCOPE = "pbs_allocation"
+
+#: PBS ``job_state`` 문자 → 정규화 상태. 표에 없는 문자는 UNKNOWN이다.
+_STATE_BY_LETTER = {
+    "Q": "QUEUED",
+    "W": "QUEUED",
+    "T": "QUEUED",
+    "H": "HELD",
+    "R": "RUNNING",
+    "E": "RUNNING",
+    "F": "FINISHED",
+    "C": "FINISHED",
+}
 
 
 def query_pbs_jobs(
@@ -63,6 +93,31 @@ def _parse_jobs(text: str) -> tuple[dict[str, str], ...]:
     if current is not None:
         jobs.append(current)
     return tuple(jobs)
+
+
+def normalize_pbs_job(job: Mapping[str, str]) -> dict[str, Any]:
+    """``qstat -f`` record 하나를 엔진 공통 job record로 바꾼다."""
+
+    letter = str(job.get("job_state", ""))
+    state = _STATE_BY_LETTER.get(letter, "UNKNOWN")
+    exit_status = None
+    if state == "FINISHED":
+        if "Exit_status" not in job:
+            state = "UNKNOWN"
+        else:
+            try:
+                exit_status = int(str(job["Exit_status"]))
+            except ValueError:
+                exit_status = None
+    return make_job_record(
+        job_id=str(job.get("job_id", "")),
+        name=str(job.get("Job_Name", "")),
+        queue=str(job.get("queue", "")),
+        user=str(job.get("Job_Owner", "")).split("@", 1)[0],
+        state=state,
+        exit_status=exit_status,
+        raw=job,
+    )
 
 
 def job_dead(
@@ -127,7 +182,7 @@ def job_dead(
         and cleanup.get("pbs_job_id") == job_id
         and cleanup.get("ranks_gone") is True
         and cleanup.get("scope")
-        == ("controller" if role == "controller" else "pbs_allocation")
+        == ("controller" if role == "controller" else MPI_CLEANUP_SCOPE)
     ):
         return {
             **result,
@@ -173,6 +228,71 @@ def cancel_pbs_job(qdel_executable: str | Path, job_id: str) -> None:
     subprocess.run(
         [str(executable), job_id], check=True, capture_output=True, text=True
     )
+
+
+def pbs_execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
+    """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
+
+    PBS 밖의 단위시험은 ``local-unset``으로 명확히 표시합니다. PBS job에서는 빠진 환경
+    변수를 추정하지 않고 즉시 오류로 처리해 SKL/KNL 결과가 섞여도 출처를 잃지 않습니다.
+    """
+
+    pbs_job_id = os.environ.get("PBS_JOBID")
+    if pbs_job_id is None:
+        return {
+            "worker_id": worker_id,
+            "pbs_job_id": "local-unset",
+            "pbs_queue": "local-unset",
+            "compute_architecture": "local-unset",
+            "pbs_select": 1,
+            "mpiprocs_per_node": mpi_ranks,
+            "ompthreads": 1,
+            "mpi_ranks": mpi_ranks,
+            "compute_node_names": ["local-unset"],
+        }
+    required = {
+        "pbs_queue": "ARCAS_TOWER_VASP_QUEUE_NAME",
+        "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
+        "pbs_select": "ARCAS_TOWER_VASP_SELECT",
+        "mpiprocs_per_node": "ARCAS_TOWER_VASP_MPIPROCS_PER_NODE",
+        "ompthreads": "ARCAS_TOWER_VASP_OMPTHREADS",
+    }
+    missing = [name for name in required.values() if not os.environ.get(name)]
+    if missing:
+        raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
+    nodefile_value = os.environ.get("PBS_NODEFILE")
+    if not nodefile_value:
+        raise RuntimeError(
+            "PBS worker requires PBS_NODEFILE for compute-node provenance"
+        )
+    nodefile = Path(nodefile_value).expanduser().resolve()
+    if not nodefile.is_file():
+        raise FileNotFoundError(nodefile)
+    node_names = tuple(
+        dict.fromkeys(
+            line.strip() for line in nodefile.read_text().splitlines() if line.strip()
+        )
+    )
+    if not node_names:
+        raise ValueError("PBS_NODEFILE contains no compute node names")
+    values = {
+        key: int(os.environ[environment_name])
+        for key, environment_name in required.items()
+        if key not in {"pbs_queue", "compute_architecture"}
+    }
+    if values["pbs_select"] != len(node_names):
+        raise ValueError("PBS select does not match unique PBS_NODEFILE node count")
+    if values["pbs_select"] * values["mpiprocs_per_node"] != mpi_ranks:
+        raise ValueError("PBS resources do not match worker MPI rank count")
+    return {
+        "worker_id": worker_id,
+        "pbs_job_id": str(pbs_job_id),
+        "pbs_queue": str(os.environ[required["pbs_queue"]]),
+        "compute_architecture": str(os.environ[required["compute_architecture"]]),
+        **values,
+        "mpi_ranks": mpi_ranks,
+        "compute_node_names": list(node_names),
+    }
 
 
 def _pbs_lines(
@@ -358,9 +478,140 @@ def write_controller_pbs_script(
     return target
 
 
+class PbsScheduler:
+    """``SchedulerAdapter`` 계약의 PBS(누리온) 구현.
+
+    runtime snapshot의 ``qstat_executable``/``qsub_executable``/``qdel_executable``
+    경로를 쓴다. 제출은 항상 로컬 ``qsub``이며 ``submit_host``는 받지 않는다(누리온은
+    로그인 노드와 계산 노드 모두에서 제출할 수 있다).
+    """
+
+    kind = "pbs"
+
+    def required_commands(self) -> tuple[str, ...]:
+        return ("qsub", "qstat", "qdel")
+
+    def query_jobs(
+        self, runtime: Mapping[str, Any], *, user: str | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        jobs = query_pbs_jobs(str(runtime["qstat_executable"]), user=user)
+        return tuple(normalize_pbs_job(job) for job in jobs)
+
+    def job_dead(
+        self,
+        runtime: Mapping[str, Any],
+        job_id: str,
+        *,
+        cleanup: Mapping[str, Any] | None = None,
+        role: str = "worker",
+    ) -> dict[str, Any]:
+        return job_dead(
+            str(runtime["qstat_executable"]), job_id, cleanup=cleanup, role=role
+        )
+
+    def submit(
+        self,
+        runtime: Mapping[str, Any],
+        script: str | Path,
+        *,
+        submit_host: str | None = None,
+    ) -> str:
+        if submit_host is not None:
+            raise ValueError("PBS adapter submits locally; submit_host must be null")
+        return submit_pbs_job(str(runtime["qsub_executable"]), script)
+
+    def current_job_id(self) -> str | None:
+        value = os.environ.get("PBS_JOBID")
+        return value if value else None
+
+    def execution_provenance(self, worker_id: str, mpi_ranks: int) -> dict[str, Any]:
+        return pbs_execution_provenance(worker_id, mpi_ranks)
+
+    def mpi_cleanup_scope(self) -> str:
+        return MPI_CLEANUP_SCOPE
+
+    def mpi_cleanup_check(
+        self, execution: Mapping[str, Any]
+    ) -> Mapping[str, Any] | None:
+        # 누리온에는 allocation 안에서 rank 소멸을 증명할 site 도구가 없다. 증거를 지어내지
+        # 않고 None을 돌려주면 엔진은 lease 만료와 qstat history로만 회수를 판단한다.
+        return None
+
+    def write_worker_script(
+        self,
+        script_path: str | Path,
+        *,
+        job_name: str,
+        queue_name: str,
+        hpc: Any,
+        runtime: Mapping[str, Any],
+        config_root: str | Path,
+        campaign_directory: str | Path,
+        worker_id: str,
+        walltime_seconds: int,
+    ) -> Path:
+        return write_worker_pbs_script(
+            script_path,
+            job_name=job_name,
+            queue_name=queue_name,
+            account=str(hpc.pbs["account"]),
+            core_dump_limit_blocks=int(hpc.pbs["core_dump_limit_blocks"]),
+            queue=hpc.queues[queue_name],
+            module_loads=hpc.runtime["module_loads"],
+            python_executable=str(runtime["python_executable"]),
+            arcas_source_directory=str(runtime["arcas_source_directory"]),
+            runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
+            hpc_config_path=str(runtime["hpc_config_path"]),
+            config_root=config_root,
+            campaign_directory=campaign_directory,
+            worker_id=worker_id,
+            walltime_seconds=walltime_seconds,
+        )
+
+    def write_controller_script(
+        self,
+        script_path: str | Path,
+        *,
+        job_name: str,
+        queue_name: str,
+        hpc: Any,
+        runtime: Mapping[str, Any],
+        config_root: str | Path,
+        campaign_directory: str | Path,
+        walltime_seconds: int,
+        automatic_restart_count: int = 0,
+    ) -> Path:
+        resources = {
+            **dict(hpc.controller),
+            "walltime": str(hpc.controller["walltime"]),
+        }
+        return write_controller_pbs_script(
+            script_path,
+            job_name=job_name,
+            queue_name=queue_name,
+            account=str(hpc.pbs["account"]),
+            core_dump_limit_blocks=int(hpc.pbs["core_dump_limit_blocks"]),
+            queue=hpc.queues[queue_name],
+            controller_resources=resources,
+            module_loads=hpc.runtime["module_loads"],
+            python_executable=str(runtime["python_executable"]),
+            arcas_source_directory=str(runtime["arcas_source_directory"]),
+            runtime_snapshot_path=str(runtime["runtime_snapshot_path"]),
+            hpc_config_path=str(runtime["hpc_config_path"]),
+            config_root=config_root,
+            campaign_directory=campaign_directory,
+            walltime_seconds=walltime_seconds,
+            automatic_restart_count=automatic_restart_count,
+        )
+
+
 __all__ = [
+    "MPI_CLEANUP_SCOPE",
+    "PbsScheduler",
     "cancel_pbs_job",
     "job_dead",
+    "normalize_pbs_job",
+    "pbs_execution_provenance",
     "query_pbs_jobs",
     "submit_pbs_job",
     "write_controller_pbs_script",

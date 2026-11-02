@@ -439,12 +439,13 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
     config = SimpleNamespace(
         neb=object() if native else None,
         hpc=SimpleNamespace(
+            site="nurion",
             runtime={
                 "python_executable": str(executable),
                 "mpi_launcher": str(executable),
                 "potcar_root_environment_variable": "TEST_POTCAR_ROOT",
                 "mpi_arguments": [],
-            }
+            },
         ),
         vasp_protocol=object(),
     )
