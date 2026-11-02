@@ -297,6 +297,67 @@ def test_sbatch_renderers_translate_schema7_queue_keys(tmp_path) -> None:
     assert "'" in worker  # 공백이 있는 source 경로가 quote됩니다.
 
 
+def test_shared_gpu_allocation_only_states_tasks_per_node(tmp_path) -> None:
+    """non-exclusive GPU job은 --nodes/--cpus-per-task 없이 --ntasks-per-node와 --gres만 적는다."""
+
+    controller = write_controller_sbatch_script(
+        tmp_path / "controller.pbs",
+        job_name="controller",
+        queue_name="5thEx",
+        comment="field=mse;appl=vasp",
+        core_dump_limit_blocks=0,
+        controller_resources={
+            "nodes": 1,
+            "cpus_per_node": 288,
+            "ranks_per_node": 1,
+            "cpus_per_rank": 1,
+            "threads_per_rank": 1,
+            "gres": "gpu:1",
+            "exclusive": False,
+            "placement": None,
+            "walltime": "04:00:00",
+        },
+        shell_prelude=[],
+        python_executable="/opt/python",
+        arcas_source_directory=tmp_path / "source",
+        runtime_snapshot_path=tmp_path / "snapshot.yaml",
+        hpc_config_path=tmp_path / "hpc.yaml",
+        config_root=tmp_path / "configs",
+        campaign_directory=tmp_path / "campaign",
+        walltime_seconds=100,
+    ).read_text()
+    assert "#SBATCH --ntasks-per-node=1" in controller
+    assert "#SBATCH --gres=gpu:1" in controller
+    assert "--nodes" not in controller and "--cpus-per-task" not in controller
+    with pytest.raises(ValueError, match="single node"):
+        write_controller_sbatch_script(
+            tmp_path / "bad.pbs",
+            job_name="controller",
+            queue_name="5thEx",
+            comment="c",
+            core_dump_limit_blocks=0,
+            controller_resources={
+                "nodes": 2,
+                "cpus_per_node": 288,
+                "ranks_per_node": 1,
+                "cpus_per_rank": 1,
+                "threads_per_rank": 1,
+                "gres": "gpu:1",
+                "exclusive": False,
+                "placement": None,
+                "walltime": "04:00:00",
+            },
+            shell_prelude=[],
+            python_executable="/opt/python",
+            arcas_source_directory=tmp_path / "source",
+            runtime_snapshot_path=tmp_path / "snapshot.yaml",
+            hpc_config_path=tmp_path / "hpc.yaml",
+            config_root=tmp_path / "configs",
+            campaign_directory=tmp_path / "campaign",
+            walltime_seconds=100,
+        )
+
+
 def test_slurm_adapter_reads_commands_from_the_runtime_snapshot(tmp_path) -> None:
     adapter = SlurmScheduler()
     assert adapter.kind == "slurm"

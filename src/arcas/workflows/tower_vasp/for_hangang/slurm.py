@@ -441,22 +441,37 @@ def _sbatch_lines(
     text_values = (job_name, queue_name, comment)
     if any(not value or any(char in value for char in "\n\r") for value in text_values):
         raise ValueError("Slurm text values cannot be empty or contain newlines")
+    gres = resources.get("gres")
+    exclusive = bool(resources.get("exclusive"))
+    # 공유(non-exclusive) GPU 할당은 GRES에서 CPU/노드를 자동 산정하므로 task 수는
+    # --ntasks-per-node 로만 적는다. 한강 cli_filter는 이때 --nodes/--cpus-per-task를 거부한다
+    # (2026-11-03 pilot 실측: "Single-node GPU jobs cannot specify CPU … other than --ntasks-per-node").
+    shared_gpu = bool(gres) and not exclusive
+    if shared_gpu and int(resources["nodes"]) != 1:
+        raise ValueError(
+            "a shared (non-exclusive) GPU allocation must be a single node"
+        )
     lines = [
         "#!/bin/bash",
         f"#SBATCH --job-name={job_name}",
         f"#SBATCH --partition={queue_name}",
-        f"#SBATCH --nodes={int(resources['nodes'])}",
-        f"#SBATCH --ntasks-per-node={int(resources['ranks_per_node'])}",
-        f"#SBATCH --cpus-per-task={int(resources['cpus_per_rank'])}",
-        f"#SBATCH --time={resources['walltime']}",
-        f"#SBATCH --comment={shlex.quote(comment)}",
-        f"#SBATCH --output={shlex.quote(str(log_directory / '%x_%j.out'))}",
-        f"#SBATCH --error={shlex.quote(str(log_directory / '%x_%j.err'))}",
     ]
-    gres = resources.get("gres")
+    if not shared_gpu:
+        lines.append(f"#SBATCH --nodes={int(resources['nodes'])}")
+    lines.append(f"#SBATCH --ntasks-per-node={int(resources['ranks_per_node'])}")
+    if not shared_gpu:
+        lines.append(f"#SBATCH --cpus-per-task={int(resources['cpus_per_rank'])}")
+    lines.extend(
+        [
+            f"#SBATCH --time={resources['walltime']}",
+            f"#SBATCH --comment={shlex.quote(comment)}",
+            f"#SBATCH --output={shlex.quote(str(log_directory / '%x_%j.out'))}",
+            f"#SBATCH --error={shlex.quote(str(log_directory / '%x_%j.err'))}",
+        ]
+    )
     if gres:
         lines.append(f"#SBATCH --gres={gres}")
-    if resources.get("exclusive"):
+    if exclusive:
         lines.append("#SBATCH --exclusive")
     lines.extend(
         [
