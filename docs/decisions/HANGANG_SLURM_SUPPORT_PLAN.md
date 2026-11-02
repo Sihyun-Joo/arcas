@@ -424,3 +424,8 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
   ready_count 과다 제출 — `b94fae7`에서 수정). CPU worker 1202597은 대기열에 남겨 x86 실행을 확인한다.
 - Phase 3 합격 기준(§7) 충족: 두 queue 분배·강제 중단 복구·handoff·새 provenance 열·`mpi_cleanup` 증거(cgroup 기반).
   Phase 4(운영 campaign)는 사용자가 `feat/hangang-slurm`을 검토·병합한 뒤 endpoint manifest로 시작한다.
+- 2026-11-03 pilot v4 후속: CPU controller(5thEx_cpu, mem 2974M/CPU)가 제출한 GPU worker 1202587의 VASP step이
+  `oom_kill`로 죽고 step이 매달렸다(job 자체 mem은 1.56 TB로 정상). 원인은 중첩 `sbatch --export=ALL`이 부모
+  allocation의 `SLURM_*`(mem/cpu 설정)를 worker job에 복사하고 worker의 `srun`이 그 값으로 step을 만든 것.
+  adapter가 제출 환경에서 `SLURM_*`/`SBATCH_*`/`SRUN_*`를 제거한다(`submission_environment`). v4 job은 취소.
+  pilot v5(운영 YAML, 새 코드)로 CPU controller → GPU/CPU worker 실행을 다시 확인한다.

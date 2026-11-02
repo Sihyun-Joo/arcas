@@ -126,6 +126,30 @@ def test_sbatch_parsable_output_is_parsed_from_the_script_directory(tmp_path) ->
         submit_slurm_job(failing, script)
 
 
+def test_submission_drops_parent_allocation_variables(tmp_path, monkeypatch) -> None:
+    """controller allocation의 SLURM_* 변수는 worker job으로 새어 들어가지 않는다 (pilot v4 OOM)."""
+
+    from arcas.workflows.tower_vasp.for_hangang.slurm import submission_environment
+
+    monkeypatch.setenv("SLURM_JOB_ID", "1202585")
+    monkeypatch.setenv("SLURM_MEM_PER_CPU", "2974")
+    monkeypatch.setenv("SBATCH_EXPORT", "ALL")
+    monkeypatch.setenv("VASP_GPU_STD", "/opt/vasp_std")
+    cleaned = submission_environment(os.environ)
+    assert "SLURM_JOB_ID" not in cleaned and "SLURM_MEM_PER_CPU" not in cleaned
+    assert "SBATCH_EXPORT" not in cleaned and cleaned["VASP_GPU_STD"] == "/opt/vasp_std"
+    launchers = tmp_path / "launchers"
+    launchers.mkdir()
+    script = launchers / "worker-00001.pbs"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    sbatch = _executable(
+        tmp_path / "sbatch",
+        'env | grep -c "^SLURM_\|^SBATCH_" > "$0.count" || true\necho 7\n',
+    )
+    assert submit_slurm_job(sbatch, script) == "7"
+    assert (tmp_path / "sbatch.count").read_text().strip() == "0"
+
+
 def test_submit_host_uses_batch_mode_ssh_with_a_cd_to_the_script_directory(
     tmp_path,
 ) -> None:

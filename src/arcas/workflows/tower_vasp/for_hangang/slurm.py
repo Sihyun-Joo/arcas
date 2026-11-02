@@ -312,6 +312,26 @@ def _parse_sbatch_job_id(stdout: str) -> str:
     return job_id
 
 
+#: 중첩 제출 때 부모 allocation에서 새 job으로 새어 들어가면 안 되는 환경변수 접두어.
+_ALLOCATION_ENVIRONMENT_PREFIXES = ("SLURM_", "SBATCH_", "SRUN_", "SLURMD_")
+
+
+def submission_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    """``sbatch`` 자식 process에 넘길 환경: 부모 Slurm allocation의 변수를 모두 뺀다.
+
+    controller는 Slurm job 안에서 worker를 제출한다. ``sbatch``는 기본(``--export=ALL``)으로 현재
+    환경을 새 job에 복사하므로 controller allocation의 ``SLURM_MEM_PER_CPU``·``SLURM_CPUS_PER_TASK``
+    같은 값이 worker job에 들어가고, worker의 ``srun``이 그 값으로 step을 만들어 VASP가 OOM으로
+    죽었다(한강 pilot v4, 2026-11-03, step 1202587.0). 사용자 환경(PATH, VASP_* 등)은 그대로 둔다.
+    """
+
+    return {
+        key: value
+        for key, value in environment.items()
+        if not key.startswith(_ALLOCATION_ENVIRONMENT_PREFIXES)
+    }
+
+
 def submit_slurm_job(
     sbatch_executable: str | Path,
     script_path: str | Path,
@@ -321,21 +341,28 @@ def submit_slurm_job(
 ) -> str:
     """script를 제출하고 job ID를 반환한다. ``submit_host``가 있으면 ssh로 그 호스트에서 제출한다.
 
-    두 경우 모두 cwd를 script 디렉터리로 옮긴다(한강 제출 cwd 제한). ssh는 ``BatchMode=yes``라
-    암호를 묻는 대신 즉시 실패하고, 그 실패는 ``RuntimeError``로 올라가 controller가 다음 polling
-    에서 다시 판단한다.
+    두 경우 모두 cwd를 script 디렉터리로 옮기고(한강 제출 cwd 제한), 부모 allocation의 ``SLURM_*``
+    환경변수는 넘기지 않는다(:func:`submission_environment`). ssh는 ``BatchMode=yes``라 암호를
+    묻는 대신 즉시 실패하고, 그 실패는 ``RuntimeError``로 올라가 controller가 다음 polling에서
+    다시 판단한다.
     """
 
     script = Path(script_path).expanduser().resolve()
     if not script.is_file():
         raise FileNotFoundError(script)
     sbatch = Path(sbatch_executable).expanduser().resolve()
+    environment = submission_environment(os.environ)
     if submit_host is None:
         if not sbatch.is_file():
             raise FileNotFoundError(sbatch)
         command = [str(sbatch), "--parsable", str(script)]
         completed = subprocess.run(
-            command, check=False, capture_output=True, text=True, cwd=str(script.parent)
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            cwd=str(script.parent),
+            env=environment,
         )
     else:
         ssh = Path(ssh_executable or "/usr/bin/ssh").expanduser().resolve()
@@ -354,7 +381,9 @@ def submit_slurm_job(
             str(submit_host),
             remote,
         ]
-        completed = subprocess.run(command, check=False, capture_output=True, text=True)
+        completed = subprocess.run(
+            command, check=False, capture_output=True, text=True, env=environment
+        )
     if completed.returncode != 0:
         raise RuntimeError(
             f"sbatch failed ({completed.returncode}): {completed.stderr.strip()}"
@@ -813,6 +842,7 @@ __all__ = [
     "read_proctrack_type",
     "remaining_vasp_steps",
     "slurm_execution_provenance",
+    "submission_environment",
     "submit_slurm_job",
     "write_controller_sbatch_script",
     "write_worker_sbatch_script",
