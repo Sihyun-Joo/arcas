@@ -333,6 +333,20 @@ hull 공식·property schema·`PROPERTY_SCHEMA_VERSION`은 바꾸지 않았다. 
 `docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`, 구현 기록은 `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §11.
 한강의 `multi` 환경은 ASE 3.27.0이다(2026-11-02 다운그레이드).
 
+### 2026-11-03 Tower VASP 한강 Slurm 지원 후 (한강)
+
+```text
+tests/  837 tests 통과 + 2 skipped (두 multi 환경: x86_64 clogin, aarch64 glogin)
+```
+
+`for_nurion/`의 공통 로직을 `tower_vasp/engine/`(task_queue·controller·worker·submission·scheduler 계약)로
+옮기고, `for_nurion/pbs.py`(PbsScheduler)와 `for_hangang/slurm.py`(SlurmScheduler)를 YAML `site:`로
+바꿔 끼운다. HPC YAML schema 7(`scheduler:`, queue별 `runtime` override, `resources_by_queue`),
+runtime snapshot schema 3(queue별 pin), VTST manifest schema 2, provenance 열 중립화(결과 v4·실패 v5,
+`scheduler_job_id` 등). `NurionConfig`→`HpcConfig`, `--nurion-config`→`--hpc-config`,
+`configs/nurion_template.yaml`→`hpc_template.yaml`. 근거·결정: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`,
+구조: `docs/architecture/TOWER_VASP_NEB.md`의 "HPC site와 scheduler adapter" 절.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |
@@ -474,7 +488,7 @@ properties/stability.py:36              ReferencePhase
 calculations/batch_profiles.py:18       default_execution_profile_path
 calculations/sevennet.py:18             default_artifact_manifest_path
 workflows/tower_vasp/for_nurion/pbs.py         cancel_pbs_job
-workflows/tower_vasp/for_nurion/worker.py      TowerVaspWorkerError
+workflows/tower_vasp/engine/worker.py          TowerVaspWorkerError
 ```
 
 `equivalence.py`(959줄)의 3개는 legacy 로직을 옮기며 딸려온 헬퍼일 가능성이 높다.
@@ -506,7 +520,8 @@ resources/schemas  resources/templates
 
 ```text
 workflows/tower_vasp/energy_force/         선택·준비·ReferencePool·결과 정리
-workflows/tower_vasp/for_nurion/           제출·controller·worker·queue·PBS (구 runtime/, 2026-08-18 개명)
+workflows/tower_vasp/engine/               제출·controller·worker·queue·scheduler 계약 (2026-11-03, 구 for_nurion/)
+workflows/tower_vasp/for_nurion/           PBS adapter (누리온)      for_hangang/  Slurm adapter (한강)
 ```
 
 Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.py` 검토는 이 작업 범위에

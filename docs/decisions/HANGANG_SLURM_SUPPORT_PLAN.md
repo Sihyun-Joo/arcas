@@ -358,3 +358,17 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
 ## 11. 기록
 
 - 2026-11-02: 작성. `main`=`cb22bc8`, ASE 3.27.0, `VASP_*` 환경변수, 제출 호스트 규칙 반영. pytest 기준선 두 env 모두 791 passed, 2 skipped (Phase 0-1 완료).
+- 2026-11-03: 구현 (branch `feat/hangang-slurm`).
+  - 묶음 B 완료 (`c3acf34`): hull reference CSV 폴더 읽기, 798 passed.
+  - Phase 1 완료 (`2aeac5d`, `43eee44`): `engine/` 이동 + 이름 중립화, 동작 불변.
+  - Phase 2 완료 (`3c844b7` adapter 계약·PBS 구현, `5b54df9` schema 7·snapshot v3·provenance 열,
+    이어지는 commit에 Slurm adapter·`hangang_slurm_neb.yaml`·layering 테스트·문서). 837 passed, 2 skipped (두 env).
+  - 설계 변경(계획 대비): ① 계산 노드에서 두 파티션 모두 로컬 `sbatch`가 되므로(§6 Phase 0-2 probe)
+    controller의 ssh hop은 불필요하다. `submit_host`는 선택 키로 남겨 두었고 한강 YAML은 `null`이다.
+    ② `mpi_cleanup_check(runtime, execution)`를 adapter 계약에 추가해 한강은 `squeue --steps`로 VASP step
+    소멸을 확인한 뒤 `slurm_allocation` 증거를 남긴다(누리온 adapter는 증거를 만들지 않는다 — 기존과 동일).
+    ③ Slurm adapter의 script helper(공통 export·entrypoint 줄)는 `engine/scheduler.py`로 모아 PBS와 공유한다.
+  - Phase 0 산출물: ssh hop probe(`07_tests/00_ssh_hop_probe/`), Slurm JSON fixture(`07_tests/01_slurm_fixtures/`),
+    VTST GPU probe 완료(std·gam ordinary/climbing rc=0, VTST 5.1, TOTAL-FORCE=raw force 확인). CPU probe는
+    `5thEx_cpu` 대기 중(Priority).
+  - 남은 것: CPU VTST probe → manifest schema 2 작성, Phase 3 pilot(toy NEB, scancel 복구, handoff), Phase 4.

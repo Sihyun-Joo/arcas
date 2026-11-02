@@ -27,14 +27,51 @@ status = collect_neb(campaign)
 - adsorption: BondPolicy와 reaction-aware anomaly. 계산 계층은 OOH를 하드코딩하지 않는다.
 - properties/reaction_path: 에너지와 좌표 배열에서 경로 길이·정/역 path height·반응에너지 산술.
 - storage: immutable commit/trajectory Parquet/단계 예산 ledger. scheduler ownership은 저장 계층에 없다.
-- tower_vasp: 원본 고정, DAG, 평가·반응 검증·저장·보고서 연결. 기존 PBS queue가 claim/generation fencing을 소유한다.
+- tower_vasp: 원본 고정, DAG, 평가·반응 검증·저장·보고서 연결. 기존 scheduler 무관 file queue(`engine/task_queue`)가 claim/generation fencing을 소유한다.
 - reaction_path_report: 저장된 중립 결과와 properties 설정만 받아 PNG/SVG를 출력한다. SevenNet/NEB 실행/PBS를 import하지 않는다.
 
 기존 static exact INCAR set, 계층 금지 edge와 clean Git/origin/checksum guard를 완화하지 않는다.
 
+## HPC site와 scheduler adapter (schema 7, 2026-11-03)
+
+Tower VASP 실행부는 scheduler를 모르는 공통 엔진과 site별 adapter로 나뉜다.
+
+```text
+workflows/tower_vasp/engine/      task_queue · controller · worker · submission · scheduler(계약)
+workflows/tower_vasp/for_nurion/  pbs.py   PbsScheduler   (KISTI 누리온, PBS)
+workflows/tower_vasp/for_hangang/ slurm.py SlurmScheduler (KISTI 한강, Slurm 26.05)
+```
+
+- YAML `site: nurion|hangang`이 `for_<site>.SCHEDULER`를 고르고(`engine.scheduler.load_scheduler`),
+  `scheduler.kind`(`pbs|slurm`)가 adapter의 `kind`와 같아야 한다. 엔진은 adapter의 `query_jobs`·
+  `job_dead`·`submit`·`current_job_id`·`execution_provenance`·`mpi_cleanup_check`·`write_*_script`만 부른다.
+- job 상태는 adapter가 `QUEUED/RUNNING/HELD/FINISHED/UNKNOWN`으로 정규화한다. 사용자 queue 한도는
+  앞 셋만 세고, campaign의 band/worker 상한은 `FINISHED`가 아닌 것을 전부 센다(끝났다는 증거 없이
+  slot을 재사용하지 않는다).
+- HPC YAML schema 7 (`configs/workflows/tower_vasp/{nurion,nurion_neb,hangang_slurm_neb}.yaml`):
+  `scheduler:`(kind, job name 규칙, `pbs.account` / `slurm.comment`·`submit_directory_roots`),
+  `runtime:`(POTCAR 환경변수 + queue runtime 기본값), `queues.<q>`(자원 키 `nodes/cpus_per_node/
+  ranks_per_node/cpus_per_rank/threads_per_rank/gres/exclusive/placement`, `submit_host`, 사용자
+  한도, `runtime` override: Python·MPI launcher·`mpi_arguments`·VASP 실행파일 환경변수·`shell_prelude`),
+  `controller:`(같은 자원 키 + queue_priority/lease), `worker.queue_plan`(queue별 campaign 상한),
+  `neb_runtime.resources_by_queue`(enabled queue마다 NCORE/KPAR). schema 5·6은 거부한다.
+- 한강은 CPU(`5thEx_cpu`, x86_64)·GPU(`5thEx`, aarch64) 파티션의 Python·VASP 빌드가 달라 queue마다
+  runtime을 override한다. controller는 `5thEx_cpu` 1 rank job이며 두 파티션에 worker를 동시에
+  분배한다(계산 노드에서는 두 파티션 모두 로컬 `sbatch`가 된다, 2026-11-02 probe). 로그인 노드에서는
+  CPU job은 clogin, GPU job은 glogin에서만 제출되므로 `submit-bundle`은 clogin에서 실행한다.
+- runtime snapshot schema 3: `queues.<q>`에 queue별 Python/launcher/VASP sha256을 pin하고 worker는
+  `runtime_for_queue()`로 자기 queue 항목을 읽는다. VTST capability manifest는 schema 2
+  (`binaries_by_queue`)이며 schema 1(`binaries`)은 enabled queue 전부에 같은 증거를 적용한다.
+- provenance 열(결과 v4·실패 v5): `scheduler_job_id`, `queue_name`, `node_count`, `ranks_per_node`,
+  `threads_per_rank`, `mpi_ranks`, `compute_architecture`, `compute_node_names`. MPI 정리 증거의
+  `scope`는 adapter가 정한다(`pbs_allocation` / `slurm_allocation`). 한강은 `proctrack/cgroup`이라
+  `squeue --steps`로 VASP step이 사라진 것을 확인한 뒤 증거를 남긴다.
+
+근거와 결정 기록: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`.
+
 ## 사용자 YAML
 
-기본 template은 `configs/workflows/tower_vasp/neb.yaml`, 별도 runtime은 `nurion_neb.yaml`, 전자 protocol은 `configs/calculations/vasp/oc20_rpbe_d3_neb.yaml`이다.
+기본 template은 `configs/workflows/tower_vasp/neb.yaml`, 별도 runtime은 `nurion_neb.yaml`(누리온) 또는 `hangang_slurm_neb.yaml`(한강), 전자 protocol은 `configs/calculations/vasp/oc20_rpbe_d3_neb.yaml`이다.
 
 ```yaml
 calculation_type: neb

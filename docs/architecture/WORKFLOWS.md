@@ -468,15 +468,15 @@ from arcas.workflows import (
 `create_tower_vasp_single_point_bundle()`은 구조를 한 번만 순회하며, source PBC와 계산용 TTT
 PBC를 별도 저장한다. 선택적 context는 `논리 상대경로 → 원본 파일` mapping으로 받아 계산
 schema와 분리하고 SHA256으로 고정한다. `frame_id`는 기존 queue wire 호환을 위해 남지만 새 campaign에서는
-`frame_id == structure_id`다. `run_tower_vasp_campaign()`은 누리온 queue·heartbeat·lease
-로직을 계산 목적과 무관하게 재사용한다. lease recovery는 scan 뒤 worker가 terminal로 옮긴 claim을
+`frame_id == structure_id`다. `run_tower_vasp_campaign()`은 scheduler 무관 queue·heartbeat·lease
+로직(`tower_vasp/engine/`, PBS·Slurm adapter는 `for_<site>/`)을 계산 목적과 무관하게 재사용한다. lease recovery는 scan 뒤 worker가 terminal로 옮긴 claim을
 정상 전이로 보고 건너뛴다(2026-10-14, SCALAR v3 campaign의 controller 중단 수정). `collect_tower_vasp_single_point_results()`는 성공과
 최종 실패를 한 행씩 반환하며 입력 구조 ID·force 길이·nullable 결과 계약도 재검사한다. Finalize는
 terminal 성공·실패의 개수뿐 아니라 정확한 task ID 집합을 결과와 대조하고, raw
 campaign/frame/success status가 task 신원과 다르면 포장을 중단한다. 다만 adsorption energy,
 surface energy, metric은 계산하지 않는다.
 
-범용 campaign은 `TowerVaspCampaignConfig`와 VASP/method/Nurion 설정만 읽는다. 기존
+범용 campaign은 `TowerVaspCampaignConfig`와 VASP/method/HPC(schema 7) 설정만 읽는다. 기존
 energy-force 전용 validation·SevenNet execution·anomaly·batch-profile 설정은
 `EnergyForceWorkflowConfig`에 묶이며 generic campaign에는 존재하지 않는다. 저장 directory도
 계산 종류별로 나뉘므로 generic 결과에 `energy_force_pairs`가 생기거나 기존 energy-force 결과에

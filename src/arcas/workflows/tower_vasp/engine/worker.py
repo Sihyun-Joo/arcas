@@ -520,7 +520,9 @@ def run_tower_vasp_worker(
             tower_config,
             execution_provenance=scheduler.execution_provenance(worker_id, mpi_ranks),
             worker_deadline_epoch_s=deadline,
-            cleanup_check=scheduler.mpi_cleanup_check,
+            cleanup_check=lambda execution: scheduler.mpi_cleanup_check(
+                runtime, execution
+            ),
         )
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(

@@ -28,6 +28,7 @@ UNKNOWN   그 밖의 상태. 살아 있을 수 있으므로 "끝났다"고 보�
 from __future__ import annotations
 
 import importlib
+import shlex
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -117,7 +118,7 @@ class SchedulerAdapter(Protocol):
         """worker가 남기는 MPI 정리 증거의 ``scope`` 값 (예: ``pbs_allocation``)."""
 
     def mpi_cleanup_check(
-        self, execution: Mapping[str, Any]
+        self, runtime: Mapping[str, Any], execution: Mapping[str, Any]
     ) -> Mapping[str, Any] | None:
         """VASP 실패 직후 같은 allocation의 MPI rank가 모두 사라졌는지 검증한 증거를 돌려준다.
 
@@ -156,6 +157,89 @@ class SchedulerAdapter(Protocol):
         """controller entrypoint만 호출하는 얇은 job script를 쓴다."""
 
 
+#: worker script가 export하고 adapter의 execution_provenance가 읽는 환경변수 (adapter 공통).
+PROVENANCE_ENVIRONMENT: Mapping[str, str] = {
+    "queue_name": "ARCAS_TOWER_VASP_QUEUE_NAME",
+    "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
+    "node_count": "ARCAS_TOWER_VASP_NODES",
+    "ranks_per_node": "ARCAS_TOWER_VASP_RANKS_PER_NODE",
+    "threads_per_rank": "ARCAS_TOWER_VASP_THREADS_PER_RANK",
+}
+
+
+def prepare_script_target(script_path: str | Path) -> Path:
+    """job script 경로를 검사한다: 부모 디렉터리가 있어야 하고 같은 이름의 파일은 덮어쓰지 않는다."""
+
+    target = Path(script_path).expanduser().resolve()
+    if not target.parent.is_dir() or target.exists():
+        raise (
+            FileExistsError(target)
+            if target.exists()
+            else FileNotFoundError(target.parent)
+        )
+    return target
+
+
+def script_common_exports(
+    *,
+    arcas_source_directory: str | Path,
+    runtime_snapshot_path: str | Path,
+    hpc_config_path: str | Path,
+    config_root: str | Path,
+    queue_name: str,
+    walltime_seconds: int,
+) -> list[str]:
+    """controller/worker script가 scheduler와 무관하게 export하는 ARCAS 환경변수 줄."""
+
+    return [
+        f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
+        "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
+        f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
+        "export ARCAS_TOWER_VASP_HPC_CONFIG="
+        f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
+        f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
+        f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
+        f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
+    ]
+
+
+def worker_resource_exports(queue: Mapping[str, Any]) -> list[str]:
+    """worker script가 provenance용으로 export하는 queue 자원 값 줄 (adapter 공통)."""
+
+    mpi_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
+    return [
+        f"export ARCAS_TOWER_VASP_ARCHITECTURE={shlex.quote(str(queue['architecture']))}",
+        f"export ARCAS_TOWER_VASP_NODES={int(queue['nodes'])}",
+        f"export ARCAS_TOWER_VASP_RANKS_PER_NODE={int(queue['ranks_per_node'])}",
+        f"export ARCAS_TOWER_VASP_THREADS_PER_RANK={int(queue['threads_per_rank'])}",
+        f"export ARCAS_TOWER_VASP_CPUS_PER_RANK={int(queue['cpus_per_rank'])}",
+        f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
+    ]
+
+
+def entrypoint_command(
+    python_executable: str | Path,
+    campaign_directory: str | Path,
+    role: str,
+    *arguments: str,
+) -> str:
+    """``cd <campaign> && python -m …entrypoint _<role> …`` 두 줄을 token quoting해 만든다."""
+
+    campaign = str(Path(campaign_directory).resolve())
+    command = " ".join(
+        shlex.quote(value)
+        for value in (
+            str(Path(python_executable).resolve()),
+            "-m",
+            "arcas.workflows.tower_vasp.entrypoint",
+            f"_{role}",
+            campaign,
+            *arguments,
+        )
+    )
+    return f"cd {shlex.quote(campaign)}\n{command}"
+
+
 def load_scheduler(site: str) -> SchedulerAdapter:
     """``arcas.workflows.tower_vasp.for_<site>`` 패키지의 ``SCHEDULER`` adapter를 가져온다.
 
@@ -173,9 +257,20 @@ def load_scheduler(site: str) -> SchedulerAdapter:
 
 
 def scheduler_for(config: Any) -> SchedulerAdapter:
-    """root config(``TowerVaspConfig``)의 ``hpc.site``가 가리키는 adapter를 얻는다."""
+    """root config(``TowerVaspConfig``)의 ``hpc.site``가 가리키는 adapter를 얻는다.
 
-    return load_scheduler(str(config.hpc.site))
+    YAML ``scheduler.kind``와 adapter의 ``kind``가 다르면(예: ``site: nurion``에 ``kind: slurm``)
+    조용히 진행하지 않고 오류를 낸다.
+    """
+
+    adapter = load_scheduler(str(config.hpc.site))
+    expected = getattr(config.hpc, "kind", None)
+    if expected is not None and str(expected) != str(adapter.kind):
+        raise ValueError(
+            f"scheduler.kind {expected!r} does not match site {config.hpc.site!r} "
+            f"adapter kind {adapter.kind!r}"
+        )
+    return adapter
 
 
 def active_jobs(
@@ -196,9 +291,14 @@ __all__ = [
     "FINISHED_STATE",
     "JOB_RECORD_KEYS",
     "JOB_STATES",
+    "PROVENANCE_ENVIRONMENT",
     "SchedulerAdapter",
     "active_jobs",
+    "entrypoint_command",
     "load_scheduler",
     "make_job_record",
+    "prepare_script_target",
     "scheduler_for",
+    "script_common_exports",
+    "worker_resource_exports",
 ]

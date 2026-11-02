@@ -73,6 +73,7 @@ where = ["src"]
   "configs/workflows/tower_vasp/nurion.yaml",
   "configs/workflows/tower_vasp/neb.yaml",
   "configs/workflows/tower_vasp/nurion_neb.yaml",
+  "configs/workflows/tower_vasp/hangang_slurm_neb.yaml",
 ]
 "share/arcas/configs/properties" = [
   "configs/properties/electrocatalysis.yaml",

@@ -26,12 +26,18 @@ F, C     → FINISHED (Exit_status가 있을 때만; 없으면 UNKNOWN)
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from arcas.workflows.tower_vasp.engine.scheduler import make_job_record
+from arcas.workflows.tower_vasp.engine.scheduler import (
+    PROVENANCE_ENVIRONMENT,
+    entrypoint_command,
+    make_job_record,
+    prepare_script_target,
+    script_common_exports,
+    worker_resource_exports,
+)
 
 #: ``job_dead``가 worker allocation 정리 증거에 요구하는 scope 값.
 MPI_CLEANUP_SCOPE = "pbs_allocation"
@@ -241,16 +247,6 @@ def cancel_pbs_job(qdel_executable: str | Path, job_id: str) -> None:
     )
 
 
-#: worker script가 export하고 provenance가 읽는 환경변수. 엔진 공통 이름이며 Slurm adapter도 같다.
-PROVENANCE_ENVIRONMENT = {
-    "queue_name": "ARCAS_TOWER_VASP_QUEUE_NAME",
-    "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
-    "node_count": "ARCAS_TOWER_VASP_NODES",
-    "ranks_per_node": "ARCAS_TOWER_VASP_RANKS_PER_NODE",
-    "threads_per_rank": "ARCAS_TOWER_VASP_THREADS_PER_RANK",
-}
-
-
 def pbs_execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
     """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
 
@@ -351,27 +347,6 @@ def _pbs_lines(
     return lines
 
 
-def _common_exports(
-    *,
-    arcas_source_directory: str | Path,
-    runtime_snapshot_path: str | Path,
-    hpc_config_path: str | Path,
-    config_root: str | Path,
-    queue_name: str,
-    walltime_seconds: int,
-) -> list[str]:
-    return [
-        f"export PYTHONPATH={shlex.quote(str(Path(arcas_source_directory).resolve()))}",
-        "export ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT="
-        f"{shlex.quote(str(Path(runtime_snapshot_path).resolve()))}",
-        "export ARCAS_TOWER_VASP_HPC_CONFIG="
-        f"{shlex.quote(str(Path(hpc_config_path).resolve()))}",
-        f"export ARCAS_CONFIG_ROOT={shlex.quote(str(Path(config_root).resolve()))}",
-        f"export ARCAS_TOWER_VASP_QUEUE_NAME={shlex.quote(queue_name)}",
-        f"export ARCAS_TOWER_VASP_DEADLINE_EPOCH_S=$(( $(date +%s) + {int(walltime_seconds)} ))",
-    ]
-
-
 def write_worker_pbs_script(
     script_path: str | Path,
     *,
@@ -392,14 +367,7 @@ def write_worker_pbs_script(
 ) -> Path:
     """물리 설정 없이 worker entrypoint와 명시적 runtime만 담은 PBS script를 쓴다."""
 
-    target = Path(script_path).expanduser().resolve()
-    if not target.parent.is_dir() or target.exists():
-        raise (
-            FileExistsError(target)
-            if target.exists()
-            else FileNotFoundError(target.parent)
-        )
-    mpi_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
+    target = prepare_script_target(script_path)
     lines = _pbs_lines(
         job_name=job_name,
         queue_name=queue_name,
@@ -409,7 +377,7 @@ def write_worker_pbs_script(
         shell_prelude=shell_prelude,
     )
     lines.extend(
-        _common_exports(
+        script_common_exports(
             arcas_source_directory=arcas_source_directory,
             runtime_snapshot_path=runtime_snapshot_path,
             hpc_config_path=hpc_config_path,
@@ -418,27 +386,9 @@ def write_worker_pbs_script(
             walltime_seconds=walltime_seconds,
         )
     )
-    lines.extend(
-        [
-            "export ARCAS_TOWER_VASP_ARCHITECTURE="
-            f"{shlex.quote(str(queue['architecture']))}",
-            f"export ARCAS_TOWER_VASP_NODES={int(queue['nodes'])}",
-            f"export ARCAS_TOWER_VASP_RANKS_PER_NODE={int(queue['ranks_per_node'])}",
-            f"export ARCAS_TOWER_VASP_THREADS_PER_RANK={int(queue['threads_per_rank'])}",
-            f"export ARCAS_TOWER_VASP_MPI_RANKS={mpi_ranks}",
-            f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
-            " ".join(
-                shlex.quote(value)
-                for value in (
-                    str(Path(python_executable).resolve()),
-                    "-m",
-                    "arcas.workflows.tower_vasp.entrypoint",
-                    "_worker",
-                    str(Path(campaign_directory).resolve()),
-                    worker_id,
-                )
-            ),
-        ]
+    lines.extend(worker_resource_exports(queue))
+    lines.append(
+        entrypoint_command(python_executable, campaign_directory, "worker", worker_id)
     )
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     target.chmod(0o700)
@@ -469,13 +419,7 @@ def write_controller_pbs_script(
     threads_per_rank·placement·walltime)이다. queue 자원은 쓰지 않는다 — controller는 계산하지 않는다.
     """
 
-    target = Path(script_path).expanduser().resolve()
-    if not target.parent.is_dir() or target.exists():
-        raise (
-            FileExistsError(target)
-            if target.exists()
-            else FileNotFoundError(target.parent)
-        )
+    target = prepare_script_target(script_path)
     lines = _pbs_lines(
         job_name=job_name,
         queue_name=queue_name,
@@ -485,7 +429,7 @@ def write_controller_pbs_script(
         shell_prelude=shell_prelude,
     )
     lines.extend(
-        _common_exports(
+        script_common_exports(
             arcas_source_directory=arcas_source_directory,
             runtime_snapshot_path=runtime_snapshot_path,
             hpc_config_path=hpc_config_path,
@@ -494,22 +438,12 @@ def write_controller_pbs_script(
             walltime_seconds=walltime_seconds,
         )
     )
-    lines.extend(
-        [
-            "export ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT="
-            f"{int(automatic_restart_count)}",
-            f"cd {shlex.quote(str(Path(campaign_directory).resolve()))}",
-            " ".join(
-                shlex.quote(value)
-                for value in (
-                    str(Path(python_executable).resolve()),
-                    "-m",
-                    "arcas.workflows.tower_vasp.entrypoint",
-                    "_controller",
-                    str(Path(campaign_directory).resolve()),
-                )
-            ),
-        ]
+    lines.append(
+        "export ARCAS_TOWER_VASP_CONTROLLER_AUTOMATIC_RESTART_COUNT="
+        f"{int(automatic_restart_count)}"
+    )
+    lines.append(
+        entrypoint_command(python_executable, campaign_directory, "controller")
     )
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     target.chmod(0o700)
@@ -569,7 +503,7 @@ class PbsScheduler:
         return MPI_CLEANUP_SCOPE
 
     def mpi_cleanup_check(
-        self, execution: Mapping[str, Any]
+        self, runtime: Mapping[str, Any], execution: Mapping[str, Any]
     ) -> Mapping[str, Any] | None:
         # 누리온에는 allocation 안에서 rank 소멸을 증명할 site 도구가 없다. 증거를 지어내지
         # 않고 None을 돌려주면 엔진은 lease 만료와 qstat history로만 회수를 판단한다.
@@ -642,7 +576,6 @@ class PbsScheduler:
 
 __all__ = [
     "MPI_CLEANUP_SCOPE",
-    "PROVENANCE_ENVIRONMENT",
     "PbsScheduler",
     "cancel_pbs_job",
     "job_dead",
