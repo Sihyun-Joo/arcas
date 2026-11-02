@@ -406,3 +406,10 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
   잔차 기준 미달, 40 step 한도의 장난감 계)라 CI는 `blocked_parent`로 끝났다 — Slurm과 무관한 평가 결과.
   새 코드(cgroup 기반 사망 검증 `d744d28`)는 이 campaign의 source snapshot에 없으므로 scancel 복구·handoff는
   pilot v3(`hangang_slurm_neb_pilot_gpu_recovery.yaml`: worker lease 600 s, controller walltime 30 min)로 검증한다.
+- 2026-11-03 pilot v3 (`pilot_cu111_h_v3_recovery`, 새 코드 `d744d28`, worker lease 600 s, controller walltime 30 min):
+  - **controller handoff 성공**: 1202497 → 1202570 (walltime margin에서 `controller-00002.pbs` 제출, `resubmitted`).
+  - **scancel 복구 성공**: ordinary band 2 step 진행 중 worker 1202498을 `scancel`(02:33:26). lease 만료 뒤
+    controller가 `sacct` CANCELLED + snapshot에 pin된 `proctrack/cgroup`으로 사망 확정
+    (`verified_allocation_shutdown_by_cgroup_proctrack`), claim을 infrastructure retry(attempt 2)로 pending에
+    되돌리고 worker 1202584를 재제출(02:44). 증거는 claim state의 `job_death_evidence`와 band budget ledger에 남았다.
+  - Phase 3 합격 기준(§7 "한강 pilot") 중 두 queue 동시 분배만 남았다 — CPU VTST probe 완료 후 운영 YAML로 확인.
