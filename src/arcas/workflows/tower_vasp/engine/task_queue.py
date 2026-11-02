@@ -427,7 +427,13 @@ class TowerVaspFileQueue:
         return "ready"
 
     def ready_count(self) -> int:
-        """failed parent를 끝까지 전파한 뒤 실제 실행 가능한 pending 수만 센다."""
+        """failed parent를 끝까지 전파한 뒤 실제로 claim할 수 있는 pending 수만 센다.
+
+        같은 band의 다른 task가 아직 활성 owner(``band_owners``)이면 ``claim()``이 그 band의
+        ready task를 거부하므로 여기서도 세지 않는다. 세어 버리면 controller가 잡을 수 없는
+        task를 위해 매 polling마다 worker를 추가 제출하고 그 worker는 즉시 빈손으로 끝난다
+        (한강 pilot v4, 2026-11-03: GPU worker 4개가 그렇게 낭비됐다).
+        """
         changed = True
         while changed:
             changed = False
@@ -459,8 +465,26 @@ class TowerVaspFileQueue:
                 reference = self._reference(self._read_document(path))
             except FileNotFoundError:
                 continue
-            count += self.readiness(reference) == "ready"
+            if self.readiness(reference) != "ready":
+                continue
+            if reference.band_id and self._band_owner_active(reference.band_id):
+                continue
+            count += 1
         return count
+
+    def _band_owner_active(self, band_id: str) -> bool:
+        """band owner가 활성이고 그 task가 아직 terminal이 아니면 True (``claim()``과 같은 규칙)."""
+
+        path = self._owner_path(band_id)
+        if not path.exists():
+            return False
+        owner = self._read_document(path)
+        if not owner.get("active", False):
+            return False
+        previous = str(owner["task_id"])
+        return not any(
+            self._state_file(name, previous).exists() for name in ("done", "failed")
+        )
 
     def _claim_path(
         self, pending_path: Path, worker_id: str, provenance: dict[str, Any]

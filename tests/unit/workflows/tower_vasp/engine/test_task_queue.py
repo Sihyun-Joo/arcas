@@ -806,6 +806,27 @@ def test_public_task_state_exposes_blocked_parent_without_accepting_barrier(tmp_
     assert queue.receipt(child.task_id) is None
 
 
+def test_ready_count_excludes_tasks_of_a_band_with_an_active_owner(tmp_path):
+    """band owner가 활성인 동안 같은 band의 ready task는 claim할 수 없으므로 ready로 세지 않는다."""
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    initial = _band_task("initial", stage="endpoint_initial")
+    final = _band_task("final", stage="endpoint_final")
+    queue.register([initial, final])
+    assert queue.ready_count() == 2
+    claimed = _band_claim(queue)
+    assert claimed is not None
+    # 다른 endpoint는 pending이지만 band owner가 활성이라 claim()도 거부한다.
+    assert _band_claim(queue, worker="second") is None
+    assert queue.ready_count() == 0
+    queue.accept(claimed, "worker", _receipt(claimed))
+    assert queue.ready_count() == 1
+    assert _band_claim(queue, worker="second") is not None
+
+
 def test_public_task_state_prioritizes_forward_overlap_and_rejects_wrong_task(tmp_path):
     """rename 직전의 겹침은 완료를 우선하지만 다른 task 문서는 즉시 거부한다."""
     campaign = tmp_path / "campaign"
