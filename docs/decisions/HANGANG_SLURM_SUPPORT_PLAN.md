@@ -390,3 +390,13 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
 | 버그 위험 5 | preflight Python이 queue Python과 다르면 controller import 버전 불일치 | `_require_submission_python`: controller 후보 queue의 Python과 같아야 함 |
 | 버그 위험 6 | 복구 generation에서 queue를 새로 켜는 경우 | 원 snapshot에 있던 queue는 불변 검사, 새 queue는 새 generation에 pin |
 | 미검증 | Slurm adapter는 fixture 기반 단위 테스트만 통과했다. 실제 `sbatch`·`sacct`·`scontrol show hostnames`·`squeue --steps` 호출과 24 h handoff는 Phase 3 pilot에서 검증한다 | Phase 3 |
+- 2026-11-03 Phase 3 pilot (`05_runs/campaigns/pilot_cu111_h_v1`, GPU 전용 YAML, Cu(111)+H 13원자):
+  - 경로 검증 성공: create-bundle → submit-bundle preflight(VASP sha256·POTCAR·VTST manifest schema 2·
+    Slurm 명령 pin) → controller(5thEx, gpu:1) → worker 2개 자동 제출(2노드×4 GPU) → `srun` VASP 실행 →
+    실패 기록·DAG 전파. 발견·수정한 버그: 공유 GPU job의 `--cpus-per-task` 거부(`33d88dc`),
+    `{cpus_per_rank}` token 미치환(`5b5e96e`).
+  - 남은 문제(ARCAS 밖): endpoint 완화가 GPU VASP 안에서 `CUDA_ERROR_ILLEGAL_ADDRESS`(redis_pw)로 죽는다.
+    rank matrix(`07_tests/04_gpu_rank_matrix`): 8 rank·KPAR=1 재현, 4 rank·KPAR=1 정상, 8 rank·KPAR=2/4 정상.
+    → 작은 계를 많은 GPU rank에 band 분산할 때의 OpenACC 빌드 문제. 대응: pilot은 `n_images_total: 6`
+    (image당 2 rank)로 `5thEx: {NCORE: 1, KPAR: 2}`. 운영 campaign(57원자)은 수동 Pd/Cd(8 rank, KPAR=1)가
+    정상이었으므로 그대로 두되 첫 campaign에서 endpoint 단계를 확인한다. stage별 자원 지정(§9)의 필요 근거.
