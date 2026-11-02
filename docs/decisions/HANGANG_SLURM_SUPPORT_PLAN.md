@@ -429,3 +429,8 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
   allocation의 `SLURM_*`(mem/cpu 설정)를 worker job에 복사하고 worker의 `srun`이 그 값으로 step을 만든 것.
   adapter가 제출 환경에서 `SLURM_*`/`SBATCH_*`/`SRUN_*`를 제거한다(`submission_environment`). v4 job은 취소.
   pilot v5(운영 YAML, 새 코드)로 CPU controller → GPU/CPU worker 실행을 다시 확인한다.
+- 2026-11-03 pilot v5 완료(`status: complete`, 운영 YAML, 새 코드 `08dd920`): `5thEx_cpu` controller 1202729가 GPU
+  worker를 제출했고 OOM·CUDA 오류 없이 endpoint 2개 + ordinary(14 step)를 끝내 finalize했다. `ready_count` 수정으로
+  worker 과다 제출은 사라졌다(worker script 2개). 미확인으로 남는 것: ARCAS worker가 `5thEx_cpu`에서 실제 VASP를
+  실행하는 장면(worker 하나가 band의 모든 stage를 이어받아 GPU에 머물렀다). VASP 자체의 CPU 256 rank 실행은 VTST
+  probe로, CPU queue로의 dispatch는 v4로 확인됐다. 운영 campaign 첫 회에서 CPU worker 실행을 확인한다.
