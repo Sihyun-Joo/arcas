@@ -372,6 +372,21 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
     VTST GPU probe 완료(std·gam ordinary/climbing rc=0, VTST 5.1, TOTAL-FORCE=raw force 확인). CPU probe는
     `5thEx_cpu` 대기 중(Priority).
   - 남은 것: CPU VTST probe → manifest schema 2 작성, Phase 3 pilot(toy NEB, scancel 복구, handoff), Phase 4.
+- 2026-11-03 16:50 (campaign 감시 기록):
+  - v3a `unary_Ag_path01--endpoint_final` 계산 실패(terminal): accepted endpoint의 static 검증에서 mobile 최대 힘
+    0.038 eV/Å > 0.03. 같은 좌표(차이 7e-6 Å)·같은 에너지(-270.43056 eV)인데 누리온 완화 마지막 step은 0.0293으로
+    기준을 간신히 통과했었다(archived 0.028). 빌드·KPAR·LREAL 차이의 힘 잡음(~0.01)이 원인이며 구조 문제가 아니다.
+    Ag 밴드의 ordinary/climbing/force_validation은 `blocked_parent`로 실패 확정. 재시도 경로는 새 campaign뿐
+    (`resume-campaign`은 만료 claim만 다룬다).
+  - v3a `unary_Pt_path01--endpoint_final`(worker-00001, job 1206033, node1837/1875): VASP가 시작 직후 교착
+    (OUTCAR k-point 목록 중간에서 끊김, 7 rank 100% CPU spin·1 rank futex, GPU 0%, 1.5 h 무출력, stderr 비어 있음).
+    worker에는 진행 정체 감지가 없고 `task_timeout_s`=82800이라 24 h를 낭비하므로 16:44 `scancel`.
+    worker는 SIGTERM을 받아도 claim을 놓지 않으므로 lease(7200 s, 마지막 heartbeat 16:39) 만료 후 controller가
+    infrastructure 재시도로 되돌린다(예상 18:40). 후속 후보: worker에 YAML 키(예 `progress_stall_timeout_s`)로
+    OUTCAR/OSZICAR mtime 기반 정체 감지를 넣어 infrastructure 재시도로 분류.
+  - 밴드 단계 첫 실행 확인: IDPP는 worker 안에서 inline(Pd 29 step, Au 84 step, 0.1 eV/Å 수렴), VTST ordinary는
+    IMAGES=8·KPAR=1·NCORE=1·1 rank/image로 GPU에서 정상 진행(첫 ionic step 125–280 s/image).
+  - controller가 worker 종료 뒤 새 worker(1206779, 1206800)를 자동 제출함을 확인(GPU 5 job 상한 유지).
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 
