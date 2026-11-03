@@ -415,6 +415,8 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   - 21:59 사용자가 프로젝트 폴더를 `02_GEN` → `02_GEN_project`로 바꿔 v3a/v3b controller·worker가 절대경로
     FileNotFoundError로 전부 종료(v3c는 이미 끝남). 프로젝트 설정·스크립트 29개 파일의 경로를 치환했고 옛 campaign은
     기록으로 둔다. 재구성 campaign: v3d(Pt Pd Ag Cd Cu, endpoint fmax 0.05, per_atom_mic), v3e(Hg Au).
+  - 수정 commit `a22198f`(864 passed × 2 env). 23:00 clogin에서 제출: v3d controller 1208668, v3e controller 1208669,
+    CPU NCORE probe 재제출 1208657(모두 5thEx_cpu Priority 대기).
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 
