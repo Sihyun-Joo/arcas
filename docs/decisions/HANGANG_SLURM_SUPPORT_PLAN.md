@@ -347,7 +347,7 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
 
 ## 9. 범위 밖 (후속 계획서 후보)
 
-stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), 로그인 노드 controller, ASE 버전 guard 확장, `bulk_lemat.db` 중 CSV에 없는 5,699개 bulk 원인, zip 직접 읽기.
+외부 band seed 등록(A-8), 로그인 노드 controller, ASE 버전 guard 확장, `bulk_lemat.db` 중 CSV에 없는 5,699개 bulk 원인, zip 직접 읽기. (stage별 자원 지정은 운영 endpoint probe가 필요성을 확정해 2026-11-03 `single_structure` override로 구현했다 — §11.)
 
 ## 10. 남은 확인 (구현 전 사용자 답변 필요)
 
@@ -434,3 +434,18 @@ stage별 자원 지정(endpoint 4 GPU·KPAR 4), 외부 band seed 등록(A-8), �
   worker 과다 제출은 사라졌다(worker script 2개). 미확인으로 남는 것: ARCAS worker가 `5thEx_cpu`에서 실제 VASP를
   실행하는 장면(worker 하나가 band의 모든 stage를 이어받아 GPU에 머물렀다). VASP 자체의 CPU 256 rank 실행은 VTST
   probe로, CPU queue로의 dispatch는 v4로 확인됐다. 운영 campaign 첫 회에서 CPU worker 실행을 확인한다.
+- 2026-11-03 운영 endpoint probe(`07_tests/05_production_endpoint_probe`, Pt IS pin 57원자, k 5×5×1, 운영 protocol):
+  GPU 2노드×4 rank·KPAR=1(운영 YAML 그대로)에서 **`CUDA_ERROR_ILLEGAL_ADDRESS` 재현**(34 s). 8 rank·KPAR=2는 정상
+  (1 step 159 s, pin 구조라 바로 수렴). → 작은 계만의 문제가 아니라 GPU 빌드가 구조 하나를 8 rank에 band 분산하면
+  죽는 것이며, band 단계(image당 1 rank, KPAR=1)와 endpoint 단계(구조 하나가 8 rank)의 요구가 다르다. 그래서
+  §9에 미뤘던 stage별 자원 지정을 최소 형태로 구현했다: `neb_runtime.resources_by_queue.<q>.single_structure`
+  (선택 mapping, 기본값 위에 덮어씀)를 endpoint 완화·force validation task(`SINGLE_STRUCTURE_TASK_KINDS`)에만
+  적용한다(`HpcConfig.neb_resources(queue, single_structure=...)`, `_split_single_structure_resources`,
+  neb.py 호출부 1곳). 검증은 band·단일 구조 두 mapping 모두 `rank_layout`으로 하고 schema 번호는 유지한다(선택 키
+  추가, 기존 YAML 호환). `hangang_slurm_neb.yaml`의 `5thEx`에 `single_structure: {KPAR: 2}`. 테스트 846 passed × 2 env.
+  CPU NCORE 비교 probe(32 rank NCORE 8/16/32, 256 rank NCORE 8/16)는 1204873으로 대기 중(파티션 만석).
+- 2026-11-03 Phase 4 준비(프로젝트 `01_docs/03_phase4_campaign_design(261103).md`): campaign 둘 — v3a(Pt·Pd·Ag·Cd·Cu,
+  DFT-accepted endpoint, relaxation false)·v3b(Hg·Au, warm start, relaxation true). Hg는 한강 수동 CONTCAR(A-10),
+  Cu는 누리온 accepted commit CONTCAR, Au는 누리온 마지막 CONTCAR를 `build_endpoint_from_contcar.py`로 seed 순서에
+  되돌렸다(고정 원자 pin, 이동 원자 MIC). Ir·Ru는 seed 결함(IS에 O–O 결합 없음)으로 제외. 두 campaign 모두
+  create-bundle 검증 통과(task 25·10).

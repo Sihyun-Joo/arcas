@@ -967,6 +967,31 @@ SCHEDULER_KIND_KEYS: Mapping[str, frozenset[str]] = {
 }
 
 HPC_CONFIG_SCHEMA_VERSION = 7
+# neb_runtime.resources_by_queue.<queue> 안의 선택 키. endpoint 완화·force validation처럼 구조 하나가
+# allocation 전체 rank를 쓰는 task에만 덮어쓰는 NCORE/KPAR. (한강 GPU 빌드는 8 rank·KPAR=1로 구조 하나를
+# band 분산하면 CUDA illegal address로 죽지만 band 단계는 image당 1 rank라 KPAR=1이어야 한다, 2026-11-03.)
+SINGLE_STRUCTURE_RESOURCES_KEY = "single_structure"
+
+
+def _split_single_structure_resources(
+    queue_name: str, resources: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """queue 자원을 band용 기본값과 단일 구조용(기본값 위에 override를 덮은 완성본)으로 나눈다."""
+
+    band = {
+        key: value
+        for key, value in resources.items()
+        if key != SINGLE_STRUCTURE_RESOURCES_KEY
+    }
+    override = resources.get(SINGLE_STRUCTURE_RESOURCES_KEY)
+    if override is None:
+        return band, dict(band)
+    if not isinstance(override, Mapping):
+        raise TypeError(
+            f"neb_runtime.resources_by_queue.{queue_name}."
+            f"{SINGLE_STRUCTURE_RESOURCES_KEY} must be a mapping"
+        )
+    return band, {**band, **override}
 
 
 def _resolve_queue_runtime(
@@ -1454,9 +1479,10 @@ class HpcConfig:
                         f"neb_runtime.resources_by_queue.{name} must be a mapping"
                     )
                 queue = queues[name]
-                rank_layout(
-                    int(queue["nodes"]) * int(queue["ranks_per_node"]), None, resources
-                )
+                total_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
+                band, single = _split_single_structure_resources(name, resources)
+                rank_layout(total_ranks, None, band)
+                rank_layout(total_ranks, None, single)
             capability = values["capability_manifest"]
             if capability is not None and (
                 not isinstance(capability, str) or not capability.strip()
@@ -1490,17 +1516,24 @@ class HpcConfig:
 
         return self.queues[queue_name]["runtime"]
 
-    def neb_resources(self, queue_name: str) -> Mapping[str, Any]:
-        """native NEB의 queue별 ``NCORE``/``KPAR``를 반환한다. 비활성 queue는 오류다."""
+    def neb_resources(
+        self, queue_name: str, *, single_structure: bool = False
+    ) -> Mapping[str, Any]:
+        """native NEB의 queue별 ``NCORE``/``KPAR``를 반환한다. 비활성 queue는 오류다.
+
+        ``single_structure=True``면 ``single_structure`` override를 덮은 값(endpoint 완화·force
+        validation용)이고, 기본은 band 단계용이다."""
 
         if self.neb is None:
             raise ValueError("neb_runtime is not configured")
         try:
-            return self.neb["resources_by_queue"][queue_name]
+            resources = self.neb["resources_by_queue"][queue_name]
         except KeyError as exc:
             raise ValueError(
                 f"neb_runtime.resources_by_queue has no entry for queue {queue_name!r}"
             ) from exc
+        band, single = _split_single_structure_resources(queue_name, resources)
+        return single if single_structure else band
 
     @classmethod
     def from_yaml(cls, path: str | Path | None = None) -> "HpcConfig":

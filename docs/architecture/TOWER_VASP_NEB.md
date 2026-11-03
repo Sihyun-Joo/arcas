@@ -54,7 +54,9 @@ workflows/tower_vasp/for_hangang/ slurm.py SlurmScheduler (KISTI 한강, Slurm 2
   ranks_per_node/cpus_per_rank/threads_per_rank/gres/exclusive/placement`, `submit_host`, 사용자
   한도, `runtime` override: Python·MPI launcher·`mpi_arguments`·VASP 실행파일 환경변수·`shell_prelude`),
   `controller:`(같은 자원 키 + queue_priority/lease), `worker.queue_plan`(queue별 campaign 상한),
-  `neb_runtime.resources_by_queue`(enabled queue마다 NCORE/KPAR). schema 5·6은 거부한다.
+  `neb_runtime.resources_by_queue`(enabled queue마다 NCORE/KPAR, 선택 `single_structure` override는
+  endpoint 완화·force validation처럼 구조 하나가 allocation 전체 rank를 쓰는 task에만 적용). schema 5·6은
+  거부한다.
 - 한강은 CPU(`5thEx_cpu`, x86_64)·GPU(`5thEx`, aarch64) 파티션의 Python·VASP 빌드가 달라 queue마다
   runtime을 override한다. controller는 `5thEx_cpu` 1 rank job이며 두 파티션에 worker를 동시에
   분배한다(계산 노드에서는 두 파티션 모두 로컬 `sbatch`가 된다, 2026-11-02 probe). 로그인 노드에서는

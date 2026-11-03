@@ -69,6 +69,10 @@ def _plain(value):
     return value
 
 
+# 구조 하나가 allocation 전체 rank를 쓰는 task. band 단계와 다른 NCORE/KPAR(single_structure)를 받는다.
+SINGLE_STRUCTURE_TASK_KINDS = frozenset({"endpoint_relaxation", "force_validation"})
+
+
 def _hash(value) -> str:
     """물리·구조·단계 identity를 각각 정규화한 값으로 식별한다."""
     return text_sha256(
@@ -1088,7 +1092,12 @@ def _run_task(
             validate=lambda r: repository.read(r["commit_id"]),
         )
         return
-    resources = dict(config.hpc.neb_resources(str(execution["queue_name"])))
+    resources = dict(
+        config.hpc.neb_resources(
+            str(execution["queue_name"]),
+            single_structure=reference.task_kind in SINGLE_STRUCTURE_TASK_KINDS,
+        )
+    )
     mpi_ranks = int(execution["mpi_ranks"])
     if reference.task_kind == "endpoint_relaxation":
         source = initial if stage == "endpoint_initial" else final

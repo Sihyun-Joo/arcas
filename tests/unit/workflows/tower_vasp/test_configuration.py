@@ -699,6 +699,18 @@ def test_native_neb_rejects_static_protocol_and_energy_force_config_paths(tmp_pa
         lambda doc: doc["neb_runtime"]["resources_by_queue"].update(
             normal={"NCORE": 4}
         ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"KPAR": 7}  # flat 64 rank를 나누지 못한다
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"NPAR": 2}  # 기본값 NCORE와 공존 불가
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure=[2]
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"unknown": 1}
+        ),
         lambda doc: doc["artifacts"].update(remove_successful_work_directory=True),
         lambda doc: doc.update(schema_version=6),
         lambda doc: doc["queues"]["flat"].update(submit_host="login01"),
@@ -720,6 +732,39 @@ def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
     path.write_text(yaml.safe_dump(document, sort_keys=False))
     with pytest.raises((TypeError, ValueError)):
         HpcConfig.from_yaml(path)
+
+
+def test_native_single_structure_resources_override_only_single_structure_tasks(
+    tmp_path,
+):
+    import yaml
+
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
+
+    document = load_yaml_mapping(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    base = dict(document["neb_runtime"]["resources_by_queue"]["flat"])
+    document["neb_runtime"]["resources_by_queue"]["flat"]["single_structure"] = {
+        "KPAR": 2
+    }
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+    config = HpcConfig.from_yaml(path)
+    # band 단계는 override를 보지 않고, 단일 구조 task는 기본값 위에 덮어쓴 값을 받는다.
+    assert dict(config.neb_resources("flat")) == base
+    assert dict(config.neb_resources("flat", single_structure=True)) == {
+        **base,
+        "KPAR": 2,
+    }
+    # override가 없으면 두 값이 같다.
+    plain = HpcConfig.from_yaml(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    assert dict(plain.neb_resources("flat", single_structure=True)) == dict(
+        plain.neb_resources("flat")
+    )
 
 
 def test_native_runtime_static_yaml_has_no_neb_and_rank_image_mismatch_fails(
