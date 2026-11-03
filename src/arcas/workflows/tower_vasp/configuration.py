@@ -966,7 +966,7 @@ SCHEDULER_KIND_KEYS: Mapping[str, frozenset[str]] = {
     "slurm": frozenset({"comment", "submit_directory_roots", "proctrack_type"}),
 }
 
-HPC_CONFIG_SCHEMA_VERSION = 7
+HPC_CONFIG_SCHEMA_VERSION = 8
 # neb_runtime.resources_by_queue.<queue> 안의 선택 키. endpoint 완화·force validation처럼 구조 하나가
 # allocation 전체 rank를 쓰는 task에만 덮어쓰는 NCORE/KPAR. (한강 GPU 빌드는 8 rank·KPAR=1로 구조 하나를
 # band 분산하면 CUDA illegal address로 죽지만 band 단계는 image당 1 rank라 KPAR=1이어야 한다, 2026-11-03.)
@@ -1082,7 +1082,7 @@ def _check_resource_block(values: Mapping[str, Any], label: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class HpcConfig:
-    """HPC site의 runtime, scheduler, lease와 artifact 정책의 immutable 설정 (schema 7).
+    """HPC site의 runtime, scheduler, lease와 artifact 정책의 immutable 설정 (schema 8).
 
     현재 서버에서는 경로 문법과 값 관계만 검사합니다. Python/VASP/POTCAR의 실제 존재와
     version은 제출 preflight에서 확인해야 합니다.
@@ -1096,7 +1096,7 @@ class HpcConfig:
     queues.<name>   자원(nodes, cpus_per_node, ranks_per_node, cpus_per_rank, threads_per_rank,
                     gres, exclusive, placement), submit_host, 사용자 한도, runtime override
     controller      controller job 자원 + queue_priority/self_reserve/lease/polling
-    worker          queue_plan(queue별 campaign 상한) + lease/timeout/retry
+    worker          queue_plan(queue별 campaign 상한) + lease/timeout/정체 감지/retry
     neb_runtime     native NEB 전용. resources_by_queue가 queue별 NCORE/KPAR
     ```
     """
@@ -1155,6 +1155,7 @@ class HpcConfig:
                         "minimum_remaining_walltime_s",
                         "worker_walltime_reserve_s",
                         "task_timeout_s",
+                        "progress_stall_timeout_s",
                         "process_polling_interval_s",
                         "process_termination_grace_s",
                         "queue_state_shard_count",
@@ -1250,12 +1251,23 @@ class HpcConfig:
             "minimum_remaining_walltime_s",
             "worker_walltime_reserve_s",
             "task_timeout_s",
+            "progress_stall_timeout_s",
             "process_polling_interval_s",
             "process_termination_grace_s",
             "queue_state_shard_count",
         )
         if any(int(worker[name]) < 1 for name in positive_worker):
             raise ValueError("worker limits and time values must be positive")
+        # 정체 감지는 polling마다 확인하므로 polling보다 길고, 전체 제한보다는 짧아야 뜻이 있다.
+        if not (
+            int(worker["process_polling_interval_s"])
+            < int(worker["progress_stall_timeout_s"])
+            < int(worker["task_timeout_s"])
+        ):
+            raise ValueError(
+                "worker progress stall timeout must lie between the process polling "
+                "interval and task_timeout_s"
+            )
         if int(worker["worker_walltime_reserve_s"]) >= int(
             worker["minimum_remaining_walltime_s"]
         ):
@@ -1539,9 +1551,10 @@ class HpcConfig:
     def from_yaml(cls, path: str | Path | None = None) -> "HpcConfig":
         """기본 또는 사용자 HPC YAML을 한 번 읽고 관계까지 검사한다.
 
-        schema 7 (2026-11-03): ``site``/``scheduler`` 절과 queue별 runtime. 옛 schema(5·6, 누리온
-        전용 키 ``pbs:``/``select``/``mpiprocs``)는 자동 변환하지 않고 거부한다 — 같은 YAML이 코드
-        버전에 따라 다르게 읽히면 안 되고, 옛 campaign은 그 시점 commit으로만 복구하기 때문이다.
+        schema 7 (2026-11-03): ``site``/``scheduler`` 절과 queue별 runtime. schema 8 (2026-11-03):
+        ``worker.progress_stall_timeout_s`` 추가(출력 정체 감지). 옛 schema(5·6·7)는 자동 변환하지
+        않고 거부한다 — 같은 YAML이 코드 버전에 따라 다르게 읽히면 안 되고, 옛 campaign은 그 시점
+        commit으로만 복구하기 때문이다.
         """
 
         source = (

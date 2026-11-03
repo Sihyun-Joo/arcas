@@ -73,7 +73,7 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
 
     config = TowerVaspConfig.from_yaml_paths()
     snapshot = config.hpc.to_dict()
-    assert snapshot["schema_version"] == 7
+    assert snapshot["schema_version"] == 8
     assert snapshot["site"] == "nurion"
     assert "stdout_tail_lines" not in snapshot["artifacts"]
     assert "keep_failed_work_directory" not in snapshot["artifacts"]
@@ -515,10 +515,10 @@ def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> No
         EnergyForceValidationConfig.from_yaml(path)
 
 
-def test_hpc_config_requires_schema_7_with_both_vasp_binary_variables(
+def test_hpc_config_requires_schema_8_with_both_vasp_binary_variables(
     tmp_path,
 ) -> None:
-    """HPC schema 7은 queue runtime에 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
+    """HPC schema 8은 queue runtime에 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
 
     import yaml
 
@@ -531,7 +531,7 @@ def test_hpc_config_requires_schema_7_with_both_vasp_binary_variables(
         "standard": "VASP_BIN",
         "gamma": "VASP_GAM_BIN",
     }
-    assert config.hpc.to_dict()["schema_version"] == 7
+    assert config.hpc.to_dict()["schema_version"] == 8
 
     def variant(mutate):
         document = yaml.safe_load(config.hpc.source_path.read_text(encoding="utf-8"))
@@ -541,7 +541,7 @@ def test_hpc_config_requires_schema_7_with_both_vasp_binary_variables(
         return path
 
     def downgrade(document):
-        document["schema_version"] = 6
+        document["schema_version"] = 7
 
     def drop_gamma(document):
         del document["runtime"]["vasp_binary_environment_variables"]["gamma"]
@@ -555,6 +555,54 @@ def test_hpc_config_requires_schema_7_with_both_vasp_binary_variables(
         HpcConfig.from_yaml(variant(drop_gamma))
     with pytest.raises(ValueError, match="distinct"):
         HpcConfig.from_yaml(variant(same_names))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error", "match"),
+    [
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=10),
+            ValueError,
+            "stall",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=21600),
+            ValueError,
+            "stall",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=0),
+            ValueError,
+            "positive",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=1800.0),
+            TypeError,
+            "integers",
+        ),
+        (lambda worker: worker.pop("progress_stall_timeout_s"), TypeError, "integers"),
+    ],
+)
+def test_hpc_worker_progress_stall_timeout_relations(
+    tmp_path, mutate, error, match
+) -> None:
+    """정체 감지 시간은 polling보다 길고 task_timeout보다 짧은 정수여야 하며 빠질 수 없다."""
+
+    import yaml
+
+    from arcas.config.loader import default_config_path
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
+
+    source = default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    assert document["worker"]["process_polling_interval_s"] == 10
+    assert document["worker"]["task_timeout_s"] == 21600
+    assert HpcConfig.from_yaml(source).worker["progress_stall_timeout_s"] == 1800
+    mutate(document["worker"])
+    path = tmp_path / "nurion_neb.yaml"
+    write_atomic_yaml(path, document, replace_existing=True)
+    with pytest.raises(error, match=match):
+        HpcConfig.from_yaml(path)
 
 
 def _neb_yaml(tmp_path, mutate=None):
@@ -581,7 +629,7 @@ def test_native_neb_root_uses_neutral_geometry_and_dedicated_runtime(tmp_path):
     assert config.neb.document["calculation"]["surface_relaxation"]["enabled"] is False
     assert config.hpc.neb_resources("flat")["NCORE"] == 4
     assert config.hpc.neb["maximum_active_band_jobs"] == 1
-    assert config.hpc.to_dict()["schema_version"] == 7
+    assert config.hpc.to_dict()["schema_version"] == 8
     with pytest.raises(ValueError, match="resources_by_queue"):
         config.hpc.neb_resources("normal")
     assert {name for name, queue in config.hpc.queues.items() if queue["enabled"]} == {

@@ -1,8 +1,8 @@
-# 누리온 native NEB 전용 runtime — schema 7 (2026-11-03, 값은 schema 6과 동일).
+# 누리온 native NEB 전용 runtime — schema 8 (2026-11-03, schema 7 + worker.progress_stall_timeout_s).
 # 10 total images -> 8 moving images -> 64 ranks / 8 = 8 ranks per image.
 # neb_runtime.resources_by_queue 는 enabled queue마다 NCORE/KPAR를 둔다 (queue별 rank 수가 다르므로).
 # capability_manifest는 실제 설치에서 검증한 std/gam VTST 증거로 고정해야 합니다.
-schema_version: 7
+schema_version: 8
 site: nurion
 policy_snapshot_date: 2026-08-14
 scheduler:
@@ -58,6 +58,7 @@ worker:
   minimum_remaining_walltime_s: 7200
   worker_walltime_reserve_s: 900
   task_timeout_s: 21600
+  progress_stall_timeout_s: 1800        # 계산 directory 출력이 30 min 멈추면 교착으로 보고 infrastructure 재시도
   process_polling_interval_s: 10
   process_termination_grace_s: 10
   queue_state_shard_count: 64

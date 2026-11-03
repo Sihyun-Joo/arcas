@@ -476,7 +476,7 @@ terminal 성공·실패의 개수뿐 아니라 정확한 task ID 집합을 결�
 campaign/frame/success status가 task 신원과 다르면 포장을 중단한다. 다만 adsorption energy,
 surface energy, metric은 계산하지 않는다.
 
-범용 campaign은 `TowerVaspCampaignConfig`와 VASP/method/HPC(schema 7) 설정만 읽는다. 기존
+범용 campaign은 `TowerVaspCampaignConfig`와 VASP/method/HPC(schema 8) 설정만 읽는다. 기존
 energy-force 전용 validation·SevenNet execution·anomaly·batch-profile 설정은
 `EnergyForceWorkflowConfig`에 묶이며 generic campaign에는 존재하지 않는다. 저장 directory도
 계산 종류별로 나뉘므로 generic 결과에 `energy_force_pairs`가 생기거나 기존 energy-force 결과에

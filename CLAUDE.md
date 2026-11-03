@@ -341,7 +341,7 @@ tests/  837 tests 통과 + 2 skipped (두 multi 환경: x86_64 clogin, aarch64 g
 
 `for_nurion/`의 공통 로직을 `tower_vasp/engine/`(task_queue·controller·worker·submission·scheduler 계약)로
 옮기고, `for_nurion/pbs.py`(PbsScheduler)와 `for_hangang/slurm.py`(SlurmScheduler)를 YAML `site:`로
-바꿔 끼운다. HPC YAML schema 7(`scheduler:`, queue별 `runtime` override, `resources_by_queue`),
+바꿔 끼운다. HPC YAML schema 8(`scheduler:`, queue별 `runtime` override, `resources_by_queue`, `worker.progress_stall_timeout_s`),
 runtime snapshot schema 3(queue별 pin), VTST manifest schema 2, provenance 열 중립화(결과 v4·실패 v5,
 `scheduler_job_id` 등). `NurionConfig`→`HpcConfig`, `--nurion-config`→`--hpc-config`,
 `configs/nurion_template.yaml`→`hpc_template.yaml`. 근거·결정: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`,

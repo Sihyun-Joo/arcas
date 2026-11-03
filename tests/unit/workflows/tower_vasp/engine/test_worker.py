@@ -8,6 +8,7 @@ import arcas.workflows.tower_vasp.engine.worker as tower_vasp_worker
 import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.calculations.vasp.vasp_results import VaspInputRecord, VaspProcessResult
+from arcas.calculations.vasp.vasp_runner import VaspProgressStalled
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
 from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
@@ -150,12 +151,12 @@ def test_effective_timeout_distinguishes_task_limit_from_worker_deadline() -> No
     ) == (6100, True)
 
 
-def test_worker_restores_force_order_and_commits_terminal_result(
-    tmp_path, monkeypatch
-) -> None:
-    """fake VASP 한 건으로 input sort→force inverse→artifact→queue done을 검증한다."""
+def _energy_force_campaign(tmp_path, config):
+    """fake POTCAR·runtime snapshot을 갖춘 energy_force task 1건짜리 campaign을 만든다.
 
-    config = TowerVaspConfig.from_yaml_paths()
+    반환값은 (campaign, repository, queue)이며 worker 성공/실패 경로 테스트가 같이 쓴다.
+    """
+
     campaign = tmp_path / "campaign"
     repository = VaspValidationRepository.create_new(
         campaign, calculation_type="energy_force_validation"
@@ -218,6 +219,17 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         replace_existing=False,
     )
 
+    return campaign, repository, queue
+
+
+def test_worker_restores_force_order_and_commits_terminal_result(
+    tmp_path, monkeypatch
+) -> None:
+    """fake VASP 한 건으로 input sort→force inverse→artifact→queue done을 검증한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, repository, queue = _energy_force_campaign(tmp_path, config)
+
     observed: dict[str, tuple[str, ...]] = {}
 
     def fake_runner(command, directory, **kwargs):
@@ -253,6 +265,47 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     artifact = campaign / result["artifact_path"]
     assert (artifact / "OUTCAR.gz").is_file()
     assert not (artifact / "POTCAR").exists()
+
+
+def test_worker_classifies_output_stall_as_retryable_infrastructure_failure(
+    tmp_path, monkeypatch
+) -> None:
+    """출력이 멈춘 VASP(교착)는 계산 실패가 아니라 infrastructure 재시도로 기록·재큐된다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, repository, queue = _energy_force_campaign(tmp_path, config)
+    observed: dict[str, float] = {}
+
+    def stalled_runner(command, directory, **kwargs):
+        observed["stall"] = kwargs["progress_stall_timeout_s"]
+        raise VaspProgressStalled(
+            "VASP wrote no output for progress_stall_timeout_s=1800"
+        )
+
+    monkeypatch.setattr(tower_vasp_worker, "run_vasp_single_point", stalled_runner)
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "verify_arcas_source_snapshot",
+        lambda _path: {},
+    )
+    monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "4")
+    monkeypatch.delenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", raising=False)
+    tower_vasp_worker.run_tower_vasp_worker(campaign, "worker-1", config)
+
+    assert observed["stall"] == float(config.hpc.worker["progress_stall_timeout_s"])
+    failures = repository.read_failures().to_pylist()
+    assert {row["stage"] for row in failures} == {"vasp_stall"}
+    assert {row["failure_category"] for row in failures} == {"infrastructure"}
+    assert {row["retryable"] for row in failures} == {True}
+    # 같은 worker가 pending으로 돌아온 task를 다시 집어 infrastructure 한도까지 재시도한 뒤에야
+    # failed로 확정한다(calculation_failure_count는 늘지 않는다).
+    maximum = int(config.hpc.worker["maximum_infrastructure_retries"])
+    assert sorted(row["infrastructure_retry_count"] for row in failures) == list(
+        range(1, maximum + 2)
+    )
+    assert {row["calculation_failure_count"] for row in failures} == {0}
+    assert queue.counts()["failed"] == 1
+    assert queue.counts()["pending"] == 0
 
 
 def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -> None:

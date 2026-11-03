@@ -32,7 +32,7 @@ status = collect_neb(campaign)
 
 기존 static exact INCAR set, 계층 금지 edge와 clean Git/origin/checksum guard를 완화하지 않는다.
 
-## HPC site와 scheduler adapter (schema 7, 2026-11-03)
+## HPC site와 scheduler adapter (schema 8, 2026-11-03)
 
 Tower VASP 실행부는 scheduler를 모르는 공통 엔진과 site별 adapter로 나뉜다.
 
@@ -48,15 +48,18 @@ workflows/tower_vasp/for_hangang/ slurm.py SlurmScheduler (KISTI 한강, Slurm 2
 - job 상태는 adapter가 `QUEUED/RUNNING/HELD/FINISHED/UNKNOWN`으로 정규화한다. 사용자 queue 한도는
   앞 셋만 세고, campaign의 band/worker 상한은 `FINISHED`가 아닌 것을 전부 센다(끝났다는 증거 없이
   slot을 재사용하지 않는다).
-- HPC YAML schema 7 (`configs/workflows/tower_vasp/{nurion,nurion_neb,hangang_slurm_neb}.yaml`):
+- HPC YAML schema 8 (`configs/workflows/tower_vasp/{nurion,nurion_neb,hangang_slurm_neb}.yaml`):
   `scheduler:`(kind, job name 규칙, `pbs.account` / `slurm.comment`·`submit_directory_roots`),
   `runtime:`(POTCAR 환경변수 + queue runtime 기본값), `queues.<q>`(자원 키 `nodes/cpus_per_node/
   ranks_per_node/cpus_per_rank/threads_per_rank/gres/exclusive/placement`, `submit_host`, 사용자
   한도, `runtime` override: Python·MPI launcher·`mpi_arguments`·VASP 실행파일 환경변수·`shell_prelude`),
   `controller:`(같은 자원 키 + queue_priority/lease), `worker.queue_plan`(queue별 campaign 상한),
   `neb_runtime.resources_by_queue`(enabled queue마다 NCORE/KPAR, 선택 `single_structure` override는
-  endpoint 완화·force validation처럼 구조 하나가 allocation 전체 rank를 쓰는 task에만 적용). schema 5·6은
-  거부한다.
+  endpoint 완화·force validation처럼 구조 하나가 allocation 전체 rank를 쓰는 task에만 적용),
+  `worker.progress_stall_timeout_s`(schema 8: 계산 directory 아래 파일 mtime이 이 시간 동안 새로워지지
+  않으면 runner가 process group을 끊고 `VaspProgressStalled`(TimeoutError 하위)를 내며, worker는 이를
+  infrastructure 재시도로 분류한다 — 한강 GPU에서 VASP가 시작 직후 교착해 출력 없이 24 h를 점유한 사례의
+  대응). schema 5·6·7은 거부한다.
 - 한강은 CPU(`5thEx_cpu`, x86_64)·GPU(`5thEx`, aarch64) 파티션의 Python·VASP 빌드가 달라 queue마다
   runtime을 override한다. controller는 `5thEx_cpu` 1 rank job이며 두 파티션에 worker를 동시에
   분배한다(계산 노드에서는 두 파티션 모두 로컬 `sbatch`가 된다, 2026-11-02 probe). 로그인 노드에서는

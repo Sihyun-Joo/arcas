@@ -183,6 +183,7 @@ worker:
   minimum_remaining_walltime_s: 7200
   worker_walltime_reserve_s: 900
   task_timeout_s: 82800
+  progress_stall_timeout_s: 1800          # schema 8: 출력 정체 30 min → 교착으로 보고 infrastructure 재시도
   process_polling_interval_s: 10
   process_termination_grace_s: 30         # Slurm KillWait 30 s
   queue_state_shard_count: 64
@@ -382,8 +383,13 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
     (OUTCAR k-point 목록 중간에서 끊김, 7 rank 100% CPU spin·1 rank futex, GPU 0%, 1.5 h 무출력, stderr 비어 있음).
     worker에는 진행 정체 감지가 없고 `task_timeout_s`=82800이라 24 h를 낭비하므로 16:44 `scancel`.
     worker는 SIGTERM을 받아도 claim을 놓지 않으므로 lease(7200 s, 마지막 heartbeat 16:39) 만료 후 controller가
-    infrastructure 재시도로 되돌린다(예상 18:40). 후속 후보: worker에 YAML 키(예 `progress_stall_timeout_s`)로
-    OUTCAR/OSZICAR mtime 기반 정체 감지를 넣어 infrastructure 재시도로 분류.
+    infrastructure 재시도로 되돌린다(예상 18:40).
+  - 사용자 승인(17:00)으로 정체 감지 구현: HPC schema 8 = schema 7 + `worker.progress_stall_timeout_s`(정수,
+    polling < 값 < task_timeout). runner가 계산 directory(하위 포함) 최신 mtime을 polling마다 보고 그 시간 동안
+    새 출력이 없으면 process group을 끊고 `VaspProgressStalled`(TimeoutError 하위)를 낸다. static worker는
+    `vasp_stall`/infrastructure/retryable, native stage는 기존 TimeoutError→infrastructure 경로를 탄다.
+    실행 중인 v3a/v3b는 bundle의 옛 코드(schema 7)를 계속 쓴다. 같은 결정에서 Ag는 endpoint 검증 fmax 0.05로
+    새 campaign(v3c)을 만들기로 했다.
   - 밴드 단계 첫 실행 확인: IDPP는 worker 안에서 inline(Pd 29 step, Au 84 step, 0.1 eV/Å 수렴), VTST ordinary는
     IMAGES=8·KPAR=1·NCORE=1·1 rank/image로 GPU에서 정상 진행(첫 ionic step 125–280 s/image).
   - controller가 worker 종료 뒤 새 worker(1206779, 1206800)를 자동 제출함을 확인(GPU 5 job 상한 유지).

@@ -1268,6 +1268,9 @@ def _run_task(
             stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
             stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
             progress_callback=observe_endpoint,
+            progress_stall_timeout_s=float(
+                config.hpc.worker["progress_stall_timeout_s"]
+            ),
         )
         observe_endpoint(terminal=True)
         if process.return_code != 0:
@@ -1417,6 +1420,9 @@ def _run_task(
                     config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=lambda: queue.heartbeat(reference, worker_id),
+                progress_stall_timeout_s=float(
+                    config.hpc.worker["progress_stall_timeout_s"]
+                ),
             )
             if process.return_code != 0:
                 raise RuntimeError("matched force evaluation failed")
@@ -1678,6 +1684,7 @@ def _run_task(
         stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
         stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
         progress_callback=observe,
+        progress_stall_timeout_s=float(config.hpc.worker["progress_stall_timeout_s"]),
     )
     if process.return_code != 0:
         raise RuntimeError(f"native band exit code {process.return_code}")

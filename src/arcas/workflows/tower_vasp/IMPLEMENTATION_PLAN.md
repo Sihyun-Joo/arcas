@@ -94,7 +94,7 @@ Python bytecode가 생기는 문제로 VASP 실행 전에 중단됐고, v3 bundl
   뿐, 실행 정본이 아닙니다.
 - controller walltime은 12시간입니다. worker는 `norm_skl`, `flat`, `normal`에서 24시간,
   `long`에서 72시간이며 long도 공용 task queue를 소비합니다.
-- task 하나의 VASP 실행 제한은 6시간(`task_timeout_s: 21600`)입니다. 다만 PBS 종료 전에
+- task 하나의 VASP 실행 제한은 6시간(`task_timeout_s: 21600`)입니다. 출력이 `progress_stall_timeout_s`(30 min) 동안 멈추면 교착으로 보고 infrastructure 재시도로 끊습니다. 다만 PBS 종료 전에
   worker가 확실히 정리할 수 있도록 실제 제한은
   `min(6시간, worker deadline - 900초)`입니다.
 - worker는 남은 walltime이 2시간 미만이면 새 task를 claim하지 않습니다. 이미 claim한 task는

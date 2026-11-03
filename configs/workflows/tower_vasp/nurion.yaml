@@ -1,9 +1,9 @@
-# 누리온(KISTI Nurion, PBS) runtime 정책 — schema 7 (2026-11-03, 값은 schema 5와 동일).
+# 누리온(KISTI Nurion, PBS) runtime 정책 — schema 8 (2026-11-03, schema 7 + worker.progress_stall_timeout_s).
 # 누리온 login02에서 qstat -Qf로 다시 확인한 PBS 정책 snapshot(2026-08-14)입니다.
 # 키 뜻: nodes(PBS select), cpus_per_node(ncpus), ranks_per_node(mpiprocs), threads_per_rank(ompthreads),
 #        placement(place). gres/exclusive/submit_host는 Slurm용이며 PBS에서는 null/false다.
 # runtime: 절의 값이 모든 queue의 기본 실행 환경이고, queue마다 runtime: 으로 덮어쓸 수 있다.
-schema_version: 7
+schema_version: 8
 site: nurion
 policy_snapshot_date: 2026-08-14
 scheduler:
@@ -67,6 +67,7 @@ worker:
   minimum_remaining_walltime_s: 7200
   worker_walltime_reserve_s: 900
   task_timeout_s: 21600
+  progress_stall_timeout_s: 1800        # 계산 directory 출력이 30 min 멈추면 교착으로 보고 infrastructure 재시도
   process_polling_interval_s: 10
   process_termination_grace_s: 10
   queue_state_shard_count: 64

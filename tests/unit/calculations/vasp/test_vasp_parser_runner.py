@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
-from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
+from arcas.calculations.vasp.vasp_runner import (
+    VaspProgressStalled,
+    run_vasp_single_point,
+)
 
 
 def _write_static_output(directory, *, converged: bool = True) -> None:
@@ -99,6 +102,65 @@ def test_runner_timeout_stops_process(tmp_path) -> None:
             stdout_maximum_bytes=1024,
             stdout_head_bytes=128,
             stdout_tail_bytes=128,
+        )
+
+
+def test_runner_stall_detection_stops_silent_process(tmp_path) -> None:
+    """살아 있지만 출력이 멈춘 process(GPU/MPI 교착)는 stall timeout으로 끊고 TimeoutError 계열로 구분한다."""
+
+    with pytest.raises(VaspProgressStalled, match="no output"):
+        run_vasp_single_point(
+            [sys.executable, "-c", "import time; time.sleep(5)"],
+            tmp_path,
+            timeout_s=10.0,
+            poll_interval_s=0.02,
+            termination_grace_s=0.05,
+            stdout_maximum_bytes=1024,
+            stdout_head_bytes=128,
+            stdout_tail_bytes=128,
+            progress_stall_timeout_s=0.2,
+        )
+    assert issubclass(VaspProgressStalled, TimeoutError)
+
+
+def test_runner_stall_detection_counts_nested_output_as_progress(tmp_path) -> None:
+    """image 하위 directory에 계속 쓰는 process(NEB)는 stall timeout보다 오래 돌아도 끊지 않는다."""
+
+    (tmp_path / "01").mkdir()
+    code = (
+        "import time, pathlib\n"
+        "target = pathlib.Path('01/OSZICAR')\n"
+        "for step in range(12):\n"
+        "    target.write_text(str(step))\n"
+        "    time.sleep(0.1)\n"
+    )
+    result = run_vasp_single_point(
+        [sys.executable, "-c", code],
+        tmp_path,
+        timeout_s=10.0,
+        poll_interval_s=0.02,
+        termination_grace_s=0.05,
+        stdout_maximum_bytes=1024,
+        stdout_head_bytes=128,
+        stdout_tail_bytes=128,
+        progress_stall_timeout_s=0.5,
+    )
+    assert result.return_code == 0
+    assert result.walltime_s >= 1.0
+
+
+def test_runner_rejects_non_positive_stall_timeout(tmp_path) -> None:
+    with pytest.raises(ValueError, match="stall"):
+        run_vasp_single_point(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+            timeout_s=1.0,
+            poll_interval_s=0.01,
+            termination_grace_s=0.01,
+            stdout_maximum_bytes=1024,
+            stdout_head_bytes=128,
+            stdout_tail_bytes=128,
+            progress_stall_timeout_s=0.0,
         )
 
 

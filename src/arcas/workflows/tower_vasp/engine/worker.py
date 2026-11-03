@@ -16,7 +16,10 @@ from arcas.calculations.calculation_identifiers import make_run_id
 from arcas.calculations.vasp.vasp_inputs import write_vasp_single_point_inputs
 from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
 from arcas.calculations.vasp.vasp_results import VaspInputRecord
-from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
+from arcas.calculations.vasp.vasp_runner import (
+    VaspProgressStalled,
+    run_vasp_single_point,
+)
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import (
@@ -344,7 +347,18 @@ def _run_claimed_task(
                     config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=heartbeat_if_due,
+                progress_stall_timeout_s=float(
+                    config.hpc.worker["progress_stall_timeout_s"]
+                ),
             )
+        except VaspProgressStalled as exc:
+            # process는 살아 있었지만 출력이 멈춤(GPU/MPI 교착) — 계산 자체의 실패가 아니다.
+            raise TowerVaspWorkerError(
+                "vasp_stall",
+                "infrastructure",
+                True,
+                exc,
+            ) from exc
         except TimeoutError as exc:
             raise TowerVaspWorkerError(
                 "worker_walltime" if deadline_limited else "task_timeout",
