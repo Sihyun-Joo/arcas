@@ -171,7 +171,7 @@ CPU suite는 synthetic OUTCAR/가짜 POTCAR/주입 runner와 임시 queue를 사
 
 기존 CPU 통과와 별개로 운영·실출력 경계를 다시 확인하여 matched-static F/E0 불일치, source snapshot 검증 분기 누락, 마지막 endpoint frame 승격, walltime admission, 파생 출력 실패 전파와 YAML 단일 소유권 문제를 보완했다. 전체 CPU 검증은 627 passed / 1 explicit site-pilot skip이다.
 
-native_output_position_tolerance_A는 OUTCAR 출력 표현의 한계를 검사한다. 그 범위 안의 고정 원자 좌표만 정확한 입력 기준으로 복원하고 원문 native_positions와 OUTCAR hash를 보존한다. 움직이는 표면 원자·흡착종은 이 정규화로 고정하지 않는다. fixed_position_tolerance_A는 별도로 유지한다. 기존 실제 Pt slab에서 출력 좌표 차이 최대 4.738225537259666e-6 Å를 읽기 전용으로 확인했다.
+native_output_position_tolerance_A는 OUTCAR 출력 표현의 한계를 검사한다. 그 범위 안의 고정 원자 좌표만 정확한 입력 기준으로 복원하고 원문 native_positions와 OUTCAR hash를 보존한다. 움직이는 표면 원자·흡착종은 고정하지 않지만, 기준 구조(endpoint는 manifest 구조, band 단계는 seed image)에 대한 최소 이미지(MIC) 변위로 unwrap한다(2026-11-03). VASP는 CONTCAR/OUTCAR 좌표를 [0,1)로 wrap하므로, 이를 그대로 두면 IS와 FS에서 다르게 wrap된 mobile 표면 원자가 band 보간에서 셀을 가로질러 이동한다(한강 Cu/Au에서 +37 eV 밴드). MIC 변위가 validation.native_unwrap_maximum_displacement_A(반셀보다 작아야 함)를 넘으면 모호하므로 거부한다. fixed_position_tolerance_A는 별도로 유지한다. 또한 worker가 직접 끊은 attempt(정체·시간 초과 TimeoutError)의 예산 소비는 unknown이 아니라 observer가 기록한 step 수로 확정해, 재시도가 "consumption unknown"으로 막히지 않게 한다. 기존 실제 Pt slab에서 출력 좌표 차이 최대 4.738225537259666e-6 Å를 읽기 전용으로 확인했다.
 
 matched_energy_tolerance_eV는 같은 CI geometry의 raw-static F/E0를 각각 비교하는 초기 사용자 설정이며 기본 1e-4 eV가 site 정확도를 보장한다는 뜻은 아니다. native protocol EDIFF와 구분하며 실제 VTST pilot에서 확인해야 한다.
 

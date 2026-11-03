@@ -60,6 +60,7 @@ def _data():
         "raw_or_matched_static",
         1e-4,
         1e-5,
+        3.0,
     )
     geometry = GeometryConfig(3, 1e-8, 1e-8, 1e-8, 1e-8, "explicit")
     kwargs = dict(

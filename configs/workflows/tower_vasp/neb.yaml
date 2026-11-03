@@ -57,6 +57,9 @@ validation:
   matched_energy_tolerance_eV: 1.0e-4
   # OUTCAR TOTAL-FORCE 좌표 출력(소수점 5자리)의 반올림을 수용합니다.
   native_output_position_tolerance_A: 1.0e-5
+  # native 출력(wrap된 CONTCAR/OUTCAR 좌표)을 기준 구조 기준 최소 이미지로 되돌릴 때 허용하는
+  # mobile 원자 최대 변위. 반셀보다 작아야 하며, 그보다 크게 움직인 출력은 모호하므로 거부한다.
+  native_unwrap_maximum_displacement_A: 3.0
   minimum_pair_distance_fraction_of_covalent_sum: 0.50
   maximum_adjacent_mobile_displacement_A: 2.0
   energy_order_tolerance_eV: 1.0e-5

@@ -921,6 +921,7 @@ def test_native_campaign_roundtrip_override_resolves_once_without_changing_stati
         lambda doc: doc["validation"].update(raw_force_source="matched_static"),
         lambda doc: doc["validation"].update(matched_energy_tolerance_eV=float("nan")),
         lambda doc: doc["validation"].update(native_output_position_tolerance_A=0),
+        lambda doc: doc["validation"].update(native_unwrap_maximum_displacement_A=0),
     ],
 )
 def test_native_rejects_ignored_policy_and_invalid_matched_evidence_settings(
@@ -931,7 +932,7 @@ def test_native_rejects_ignored_policy_and_invalid_matched_evidence_settings(
 
     path = _neb_yaml(tmp_path, change)
     with pytest.raises((TypeError, ValueError)):
-        NebCampaign.from_yaml(path)
+        NebCampaign.from_yaml(path).band
 
 
 @pytest.mark.parametrize(

@@ -63,6 +63,45 @@ def test_native_fixed_wrap_is_normalized_but_raw_mobile_and_ef_are_unchanged(
     assert restored.e0_energy_eV == frame.e0_energy_eV
 
 
+@pytest.mark.parametrize("skew", [False, True])
+def test_native_mobile_wrap_is_unwrapped_to_the_reference_branch(
+    tmp_path, monkeypatch, skew
+):
+    """VASP가 wrap한 mobile 표면 원자는 기준 구조의 주기 표현으로 되돌리되 실제 변위는 남긴다."""
+    case, reference, frame, config = _native(tmp_path, monkeypatch, skew=skew)
+    mobile = np.flatnonzero(np.asarray(case["mobility_mask"], dtype=bool))
+    raw = np.array(frame.positions)
+    moved = raw.copy()
+    moved[mobile[0]] += [0.3, -0.2, 0.1]
+    raw[mobile[0]] = moved[mobile[0]] + reference.cell[0] - 2 * reference.cell[1]
+    source = replace(frame, positions=tuple(map(tuple, raw)))
+    restored = neb._native_frame(source, case, reference, config)
+    assert np.allclose(np.asarray(restored.positions), moved, atol=1e-9)
+    assert np.array_equal(restored.native_positions, raw)
+
+
+def test_native_mobile_motion_beyond_unwrap_limit_is_rejected(tmp_path, monkeypatch):
+    case, reference, frame, config = _native(tmp_path, monkeypatch)
+    mobile = np.flatnonzero(np.asarray(case["mobility_mask"], dtype=bool))
+    raw = np.array(frame.positions)
+    raw[mobile[0], 2] += config.neb.band.native_unwrap_maximum_displacement_A + 0.1
+    with pytest.raises(ValueError, match="native_unwrap_maximum_displacement_A"):
+        neb._native_frame(
+            replace(frame, positions=tuple(map(tuple, raw))), case, reference, config
+        )
+
+
+def test_native_unwrap_limit_must_be_unambiguous_for_the_cell(tmp_path, monkeypatch):
+    """허용 변위가 반셀 이상이면 최소 이미지가 모호하므로 좌표를 해석하지 않는다."""
+    case, reference, frame, config = _native(tmp_path, monkeypatch)
+    small = 2 * config.neb.band.native_unwrap_maximum_displacement_A - 0.5
+    reference.set_cell([[small, 0, 0], [0, small, 0], [0, 0, 12.0]], scale_atoms=False)
+    case["cell"] = reference.cell.array.tolist()
+    frame = replace(frame, cell=tuple(map(tuple, reference.cell.array)))
+    with pytest.raises(ValueError, match="half the shortest"):
+        neb._native_frame(frame, case, reference, config)
+
+
 @pytest.mark.parametrize("kind", ["real_motion", "nonperiodic_shift"])
 def test_native_fixed_alias_does_not_hide_invalid_motion(tmp_path, monkeypatch, kind):
     case, reference, frame, config = _native(tmp_path, monkeypatch, skew=True)

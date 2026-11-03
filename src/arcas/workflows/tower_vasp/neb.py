@@ -619,7 +619,15 @@ def _canonical(result, order):
 
 
 def _native_frame(frame, case, reference, config):
-    """주기적으로 같은 고정층 출력만 복원하고 native 원문과 mobile 경로는 보존한다."""
+    """native 출력 좌표를 기준 구조의 주기 표현으로 되돌린다.
+
+    고정 원자는 기준 좌표로 복원하고(출력 정밀도 안에서만), mobile 원자는 기준 좌표에
+    대한 최소 이미지(MIC) 변위만 남긴다. VASP는 CONTCAR/OUTCAR를 쓸 때 원자를 [0,1)로
+    wrap하므로, 이를 그대로 두면 IS와 FS에서 다르게 wrap된 표면 원자가 band 보간 때 셀을
+    가로질러 이동한다(한강 Cu/Au 2026-11-03). MIC 변위가
+    ``native_unwrap_maximum_displacement_A``를 넘으면 unwrap이 모호하므로 거부한다.
+    원문 좌표는 ``native_positions``에 그대로 남긴다.
+    """
     raw = np.asarray(
         frame.native_positions
         if frame.native_positions is not None
@@ -662,6 +670,24 @@ def _native_frame(frame, case, reference, config):
         )
     positions = raw.copy()
     positions[fixed] = reference.positions[fixed]
+    limit = float(config.neb.band.native_unwrap_maximum_displacement_A)
+    periodic_lengths = reference.cell.lengths()[np.asarray(reference.pbc, dtype=bool)]
+    if periodic_lengths.size and limit >= 0.5 * float(periodic_lengths.min()):
+        raise ValueError(
+            "native_unwrap_maximum_displacement_A must be below half the shortest "
+            "periodic cell vector for an unambiguous minimum image"
+        )
+    mobile_delta = _mic_displacement(
+        raw[mask],
+        reference.positions[mask],
+        cell=reference.cell.array,
+        pbc=reference.pbc,
+    )
+    if mobile_delta.size and np.linalg.norm(mobile_delta, axis=1).max() > limit:
+        raise ValueError(
+            "native output moved a mobile atom beyond native_unwrap_maximum_displacement_A"
+        )
+    positions[mask] = reference.positions[mask] + mobile_delta
     return replace(
         frame,
         positions=tuple(map(tuple, positions)),
@@ -1005,6 +1031,9 @@ def _run_task(
             "printed_positions_field": "native_positions",
             "raw_source": "OUTCAR linked by frame.outcar_sha256",
             "native_output_position_tolerance_A": band.native_output_position_tolerance_A,
+            "native_unwrap_maximum_displacement_A": (
+                band.native_unwrap_maximum_displacement_A
+            ),
             "strict_fixed_position_tolerance_A": band.fixed_tolerance_A,
             "mobile_positions": "unchanged",
         },
@@ -1900,15 +1929,25 @@ def run_neb_worker(
                 known = repository.budget(
                     reference.band_id, reference.stage_id, maximum=maximum
                 )["attempts"].get(reference.attempt_id)
-                consumed = (
-                    known["consumed"]
-                    if run_state["returned"]
-                    and run_state["return_code"] == 0
-                    and known is not None
-                    else None
-                    if run_state["launched"]
-                    else 0
+                terminated_by_worker = run_state["launched"] and isinstance(
+                    exc, TimeoutError
                 )
+                if run_state["returned"] and run_state["return_code"] == 0:
+                    consumed = known["consumed"] if known is not None else None
+                elif terminated_by_worker:
+                    # runner가 process group을 끝낸 뒤 올린 TimeoutError(정체·시간 초과)라
+                    # 더 이상 step이 쓰이지 않는다. observer가 polling마다 기록한 누적 step을
+                    # 확정값으로 쓴다(마지막 polling 뒤 완결된 step 최대 1개는 lease 복구의
+                    # 정확한 재계산이 올릴 수 있다). unknown으로 두면 재시도가 영구히 막힌다.
+                    consumed = (
+                        known["consumed"]
+                        if known is not None and known["consumed"] is not None
+                        else 0
+                    )
+                elif run_state["launched"]:
+                    consumed = None
+                else:
+                    consumed = 0
                 repository.charge(
                     reference.band_id,
                     reference.stage_id,
@@ -1916,7 +1955,14 @@ def run_neb_worker(
                     maximum=maximum,
                     consumed=consumed,
                     reason="native_attempt_interrupted_or_failed",
-                    evidence={"exception": type(exc).__name__},
+                    evidence={
+                        "exception": type(exc).__name__,
+                        **(
+                            {"consumption_source": "observed_native_steps"}
+                            if terminated_by_worker
+                            else {}
+                        ),
+                    },
                 )
             proof = cleanup_check(execution) if cleanup_check is not None else None
             verified_cleanup = (

@@ -4,7 +4,7 @@
 - 대상: 한강 `~/03_PACKAGE/01_ARCAS` (origin `github.com/Sihyun-Joo/arcas`, WSL 사본과 같은 저장소)
 - 조사 기준 Git commit: `cb22bc8` (= 현재 `main`. 2026-11-02에 `feat/neb-workflow-completion`을 fast-forward 승격·push)
 - 상태: **사용자 결정(2026-11-02)을 반영한 최종 계획. §10의 남은 확인 4건에 답하면 Phase 0부터 구현한다.**
-- 선행 계획서: 조사 기록은 `/scratch/r939a05/01_WORKSPACE/02_GEN/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/01_docs/01_plan_arcas_slurm_support(261102).md`, hull 조사는 `docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`. 이 문서가 두 계획을 합친 **구현 기준**이다.
+- 선행 계획서: 조사 기록은 `/scratch/r939a05/01_WORKSPACE/02_GEN_project/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/01_docs/01_plan_arcas_slurm_support(261102).md`, hull 조사는 `docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`. 이 문서가 두 계획을 합친 **구현 기준**이다.
 - 읽기 전용: 누리온 snapshot(`98_Resources/01_from_nurion`, `/appsdata/r939a05/02_GEN/nurion_r935a05_transfer_20261030/`), `~/04_DATABASE/`, `assets/models/sevennet/*.pth`, `assets/databases/**`.
 
 ## 0. 요약
@@ -38,7 +38,7 @@
 | A-2 | **디렉터리 구조: 공통 엔진 한 벌 + HPC별 디렉터리** (§3.1). 사용자 요청 "HPC에 따라 바꿔 끼움"을 YAML `site:`로 구현한다. 실측상 `for_nurion/` 3,780줄 중 scheduler 전용 줄은 약 110줄(3 %)이라 엔진 복제는 대원칙 [4] 중복 금지 위반 | **§10-1 재확인 대기.** 전체 복제를 고집하면 그대로 따르되 수정이 두 곳에 들어감을 기록 |
 | A-3 | controller는 `5thEx_cpu` 1 rank Slurm job. **worker는 CPU·GPU 두 queue에 동시 분배.** 기존 `worker.queue_plan`(queue별 `maximum_active_worker_jobs`)과 `maximum_queued_jobs_per_user`가 이미 queue별 한도를 지원하므로 분배 로직은 그대로 쓰고, queue별 runtime만 schema 7에서 추가 | 한도: CPU 5 = controller 1 + handoff 예비 1 + worker 3, GPU 5 = worker 5 |
 | A-4 | 모든 제출은 queue별 `submit_host`로 ssh hop (`5thEx_cpu`→`clogin01`, `5thEx`→`glogin01`). 로컬 `sbatch`는 쓰지 않는다. controller 자신의 handoff 재제출도 `clogin01` hop | 사용자 규칙 |
-| A-5 | campaign 저장: `/scratch/r939a05/01_WORKSPACE/02_GEN/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/05_runs/campaigns/<campaign_id>/` (purge는 사용자가 관리) | |
+| A-5 | campaign 저장: `/scratch/r939a05/01_WORKSPACE/02_GEN_project/01_NEB/01_Tower_vasp/01_arcas_update_for_slurm/05_runs/campaigns/<campaign_id>/` (purge는 사용자가 관리) | |
 | A-6 | provenance 열 이름 변경 + schema bump (§3.4) | |
 | A-7 | VASP·POTCAR는 **환경변수 이름**으로 지정(기존 `vasp_binary_environment_variables` 메커니즘 유지). queue마다 다른 이름(`VASP_GPU_STD` / `VASP_CPU_STD`) | |
 | A-8 | Pd·Cd NEB는 IDPP부터 재시작. 외부 band seed 등록은 후속 계획서 | |
@@ -397,6 +397,24 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   - 밴드 단계 첫 실행 확인: IDPP는 worker 안에서 inline(Pd 29 step, Au 84 step, 0.1 eV/Å 수렴), VTST ordinary는
     IMAGES=8·KPAR=1·NCORE=1·1 rank/image로 GPU에서 정상 진행(첫 ionic step 125–280 s/image).
   - controller가 worker 종료 뒤 새 worker(1206779, 1206800)를 자동 제출함을 확인(GPU 5 job 상한 유지).
+- 2026-11-03 22:30 (사용자 승인 후 수정):
+  - **wrap 결함**: VASP가 CONTCAR/OUTCAR 좌표를 [0,1)로 wrap하는데 `_native_frame`은 고정 원자만 기준 좌표로 되돌리고
+    mobile 표면 원자는 원문 그대로 두었다. IS/FS에서 다르게 wrap된 표면 원자(Cu 5개, Au 3개, 변위 = 격자벡터)를
+    `periodic_policy: explicit` 보간이 셀 건너편으로 끌고 가 image 1–8의 표면층이 흐트러졌다(Cu +37 eV, Au +10 eV;
+    `09_plots/preview/`). `periodic_branch_tolerance_A`는 인접 image 차이만 보므로 9등분된 점프를 잡지 못했다.
+    매니페스트 자체도 Pt(O_a raw 7.4 vs MIC 1.4 Å)·Ag(O_b 7.5 vs 1.8 Å)는 흡착종이 wrap돼 있어 누리온 v2a 설정에서도
+    같은 결과가 났을 것이다. 수정: `_native_frame`이 mobile 원자도 기준 구조(endpoint는 manifest, band는 seed image)
+    기준 MIC 변위로 unwrap(`validation.native_unwrap_maximum_displacement_A`, 반셀 미만 강제), 운영 campaign은
+    `periodic_policy: per_atom_mic`.
+  - **예산 결함**: worker가 직접 끊은 attempt(정체·시간 초과)의 소비를 unknown으로 기록해 재시도가
+    "consumption unknown"으로 영구히 막혔다(v3a Pt endpoint_final, v3c Ag ordinary). 수정: TimeoutError 계열로 끝난
+    attempt는 observer가 기록한 누적 step을 확정값으로 charge(`consumption_source: observed_native_steps`).
+  - 관측: GPU VASP 시작 직후 교착이 오늘 두 번(Pt endpoint node1837/1875, Ag NEB node1779/1783) — 노드 특정이 아니다.
+    정체 감지는 정상 작동(30 min 뒤 종료·infrastructure 재시도). 원인은 미상(NVHPC/OpenACC 빌드 의심).
+  - Cd ordinary는 300 step 한도까지 미수렴(image 1 힘 0.92 eV/Å, IS보다 1.5 eV 낮은 사실상 장벽 없는 절단).
+  - 21:59 사용자가 프로젝트 폴더를 `02_GEN` → `02_GEN_project`로 바꿔 v3a/v3b controller·worker가 절대경로
+    FileNotFoundError로 전부 종료(v3c는 이미 끝남). 프로젝트 설정·스크립트 29개 파일의 경로를 치환했고 옛 campaign은
+    기록으로 둔다. 재구성 campaign: v3d(Pt Pd Ag Cd Cu, endpoint fmax 0.05, per_atom_mic), v3e(Hg Au).
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 

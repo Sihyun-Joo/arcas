@@ -804,6 +804,51 @@ def test_printed_fixed_coordinates_keep_original_raw_positions_and_exact_constra
         )
 
 
+def test_band_stalled_before_any_step_is_retryable_with_zero_consumption(
+    tmp_path, monkeypatch
+):
+    """worker가 직접 끊은 정체(출력 없음)는 소비 0으로 확정되어 재시도가 막히지 않는다."""
+    from arcas.calculations.vasp.vasp_runner import VaspProgressStalled
+
+    root, config = _setup(tmp_path, monkeypatch)
+    launched = []
+
+    def stalled(command, directory, **kwargs):
+        directory = Path(directory)
+        if (directory / "POSCAR").is_file():
+            return _runner(command, directory, **kwargs)
+        launched.append(directory)
+        (directory / "vasp.stdout").write_text("")
+        raise VaspProgressStalled("VASP wrote no output for progress_stall_timeout_s=1")
+
+    outcome = neb.run_neb_worker(
+        root,
+        "w1",
+        config,
+        runner=stalled,
+        execution_provenance={
+            "scheduler_job_id": "job-1",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
+        cleanup_check=lambda execution: {
+            "scheduler_job_id": execution["scheduler_job_id"],
+            "ranks_gone": True,
+            "scope": neb.scheduler_for(config).mpi_cleanup_scope(),
+        },
+    )
+    assert launched and outcome["completed"] == 2
+    budget = BandRepository(root).budget("pt_ooh", "ordinary", maximum=20)
+    assert budget["blocked"] is False and budget["consumed"] == 0
+    attempt = next(iter(budget["attempts"].values()))
+    assert attempt["evidence"]["consumption_source"] == "observed_native_steps"
+    queue = neb.TowerVaspFileQueue(root, shard_count=64)
+    assert queue.counts()["failed"] == 0
+    state = queue.task_state("pt_ooh--ordinary")
+    assert state["status"] == "pending"
+    assert state["reference"]["infrastructure_retry_count"] == 1
+
+
 def test_whole_band_restart_keeps_checkpoint_coordinates_and_total_nsw(
     tmp_path, monkeypatch
 ):

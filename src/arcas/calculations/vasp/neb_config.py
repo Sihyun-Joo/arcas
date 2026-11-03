@@ -138,6 +138,7 @@ class BandConfig:
     raw_force_source: str
     matched_energy_tolerance_eV: float
     native_output_position_tolerance_A: float
+    native_unwrap_maximum_displacement_A: float
 
     def __post_init__(self) -> None:
         """모호하거나 무한한 campaign을 실행 전에 거부한다."""
@@ -164,6 +165,10 @@ class BandConfig:
         _positive(
             self.native_output_position_tolerance_A,
             "native_output_position_tolerance_A",
+        )
+        _positive(
+            self.native_unwrap_maximum_displacement_A,
+            "native_unwrap_maximum_displacement_A",
         )
         if self.raw_force_source != "raw_or_matched_static":
             raise ValueError("final_force_evidence must be raw_or_matched_static")
@@ -199,6 +204,9 @@ class BandConfig:
                 ],
                 "native_output_position_tolerance_A": validation[
                     "native_output_position_tolerance_A"
+                ],
+                "native_unwrap_maximum_displacement_A": validation[
+                    "native_unwrap_maximum_displacement_A"
                 ],
             }
         names = set(cls.__dataclass_fields__)
