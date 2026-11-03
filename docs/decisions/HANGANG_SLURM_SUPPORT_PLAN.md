@@ -390,6 +390,10 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
     `vasp_stall`/infrastructure/retryable, native stage는 기존 TimeoutError→infrastructure 경로를 탄다.
     실행 중인 v3a/v3b는 bundle의 옛 코드(schema 7)를 계속 쓴다. 같은 결정에서 Ag는 endpoint 검증 fmax 0.05로
     새 campaign(v3c)을 만들기로 했다.
+  - 구현 commit `0c6d41b`(858 passed × 2 env). v3c(Ag만, endpoints.fmax_eV_A 0.05, hpc `hangang_slurm_neb_prod_v4.yaml`
+    schema 8) 17:35 clogin에서 제출: controller 1207165(5thEx_cpu, Priority 대기). 5thEx_cpu는 이제 5 job(상한)이라
+    v3a/v3b의 추가 CPU worker 제출은 v3c controller가 돌기 전까지 거부된다(옛 코드는 거부를 unknown receipt로
+    남겨 그 campaign의 CPU slot 하나를 소모 — 영향은 bounded).
   - 밴드 단계 첫 실행 확인: IDPP는 worker 안에서 inline(Pd 29 step, Au 84 step, 0.1 eV/Å 수렴), VTST ordinary는
     IMAGES=8·KPAR=1·NCORE=1·1 rank/image로 GPU에서 정상 진행(첫 ionic step 125–280 s/image).
   - controller가 worker 종료 뒤 새 worker(1206779, 1206800)를 자동 제출함을 확인(GPU 5 job 상한 유지).
