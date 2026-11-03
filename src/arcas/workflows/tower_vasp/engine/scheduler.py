@@ -70,6 +70,15 @@ def make_job_record(
     }
 
 
+class SubmissionRejected(RuntimeError):
+    """scheduler가 제출 명령을 비정상 종료 코드로 거부해 job이 만들어지지 않은 경우.
+
+    응답 유실(job이 생겼는지 모르는 경우)과 구분하기 위한 예외다. controller는 이 경우 receipt를
+    ``rejected``로 남겨 band allocation으로 세지 않는다(한강 운영 v3a, 2026-11-03: 두 campaign의
+    controller가 같은 polling cycle에 제출해 사용자 한도 race로 거부된 receipt가 ``unknown``으로
+    남아 allocation 하나를 영구히 차지했다)."""
+
+
 @runtime_checkable
 class SchedulerAdapter(Protocol):
     """site 패키지가 구현하는 scheduler 계약.
@@ -302,6 +311,7 @@ __all__ = [
     "JOB_STATES",
     "PROVENANCE_ENVIRONMENT",
     "SchedulerAdapter",
+    "SubmissionRejected",
     "active_jobs",
     "entrypoint_command",
     "load_scheduler",

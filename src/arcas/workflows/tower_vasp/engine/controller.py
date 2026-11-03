@@ -27,6 +27,7 @@ from arcas.workflows.tower_vasp.engine.scheduler import (
     ACTIVE_STATES,
     FINISHED_STATE,
     SchedulerAdapter,
+    SubmissionRejected,
     scheduler_for,
 )
 from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
@@ -133,7 +134,9 @@ def _native_occupied(
     queue: TowerVaspFileQueue,
     worker_job_name: str,
 ) -> int:
-    """pending·unknown 제출과 아직 회수되지 않은 claim도 하나의 band allocation으로 센다."""
+    """pending·unknown 제출과 아직 회수되지 않은 claim도 하나의 band allocation으로 센다.
+
+    scheduler가 명시적으로 거부한 제출(``rejected``)은 job이 없으므로 세지 않는다."""
     occupied = {
         str(job["job_id"])
         for job in jobs
@@ -156,7 +159,7 @@ def _native_occupied(
         receipt = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(receipt, dict):
             raise ValueError("invalid native worker submission receipt")
-        if receipt.get("status") == "finished":
+        if receipt.get("status") in ("finished", "rejected"):
             continue
         job_id = receipt.get("scheduler_job_id")
         if not job_id:
@@ -203,6 +206,14 @@ def _submit_native_worker(
     write_atomic_yaml(path, receipt, replace_existing=False)
     try:
         job_id = scheduler.submit(runtime, script, submit_host=submit_host)
+    except SubmissionRejected as error:
+        # job이 만들어지지 않았으므로 allocation으로 세지 않는다(``_native_occupied``).
+        write_atomic_yaml(
+            path,
+            {**receipt, "status": "rejected", "reason": str(error)},
+            replace_existing=True,
+        )
+        raise
     except Exception:
         write_atomic_yaml(path, {**receipt, "status": "unknown"}, replace_existing=True)
         raise

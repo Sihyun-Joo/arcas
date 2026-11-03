@@ -150,6 +150,29 @@ def test_submission_drops_parent_allocation_variables(tmp_path, monkeypatch) -> 
     assert (tmp_path / "sbatch.count").read_text().strip() == "0"
 
 
+def test_local_sbatch_failure_is_a_rejection_but_ssh_failure_is_not(tmp_path):
+    """로컬 sbatch 비정상 종료는 job이 없다는 뜻(SubmissionRejected). ssh 경유 실패는 응답 유실로 둔다."""
+    from arcas.workflows.tower_vasp.engine.scheduler import SubmissionRejected
+
+    script = tmp_path / "job.sh"
+    script.write_text("#!/bin/sh\n")
+    failing = tmp_path / "sbatch"
+    failing.write_text(
+        "#!/bin/sh\necho 'sbatch: error: MaxSubmitJobsPerUser' >&2\nexit 1\n"
+    )
+    failing.chmod(0o755)
+    with pytest.raises(SubmissionRejected, match="MaxSubmitJobsPerUser"):
+        submit_slurm_job(failing, script)
+    failing_ssh = tmp_path / "ssh"
+    failing_ssh.write_text("#!/bin/sh\nexit 255\n")
+    failing_ssh.chmod(0o755)
+    with pytest.raises(RuntimeError) as error:
+        submit_slurm_job(
+            failing, script, submit_host="login", ssh_executable=failing_ssh
+        )
+    assert not isinstance(error.value, SubmissionRejected)
+
+
 def test_submit_host_uses_batch_mode_ssh_with_a_cd_to_the_script_directory(
     tmp_path,
 ) -> None:

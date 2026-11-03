@@ -64,6 +64,7 @@ from typing import Any, Mapping, Sequence
 
 from arcas.workflows.tower_vasp.engine.scheduler import (
     PROVENANCE_ENVIRONMENT,
+    SubmissionRejected,
     entrypoint_command,
     make_job_record,
     prepare_script_target,
@@ -344,7 +345,7 @@ def submit_slurm_job(
     두 경우 모두 cwd를 script 디렉터리로 옮기고(한강 제출 cwd 제한), 부모 allocation의 ``SLURM_*``
     환경변수는 넘기지 않는다(:func:`submission_environment`). ssh는 ``BatchMode=yes``라 암호를
     묻는 대신 즉시 실패하고, 그 실패는 ``RuntimeError``로 올라가 controller가 다음 polling에서
-    다시 판단한다.
+    다시 판단한다. 로컬 ``sbatch``가 비정상 종료하면 :class:`SubmissionRejected`다.
     """
 
     script = Path(script_path).expanduser().resolve()
@@ -385,9 +386,12 @@ def submit_slurm_job(
             command, check=False, capture_output=True, text=True, env=environment
         )
     if completed.returncode != 0:
-        raise RuntimeError(
-            f"sbatch failed ({completed.returncode}): {completed.stderr.strip()}"
-        )
+        message = f"sbatch failed ({completed.returncode}): {completed.stderr.strip()}"
+        if submit_host is None:
+            # 로컬 sbatch의 비정상 종료는 job이 만들어지지 않았다는 뜻이다. ssh 경유는 연결이
+            # 끊긴 뒤 원격 sbatch가 성공했을 수 있으므로 응답 유실로 둔다.
+            raise SubmissionRejected(message)
+        raise RuntimeError(message)
     return _parse_sbatch_job_id(completed.stdout)
 
 

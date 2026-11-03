@@ -449,3 +449,14 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   Cu는 누리온 accepted commit CONTCAR, Au는 누리온 마지막 CONTCAR를 `build_endpoint_from_contcar.py`로 seed 순서에
   되돌렸다(고정 원자 pin, 이동 원자 MIC). Ir·Ru는 seed 결함(IS에 O–O 결합 없음)으로 제외. 두 campaign 모두
   create-bundle 검증 통과(task 25·10).
+- 2026-11-03 13:30 v3a(controller 1205019)·v3b(1205020) clogin에서 submit-bundle. Slurm 추정(다음날 13:55)과 달리 14:58에
+  둘 다 `5thEx_cpu` cnode0791에서 시작. 첫 polling에서 드러난 엔진 결함 2개(두 campaign 모두 bundle 안의 옛 source로 돌므로
+  이번 campaign에는 적용되지 않고, 영향은 아래처럼 제한적이다):
+  1. `ready_count`가 owner 없는 band의 endpoint 2개를 worker 2개로 셌다 → v3b가 band 2개에 worker 4개 제출(GPU 3 + CPU 1),
+     v3a는 GPU 사용자 한도에 막혀 2개. 수정: band당 1개로 센다(`len(bands)`). 옛 코드의 낭비는 band당 최대 worker 1개가
+     빈손으로 즉시 종료하는 것이며, 그 worker가 대기열에 머무는 동안 다른 band의 제출이 늦어진다.
+  2. 두 controller가 같은 cycle에 제출해 사용자 한도 race로 거부된 sbatch가 `unknown` receipt로 남아 `_native_occupied`가
+     영구히 allocation으로 셌다(v3a worker-00003). 수정: 로컬 sbatch/qsub 비정상 종료는 `SubmissionRejected`로 올리고
+     receipt를 `rejected`(job 없음)로 남겨 세지 않는다. ssh 경유 실패는 응답 유실일 수 있어 `unknown` 유지. v3a는
+     `maximum_active_band_jobs` 8 중 1을 잃은 상태로 돈다(band 5개라 당장 영향 없음, receipt가 더 쌓이면 재검토).
+  테스트 849 passed × 2 env.

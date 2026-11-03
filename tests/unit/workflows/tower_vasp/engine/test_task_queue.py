@@ -816,7 +816,8 @@ def test_ready_count_excludes_tasks_of_a_band_with_an_active_owner(tmp_path):
     initial = _band_task("initial", stage="endpoint_initial")
     final = _band_task("final", stage="endpoint_final")
     queue.register([initial, final])
-    assert queue.ready_count() == 2
+    # 같은 band의 endpoint 2개는 worker 하나가 차례로 처리하므로 1로 센다.
+    assert queue.ready_count() == 1
     claimed = _band_claim(queue)
     assert claimed is not None
     # 다른 endpoint는 pending이지만 band owner가 활성이라 claim()도 거부한다.
@@ -825,6 +826,33 @@ def test_ready_count_excludes_tasks_of_a_band_with_an_active_owner(tmp_path):
     queue.accept(claimed, "worker", _receipt(claimed))
     assert queue.ready_count() == 1
     assert _band_claim(queue, worker="second") is not None
+
+
+def test_ready_count_counts_one_worker_per_unowned_band(tmp_path):
+    """owner 없는 band의 ready task가 둘(IS·FS endpoint)이어도 worker는 band당 하나만 필요하다."""
+    from dataclasses import replace
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    first = [
+        _band_task("a-initial", stage="endpoint_initial"),
+        _band_task("a-final", stage="endpoint_final"),
+    ]
+    second = [
+        replace(_band_task("b-initial", stage="endpoint_initial"), band_id="band-two"),
+        replace(_band_task("b-final", stage="endpoint_final"), band_id="band-two"),
+    ]
+    queue.register(first + second)
+    assert queue.ready_count() == 2
+    claimed = _band_claim(queue)
+    assert claimed is not None
+    # 한 band가 잡히면 남은 band 하나만 센다.
+    assert queue.ready_count() == 1
+    assert _band_claim(queue, worker="second") is not None
+    assert queue.ready_count() == 0
 
 
 def test_public_task_state_prioritizes_forward_overlap_and_rejects_wrong_task(tmp_path):

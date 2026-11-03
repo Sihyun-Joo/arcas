@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 import arcas.workflows.tower_vasp.engine.controller as tower_vasp_controller
@@ -259,6 +260,52 @@ def test_native_unknown_qsub_receipt_blocks_another_allocation(tmp_path):
             "native-worker",
         )
         == 1
+    )
+
+
+def test_native_rejected_submission_receipt_does_not_occupy_an_allocation(tmp_path):
+    """scheduler가 거부한 제출은 job이 없으므로 ``rejected``로 남고 allocation으로 세지 않는다."""
+    from arcas.workflows.tower_vasp.engine.controller import (
+        _native_occupied,
+        _submit_native_worker,
+    )
+    from arcas.workflows.tower_vasp.engine.scheduler import SubmissionRejected
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = TowerVaspFileQueue(campaign, shard_count=2)
+    script = campaign / "launchers/worker-1.pbs"
+    script.write_text("#!/bin/sh\n")
+
+    def rejected(*args, **kwargs):
+        raise SubmissionRejected("sbatch failed (1): MaxSubmitJobsPerUser")
+
+    with pytest.raises(SubmissionRejected):
+        _submit_native_worker(
+            campaign,
+            SimpleNamespace(submit=rejected),
+            {"qsub_executable": "/bin/true"},
+            script,
+            "worker-1",
+            "normal",
+        )
+    receipt = yaml.safe_load(
+        (campaign / "provenance/worker_submissions/worker-1.yaml").read_text()
+    )
+    assert receipt["status"] == "rejected"
+    assert "MaxSubmitJobsPerUser" in receipt["reason"]
+    assert (
+        _native_occupied(
+            campaign,
+            SimpleNamespace(),
+            {"qstat_executable": "/bin/true"},
+            (),
+            queue,
+            "native-worker",
+        )
+        == 0
     )
 
 

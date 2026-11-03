@@ -433,6 +433,11 @@ class TowerVaspFileQueue:
         ready task를 거부하므로 여기서도 세지 않는다. 세어 버리면 controller가 잡을 수 없는
         task를 위해 매 polling마다 worker를 추가 제출하고 그 worker는 즉시 빈손으로 끝난다
         (한강 pilot v4, 2026-11-03: GPU worker 4개가 그렇게 낭비됐다).
+
+        band는 worker 하나가 lock을 잡고 stage를 차례로 처리하므로, owner가 없는 band의 ready
+        task가 여럿(endpoint_initial·endpoint_final)이어도 worker는 하나만 필요하다. 반환값은
+        "worker가 필요한 band 수 + band 없는 ready task 수"다(한강 운영 v3b, 2026-11-03: band 2개에
+        worker 4개가 제출돼 GPU 사용자 한도를 낭비했다).
         """
         changed = True
         while changed:
@@ -460,6 +465,7 @@ class TowerVaspFileQueue:
                         os.replace(path, self._state_file("failed", reference.task_id))
                         changed = True
         count = 0
+        bands: set[str] = set()
         for path in self._iter_state_entries("pending"):
             try:
                 reference = self._reference(self._read_document(path))
@@ -467,10 +473,13 @@ class TowerVaspFileQueue:
                 continue
             if self.readiness(reference) != "ready":
                 continue
-            if reference.band_id and self._band_owner_active(reference.band_id):
+            if not reference.band_id:
+                count += 1
                 continue
-            count += 1
-        return count
+            if self._band_owner_active(reference.band_id):
+                continue
+            bands.add(reference.band_id)
+        return count + len(bands)
 
     def _band_owner_active(self, band_id: str) -> bool:
         """band owner가 활성이고 그 task가 아직 terminal이 아니면 True (``claim()``과 같은 규칙)."""

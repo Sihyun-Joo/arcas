@@ -32,6 +32,7 @@ from typing import Any, Mapping, Sequence
 
 from arcas.workflows.tower_vasp.engine.scheduler import (
     PROVENANCE_ENVIRONMENT,
+    SubmissionRejected,
     entrypoint_command,
     make_job_record,
     prepare_script_target,
@@ -225,7 +226,8 @@ def submit_pbs_job(qsub_executable: str | Path, script_path: str | Path) -> str:
         text=True,
     )
     if completed.returncode != 0:
-        raise RuntimeError(f"qsub failed: {completed.stderr.strip()}")
+        # 비정상 종료 = job이 만들어지지 않았다(응답 유실과 구분).
+        raise SubmissionRejected(f"qsub failed: {completed.stderr.strip()}")
     job_id = (
         completed.stdout.strip().splitlines()[0] if completed.stdout.strip() else ""
     )
