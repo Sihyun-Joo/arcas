@@ -417,6 +417,9 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
     기록으로 둔다. 재구성 campaign: v3d(Pt Pd Ag Cd Cu, endpoint fmax 0.05, per_atom_mic), v3e(Hg Au).
   - 수정 commit `a22198f`(864 passed × 2 env). 23:00 clogin에서 제출: v3d controller 1208668, v3e controller 1208669,
     CPU NCORE probe 재제출 1208657(모두 5thEx_cpu Priority 대기).
+  - 23:40 사용자 지시: 내 job은 GPU 최대 3노드·CPU 최대 3노드(나머지 슬롯은 사용자 용도). v3d/v3e·probe 취소, 7원소를
+    campaign 하나(v3f: warm-start endpoint 0.03, per_atom_mic, unwrap)로 묶어 hpc `prod_v5`(GPU worker 1×2노드, CPU worker
+    1×1노드, controller 공유 노드, maximum_active_band_jobs 2)로 재제출. Ir/Ru는 IS seed(O–O 이미 절단)를 다시 만들어야 한다.
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 
