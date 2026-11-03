@@ -436,7 +436,7 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   probe로, CPU queue로의 dispatch는 v4로 확인됐다. 운영 campaign 첫 회에서 CPU worker 실행을 확인한다.
 - 2026-11-03 운영 endpoint probe(`07_tests/05_production_endpoint_probe`, Pt IS pin 57원자, k 5×5×1, 운영 protocol):
   GPU 2노드×4 rank·KPAR=1(운영 YAML 그대로)에서 **`CUDA_ERROR_ILLEGAL_ADDRESS` 재현**(34 s). 8 rank·KPAR=2는 정상
-  (1 step 159 s, pin 구조라 바로 수렴). → 작은 계만의 문제가 아니라 GPU 빌드가 구조 하나를 8 rank에 band 분산하면
+  (1 step 159 s, pin 구조라 바로 수렴), 4 rank·KPAR=1도 정상이지만 809 s로 5배 느리다. → 작은 계만의 문제가 아니라 GPU 빌드가 구조 하나를 8 rank에 band 분산하면
   죽는 것이며, band 단계(image당 1 rank, KPAR=1)와 endpoint 단계(구조 하나가 8 rank)의 요구가 다르다. 그래서
   §9에 미뤘던 stage별 자원 지정을 최소 형태로 구현했다: `neb_runtime.resources_by_queue.<q>.single_structure`
   (선택 mapping, 기본값 위에 덮어씀)를 endpoint 완화·force validation task(`SINGLE_STRUCTURE_TASK_KINDS`)에만
