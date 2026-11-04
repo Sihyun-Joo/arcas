@@ -435,6 +435,11 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
     `native_unwrap_maximum_displacement_A`(3.0)를 넘겨 Pd·Cd ordinary가 terminal 실패(13:28, 13:40). `_native_result`가
     이미지별 입력 구조에서 출발해 step마다 직전 복원 좌표를 기준으로 삼도록 수정(851 unit passed × 2 env). v3f는 band를
     하나도 완성할 수 없으므로 취소하고, 검증 통과 후 v3g(prod_v6, Hg 제외 권고)로 재제출한다.
+  - 14:12 probe 1211847(node1799/1803) 결과: 모듈 없이는 NCCL이 `NET/Plugin: Could not find libnccl-net.so` → `Using network
+    Socket`(bond0 관리망)이고, `module load aws-ofi-nccl`이면 `NET/OFI Initializing aws-ofi-nccl 1.20.0`(libfabric 2.3)으로
+    붙는다. 두 실행 모두 1 step은 정상 종료(교착은 간헐적이라 1회로 재현 여부는 못 본다). 패키지 `hangang_slurm_neb.yaml`
+    5thEx prelude에도 같은 줄을 넣었다. 13:50 v3f 취소, 14:15 v3g(6원소, Hg 제외, fa3a855 + prod_v6) clogin에서 submit-bundle
+    → controller 1212046(5thEx_cpu Priority 대기).
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 
