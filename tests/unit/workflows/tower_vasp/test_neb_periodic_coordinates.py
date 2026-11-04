@@ -7,6 +7,7 @@ import pytest
 from ase.io import read
 
 import arcas.workflows.tower_vasp.neb as neb
+from arcas.calculations.vasp.neb_results import BandFrame, StageResult
 from arcas.calculations.vasp.vasp_results import IonicFrame
 from tests.unit.workflows.tower_vasp.test_neb import _setup
 
@@ -164,3 +165,42 @@ def test_native_case_pbc_mismatch_is_rejected_before_coordinate_equivalence(
     case["pbc"] = [False, True, False]
     with pytest.raises(ValueError, match="PBC"):
         neb._native_frame(frame, case, reference, config)
+
+
+def test_native_result_unwraps_each_image_from_its_input_and_previous_step(
+    tmp_path, monkeypatch
+):
+    """경로를 따라 IS에서 한도 넘게 떨어진 이미지도, 자기 입력 구조와 직전 step 기준으로는 작은 변위다."""
+    case, reference, frame, config = _native(tmp_path, monkeypatch)
+    mobile = np.flatnonzero(np.asarray(case["mobility_mask"], dtype=bool))
+    limit = config.neb.band.native_unwrap_maximum_displacement_A
+    references = []
+    for k in range(4):
+        atoms = reference.copy()
+        positions = atoms.positions.copy()
+        positions[mobile[0], 0] += k * 0.6 * limit  # 마지막 이미지는 IS에서 1.8×한도
+        atoms.set_positions(positions, apply_constraint=False)
+        references.append(atoms)
+
+    def band_frame(step):
+        images = []
+        for atoms in references:
+            raw = atoms.positions.copy()
+            raw[mobile[0], 1] += (
+                step * 0.4 * limit
+            )  # 입력 대비 누적 1.2×한도, step당 0.4×한도
+            raw[mobile[1]] += reference.cell[0]  # VASP wrap
+            images.append(replace(frame, step=step, positions=tuple(map(tuple, raw))))
+        return BandFrame(step, tuple(images), ("a" * 64, "b" * 64))
+
+    frames = tuple(band_frame(step) for step in (1, 2, 3))
+    result = StageResult(frames[-1], True, True, False, 3, None, None, (), (), frames)
+    value = neb._native_result(result, case, references, config)
+    for step, out in zip((1, 2, 3), value.frames, strict=True):
+        for atoms, image in zip(references, out.images, strict=True):
+            expected = atoms.positions.copy()
+            expected[mobile[0], 1] += step * 0.4 * limit
+            assert np.allclose(np.asarray(image.positions), expected, atol=1e-9)
+    assert value.frame == value.frames[-1]
+    with pytest.raises(ValueError, match="reference count"):
+        neb._native_result(result, case, references[:-1], config)

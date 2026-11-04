@@ -695,22 +695,36 @@ def _native_frame(frame, case, reference, config):
     )
 
 
-def _native_result(result, case, reference, config):
-    """이동 원자의 실제 평가를 유지하면서 전체 band의 고정 좌표에 같은 복원 정책을 적용한다."""
+def _native_result(result, case, references, config):
+    """이미지별 입력 구조에서 출발해, ionic step 순서대로 직전 복원 좌표를 기준으로 unwrap한다.
+
+    band 이미지는 반응 경로를 따라 서로 수 Å 떨어져 있어(OOH 절단에서 O는 IS 대비 3–4 Å
+    이동) IS 하나를 기준으로 삼으면 정상 출력도 ``native_unwrap_maximum_displacement_A``를
+    넘는다(한강 Pd ordinary 2026-11-04). 이미지마다 자기 입력 구조를 첫 기준으로 쓰고 step마다
+    직전 step의 복원 좌표로 기준을 옮기면 비교 대상은 한 ionic step의 이동뿐이므로 한도가
+    충분하고, wrap 분기는 입력 이미지에서 끊기지 않고 이어진다. 고정 원자 복원과 E/F 보존은
+    ``_native_frame``과 같다.
+    """
+
+    first = result.frames[0] if result.frames else result.frame
+    if len(references) != len(first.images):
+        raise ValueError("native reference count differs from band image count")
+    current = [atoms.copy() for atoms in references]
 
     def normalize(frame):
-        return replace(
-            frame,
-            images=tuple(
-                _native_frame(image, case, reference, config) for image in frame.images
-            ),
-        )
+        images = []
+        for index, image in enumerate(frame.images):
+            restored = _native_frame(image, case, current[index], config)
+            current[index].set_positions(
+                np.asarray(restored.positions, dtype=float), apply_constraint=False
+            )
+            images.append(restored)
+        return replace(frame, images=tuple(images))
 
-    return replace(
-        result,
-        frame=normalize(result.frame),
-        frames=tuple(normalize(frame) for frame in result.frames),
+    frames = tuple(
+        normalize(frame) for frame in sorted(result.frames, key=lambda row: row.step)
     )
+    return replace(result, frame=normalize(result.frame), frames=frames)
 
 
 def _atoms(case, frame, reference):
@@ -1603,7 +1617,7 @@ def _run_task(
         value = _native_result(
             _canonical(value, inputs.record.poscar_to_arcas_atom_index),
             case,
-            initial,
+            images,  # 이미지별 입력 구조(native/XX/POSCAR에 쓴 band)
             config,
         )
         fresh = [frame for frame in value.frames if frame.step not in seen]

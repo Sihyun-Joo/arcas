@@ -420,6 +420,21 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   - 23:40 사용자 지시: 내 job은 GPU 최대 3노드·CPU 최대 3노드(나머지 슬롯은 사용자 용도). v3d/v3e·probe 취소, 7원소를
     campaign 하나(v3f: warm-start endpoint 0.03, per_atom_mic, unwrap)로 묶어 hpc `prod_v5`(GPU worker 1×2노드, CPU worker
     1×1노드, controller 공유 노드, maximum_active_band_jobs 2)로 재제출. Ir/Ru는 IS seed(O–O 이미 절단)를 다시 만들어야 한다.
+- 2026-11-04 v3f 관찰(controller 1208889, 08:53 시작)
+  - warm-start endpoint는 예상대로 1–7 step에 끝났다(Pd·Au·Cd·Ag IS/FS 8개). Hg FS는 attempt 1이 37 step에서 GPU 교착
+    (stall 감지가 30 min 뒤 종료, 예산 38 step 차감, checkpoint 30에서 재개 확인), attempt 2는 25 step부터 원자 변위 0.6 Å인데
+    에너지 −88→−638 eV·힘 156 eV/Å로 SCF가 무너진 뒤 다시 교착. v3b의 Hg IS도 100 step 이후 같은 식으로 발산했었다(fmax 45).
+    발산한 iteration 30 checkpoint가 commit되어 다음 warm-start 기준이 될 상황이라 receipt 파일을
+    `05_runs/campaigns/unary_ooh_neb_hangang_v3f_manual_backup/`로 옮겼다(commit은 보존). → checkpoint commit에 물리 건전성
+    검사가 없는 것은 ARCAS 결함으로 남긴다(미수정).
+  - GPU 교착은 하루 5회(Pt, Ag NEB, Hg×2, Ag IS; 노드 2쌍, 시작 시·실행 중 모두). 유력 원인: 5thEx prelude가
+    `aws-ofi-nccl` 모듈을 올리지 않아 2노드 NCCL이 Slingshot libfabric 대신 소켓으로 떨어진다(매뉴얼 03_vasp_usage의
+    미검증 항목). 검증 job `07_tests/06_gpu_nccl_ofi_probe/`(2노드 8 rank, 모듈 유/무, NCCL_DEBUG=INFO)와 hpc `prod_v6`
+    (prelude에 `module load aws-ofi-nccl`)를 준비했다.
+  - a22198f의 MIC unwrap이 band에서는 IS 하나를 기준으로 모든 이미지를 검사해 정상 출력(image 7–9는 O가 IS 대비 3.2–4.2 Å)도
+    `native_unwrap_maximum_displacement_A`(3.0)를 넘겨 Pd·Cd ordinary가 terminal 실패(13:28, 13:40). `_native_result`가
+    이미지별 입력 구조에서 출발해 step마다 직전 복원 좌표를 기준으로 삼도록 수정(851 unit passed × 2 env). v3f는 band를
+    하나도 완성할 수 없으므로 취소하고, 검증 통과 후 v3g(prod_v6, Hg 제외 권고)로 재제출한다.
 
 ## 12. 자체 검토 (2026-11-03, 사용자 요청: 대원칙·범위·버그 위험)
 
