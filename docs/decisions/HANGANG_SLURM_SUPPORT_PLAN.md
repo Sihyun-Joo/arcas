@@ -528,3 +528,10 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
      receipt를 `rejected`(job 없음)로 남겨 세지 않는다. ssh 경유 실패는 응답 유실일 수 있어 `unknown` 유지. v3a는
      `maximum_active_band_jobs` 8 중 1을 잃은 상태로 돈다(band 5개라 당장 영향 없음, receipt가 더 쌓이면 재검토).
   테스트 849 passed × 2 env.
+- 2026-11-04 17:15 v3g 취소·v3h 재제출. v3g GPU worker(1213253) `.err`에 `Unable to locate a modulefile for 'aws-ofi-nccl'`:
+  controller(5thEx_cpu, x86_64)의 `sbatch --export=ALL`이 clogin에서 상속한 x86_64 MODULEPATH를 GPU worker에 넘기고, 이 모듈은
+  `library.aarch64`에만 있다(06 probe는 glogin에서 제출해 통과했으므로 놓쳤다). 1노드 GPU 확인 job(1213290, 프로젝트
+  `07_tests/07_gpu_modulepath_check`)에서 `module use /apps/Modules/modulefiles/library.aarch64` 뒤 load가 상속 환경에서도
+  NCCL_NET="AWS Libfabric"·FI_CXI_*를 준다. `hangang_slurm_neb.yaml` 5thEx prelude에 그 줄을 추가(테스트 102 passed × 2 env).
+  일반화하면 controller와 worker의 architecture가 다를 때 사용자 환경(MODULEPATH·PATH)이 교차 상속되는 문제인데, launcher가
+  python·VASP를 절대경로로 쓰므로 모듈 경로만 YAML에서 바로잡는다. v3g는 Pd endpoint_final 1 step 뒤 취소돼 손실 없음.

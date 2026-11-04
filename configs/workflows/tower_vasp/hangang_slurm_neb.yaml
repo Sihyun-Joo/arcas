@@ -91,6 +91,9 @@ queues:
       - export OMP_NUM_THREADS=16
       # 2노드 이상 GPU job의 NCCL을 Slingshot libfabric으로(NCCL_NET="AWS Libfabric", NCCL_SOCKET_IFNAME=hsn0-3).
       # 없으면 NCCL이 관리망 소켓(bond0)으로 떨어져 간헐적 교착(2026-11-04 하루 5회, 07_tests/06 probe로 확인).
+      # controller(5thEx_cpu, x86_64)의 sbatch --export=ALL이 clogin의 x86_64 MODULEPATH를 GPU worker에 물려주므로
+      # aarch64 모듈 경로를 먼저 더한다(2026-11-04 v3g: 이 줄 없이는 `Unable to locate a modulefile`).
+      - module use /apps/Modules/modulefiles/library.aarch64
       - module load aws-ofi-nccl
   5thEx_cpu:
     enabled: true
