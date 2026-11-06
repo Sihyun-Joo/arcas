@@ -1,6 +1,7 @@
 """동기 frame, SCF·수렴 근거 및 부분 출력에 대한 CPU parser 검사."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +74,48 @@ def test_common_frames_and_separate_endpoint_provenance(tmp_path):
         (0.0, 0.0, 10.0),
     )
     assert result.frame.images[1].e0_energy_eV == pytest.approx(0.22)
+
+
+def test_hangang_au_outcar_final_step(tmp_path):
+    """한강 unary_Au_path01 ordinary image 01의 실제 최종 평가를 읽는다.
+
+    입력값/기능/반환값
+    ------------------
+    사용자 제공 OUTCAR의 313–322, 466421, 471303, 471348–351, 471421–480,
+    471488–492, 471571–589, 471605–618행을 발췌하고 줄 끝 공백만 제거했다.
+    원본 SHA-256: 631423fdd52bc593414c37ec6cac6e7a131ab7820d9577af3f3d6c897aa94378.
+    오류/주의
+    ---------
+    실제 moving image 하나만 있어 endpoint는 parser 호출용이다.
+    전체 8개 image의 밴드 수렴과 raw force를 입증하는 검사는 아니다.
+    """
+    fixture = (
+        Path(__file__).resolve().parents[3]
+        / "fixtures"
+        / "hangang_au_outcar_step86.txt"
+    )
+    image = tmp_path / "01"
+    image.mkdir()
+    (image / "OUTCAR").write_bytes(fixture.read_bytes())
+    (frame,) = read_frames(image, expected_natoms=57)
+    result = read_band(
+        tmp_path,
+        n_images_total=3,
+        expected_natoms=57,
+        endpoint_frames=(frame, frame),
+        endpoint_refs=("fixture-only-is", "fixture-only-fs"),
+        stage="ordinary",
+    )
+    assert result.frame.step == result.consumed_steps == 86
+    assert result.normal_termination and result.numerical_converged
+    assert result.residual_eV_A == 0.054868
+    assert result.residual_history == ((86, 0.054868),)
+    assert result.climber_index is None
+    moving = result.frame.images[1]
+    assert moving.free_energy_eV == -314.32578773
+    assert moving.e0_energy_eV == -314.28433715
+    assert moving.electronic_converged and moving.cell is not None
+    assert moving.force_source == "unknown"
 
 
 def test_band_residual_is_max_atom_not_rms(tmp_path):

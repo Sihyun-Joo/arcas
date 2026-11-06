@@ -535,4 +535,4 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   NCCL_NET="AWS Libfabric"·FI_CXI_*를 준다. `hangang_slurm_neb.yaml` 5thEx prelude에 그 줄을 추가(테스트 102 passed × 2 env).
   일반화하면 controller와 worker의 architecture가 다를 때 사용자 환경(MODULEPATH·PATH)이 교차 상속되는 문제인데, launcher가
   python·VASP를 절대경로로 쓰므로 모듈 경로만 YAML에서 바로잡는다. v3g는 Pd endpoint_final 1 step 뒤 취소돼 손실 없음.
-- 2026-11-06 VTST OUTCAR parser 수정: Au ordinary의 잔차 누락으로 CI가 차단된 원인을 바로잡음. 실제 힘 요약의 max atom과 moving TOTEN 기반 CI 추론(전체 밴드 최고점 검증 유지)을 반영한 commit: `3d01d3b3985d46045b41d5e084e405225281646f`. CAIMER multi 전체 테스트 875 passed, 2 skipped; 한강 Au 원본 OUTCAR 재판독은 별도 확인 대기.
+- 2026-11-06 VTST OUTCAR parser 수정: Au ordinary의 잔차 누락으로 CI가 차단된 원인을 바로잡음. 실제 힘 요약의 max atom과 moving TOTEN 기반 CI 추론(전체 밴드 최고점 검증 유지)을 반영한 commit: `3d01d3b3985d46045b41d5e084e405225281646f`. CAIMER multi 전체 테스트 875 passed, 2 skipped. 이후 사용자 제공 Au image 01 원본을 재판독해 ionic frame·잔차 이력 각 86개, 마지막 잔차 0.054868 eV/Å와 정상 수렴을 확인했다. 실제 최종 스텝 발췌를 회귀 fixture에 추가한 뒤 전체 테스트 876 passed, 2 skipped를 확인했으며, 전체 8-image 최대 잔차는 나머지 OUTCAR가 없어 아직 대조하지 않았다.
