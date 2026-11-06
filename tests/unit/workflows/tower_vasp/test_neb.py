@@ -166,7 +166,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
     return root, loaded
 
 
-def _outcar(atoms, energies, *, climber=None):
+def _outcar(atoms, energies):
     text = " vasp.6.4.3 CPU-fixture\n"
     for step, energy in enumerate(energies, 1):
         text += f"Iteration {step}( 1)\n direct lattice vectors reciprocal lattice vectors\n"
@@ -176,9 +176,7 @@ def _outcar(atoms, energies, *, climber=None):
         for position in atoms.positions:
             text += " ".join(map(str, [*position, 0, 0, 0])) + "\n"
         text += f"free energy TOTEN = {energy} eV\n energy without entropy= {energy} energy(sigma->0) = {energy + 0.01}\n"
-        text += "NEB: forces: max, RMS 0.01 0.005\n"
-    if climber is not None:
-        text += f"NEB: climbing image = {climber}\n"
+        text += " FORCES: max atom, RMS     0.010000    0.005000\n"
     return (
         text
         + "reached required accuracy - stopping structural energy minimisation\nGeneral timing and accounting informations for this job:\n"
@@ -202,19 +200,14 @@ def _runner(command, directory, **kwargs):
         )
         (directory / "OUTCAR").write_text(_outcar(atoms, [energy]))
     else:
-        climb = "LCLIMB = .TRUE." in (directory / "INCAR").read_text()
         for path in directory.glob("[0-9][0-9]/POSCAR"):
             index = int(path.parent.name)
             if index in {0, 2}:
                 continue
             (path.parent / "OUTCAR").write_text(
-                _outcar(
-                    read(path), [0.8, 0.9, 1.0, 1.1, 1.2], climber=1 if climb else None
-                )
+                _outcar(read(path), [0.8, 0.9, 1.0, 1.1, 1.2])
             )
-        (directory / "vasp.stdout").write_text(
-            "Iteration 5( 1)\nNEB: climbing image = 1\n" if climb else ""
-        )
+        (directory / "vasp.stdout").write_text("")
     kwargs["progress_callback"]()
     return VaspProcessResult(
         0,

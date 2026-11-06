@@ -1411,7 +1411,7 @@ def _run_task(
         result = _stage_result(parent["snapshot"])
         index = result.climber_index
         if index is None or not 0 < index < len(images) - 1:
-            raise ValueError("CI parent has no internal native climber")
+            raise ValueError("CI parent has no internal climber")
         matched = {}
         if parent["snapshot"]["check"]["needs_force_validation"]:
             record = write_endpoint(
@@ -1611,6 +1611,7 @@ def _run_task(
                 endpoint_refs=endpoint_refs,
                 force_source=force_source,
                 max_steps=inputs.remaining_steps,
+                stage=stage,
             )
         except (FileNotFoundError, ValueError):
             return None

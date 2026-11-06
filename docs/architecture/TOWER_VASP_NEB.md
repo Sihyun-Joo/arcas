@@ -153,6 +153,13 @@ OOH 예제 BondPolicy는 allowed_breaks: [[O_a,O_b]], required_bonds: [[O_b,H]],
 
 최종 CI 통과에는 정상 전자 수렴, 실제 native CI 수렴/잔차, 내부 최고점과 climbing image 대응, endpoint·TS mobile 물리 force, reaction identity, 원자 매핑·고정셀·기하/PBC 무결성, 같은 평가 frame과 일치하는 physics 출처가 필요하다. finite-search chemical potential-energy barrier이며 전위·용매·PCET activation free energy를 계산했다고 해석하지 않는다.
 
+## Native 수렴 근거
+
+- VTST 6.5.1 OUTCAR의 `FORCES: max atom, RMS`([chain.F, FORMAT 4693](https://github.com/henkelmangroup/vtstcode/blob/main/vtstcode6.5.1/chain.F#L379-L390))에서 첫 값을 읽습니다. NEB 투영 뒤 원자별 힘 벡터 크기의 최대값이며, 두 번째 값인 RMS, ML-Forces, tangent 진단값, 투영 전 raw force와 구분합니다.
+- 같은 ionic step에 모든 moving image의 잔차가 있을 때만 그중 최댓값을 band 잔차로 기록합니다. 마지막 공통 frame에 하나라도 빠지면 잔차는 `None`입니다. 정상 종료와 `reached required accuracy`가 있어도 잔차가 누락되거나 YAML의 stage `fmax`를 넘으면 `neb_residual_not_converged`로 승격을 거부합니다.
+- ARCAS의 band INCAR에는 `EFIRST`·`ELAST`가 없습니다. 이 조건의 [VTST 6.5.1 climber 선택](https://github.com/henkelmangroup/vtstcode/blob/main/vtstcode6.5.1/neb.F#L299-L327)을 따라, climbing 단계의 마지막 공통 frame에서 moving image의 출력 TOTEN이 가장 높은 첫 이미지를 선택합니다. 번호가 출력된 것이 아니므로 `native.evidence`에 `inferred_energy_rule`로 남깁니다. 같은 step에 `NEB: no climbing image found`가 있으면 번호를 추론하지 않습니다.
+- CI 검증에서는 별도로 endpoint를 포함한 **전체** 밴드에서 그 내부 이미지가 `energy_tie_eV` 이내의 최고점인지 확인합니다. 따라서 endpoint가 그 허용오차를 넘겨 더 높으면 CI 장벽으로 승격하지 않습니다. endpoint·TS raw force 및 반응·기하 검사는 그대로 적용합니다.
+
 ## CPU 검증과 실제 실행 경계
 
 CPU suite는 synthetic OUTCAR/가짜 POTCAR/주입 runner와 임시 queue를 사용하여 parser, stable atom order, raw-force fail-closed, surface mobility, 단계 전환, commit/fencing, budgets, 보고서 및 static/SevenNet 호환을 검사한다. 실제 POTCAR/VASP/VTST/MPI/PBS는 실행하지 않는다.
