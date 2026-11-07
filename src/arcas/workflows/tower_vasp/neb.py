@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import warnings
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Mapping
@@ -22,6 +23,7 @@ from arcas.adsorption.anomalies import check_reaction
 from arcas.calculations.neb.execution import relax_idpp
 from arcas.calculations.neb.validation import (
     _mic_displacement,
+    endpoint_mobile_displacement,
     prepare_band,
     validate_band,
 )
@@ -252,6 +254,22 @@ def prepare_neb(config_path, campaign_directory, *, hpc_config_path=None) -> Pat
             paths[state] = str(target.relative_to(root))
         mask = [i in mobile for i in range(n)]
         prepare_band(initial, final, config=config.neb.geometry(), mobility_mask=mask)
+        # FS의 흡착종이 절단 자리에서 멀리 가 있으면 밴드가 표면 이동까지 담아야 해 수렴하지 못한다
+        # (한강 v3h). 거부하지 않고 경고와 기록만 남겨 사용자가 FS 정의를 다시 보게 한다.
+        displacement = endpoint_mobile_displacement(
+            initial, final, mobility_mask=np.asarray(mask)
+        )
+        threshold = config.neb.band.endpoint_displacement_warning_A
+        moved_uid = uids[displacement["atom_index"]]
+        exceeds = threshold is not None and displacement["maximum_A"] > threshold
+        if exceeds:
+            warnings.warn(
+                f"{candidate}: IS→FS mobile displacement {displacement['maximum_A']:.2f} Å "
+                f"({moved_uid}) exceeds {threshold:.2f} Å; the band must also describe "
+                "surface migration and may not converge. Consider a local dissociated FS.",
+                UserWarning,
+                stacklevel=2,
+            )
         item = {
             "candidate_id": candidate,
             "material": material,
@@ -265,6 +283,12 @@ def prepare_neb(config_path, campaign_directory, *, hpc_config_path=None) -> Pat
             "mobility_mask": mask,
             "adsorbate_indices": sorted(ads),
             "surface_indices": sorted(surface),
+            "endpoint_displacement": {
+                "maximum_A": displacement["maximum_A"],
+                "atom_uid": moved_uid,
+                "warning_threshold_A": threshold,
+                "exceeds_threshold": exceeds,
+            },
             "geometry_identity": _hash(
                 {
                     "uids": uids,

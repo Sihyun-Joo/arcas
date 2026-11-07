@@ -133,6 +133,8 @@ candidates:
 
 OOH 예제 BondPolicy는 allowed_breaks: [[O_a,O_b]], required_bonds: [[O_b,H]], fragments: [[O_a],[O_b,H]]이다. FS의 의도된 O–O 절단을 raw anomaly라는 이유만으로 거부하지 않고, 원치 않는 결합·탈착·고정 원자 이동 등은 검사한다.
 
+FS는 결합 절단 직후의 **국소** 상태여야 한다. prepare는 IS→FS mobile 원자의 최소 이미지 변위를 재어 `inputs/neb_cases.yaml`의 `endpoint_displacement`(최대 변위, 원자 UID, 문턱, 초과 여부)에 기록하고, `validation.maximum_endpoint_mobile_displacement_A`(기본 2.5 Å)를 넘으면 `UserWarning`으로 경고한다(거부하지 않음). 한강 v3h(2026-11-08)에서 OH가 IS 자리에서 2.4–4.7 Å 떨어진 site로 간 FS(Ag·Cd·Pd·Cu)는 밴드가 절단과 표면 이동을 함께 담아야 해 300 step 안에 수렴하지 못했고, 1.9 Å인 Au만 86 step에 수렴했다. 이동 단계는 별도 밴드로 나눈다.
+
 ## Ordinary, CI와 재시작
 
 새 band의 DAG는 endpoint_initial/endpoint_final → ordinary → climbing → force_validation이다. CI를 끄면 ordinary에서 끝나며 결과는 ordinary path height로 표시한다. ordinary 이미지 최대 에너지를 검증된 saddle-point activation barrier라고 표시하지 않는다.

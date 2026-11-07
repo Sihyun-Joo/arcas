@@ -49,6 +49,7 @@ def _inputs(tmp_path):
         1e-4,
         1e-5,
         3.0,
+        2.5,
     )
     return protocol, root, snapshot, images, config
 

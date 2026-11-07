@@ -17,7 +17,9 @@ from arcas.storage.vasp_neb_repository import BandRepository
 from arcas.workflows.tower_vasp.configuration import load_campaign_tower_vasp_config
 
 
-def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
+def _setup(
+    tmp_path, monkeypatch, *, ci=True, surface=False, interval=1, validation=None
+):
     atoms = Atoms(
         "PtPtPtOOH",
         positions=[
@@ -81,6 +83,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
                     },
                 },
                 "outputs": {"trajectory_interval_steps": interval},
+                **({"validation": validation} if validation else {}),
             }
         )
     )
@@ -279,6 +282,34 @@ def test_ordinary_only_never_labels_ci_activation_barrier(tmp_path, monkeypatch)
             .to_pylist()
         }
     ) == [1, 3, 5]
+
+
+def test_prepare_records_endpoint_displacement_without_warning(tmp_path, monkeypatch):
+    # fixture의 FS는 O_b 1.7 Å, H 1.8 Å 이동: 기본 문턱 2.5 Å 아래라 경고 없이 기록만 남는다.
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        root, _ = _setup(tmp_path, monkeypatch)
+    case = yaml.safe_load((root / "inputs/neb_cases.yaml").read_text())["cases"][0]
+    record = case["endpoint_displacement"]
+    assert record["exceeds_threshold"] is False
+    assert record["warning_threshold_A"] == pytest.approx(2.5)
+    assert record["atom_uid"] == "h"
+    assert record["maximum_A"] == pytest.approx(np.hypot(3.6 - 1.8, 3.7 - 3.8))
+
+
+def test_prepare_warns_when_fs_adsorbate_migrates_far(tmp_path, monkeypatch):
+    # 문턱을 1.0 Å로 낮추면 같은 FS가 "표면 이동이 섞인 경로"로 경고된다. 준비는 거부되지 않는다.
+    with pytest.warns(UserWarning, match="exceeds 1.00 Å"):
+        root, _ = _setup(
+            tmp_path,
+            monkeypatch,
+            validation={"maximum_endpoint_mobile_displacement_A": 1.0},
+        )
+    case = yaml.safe_load((root / "inputs/neb_cases.yaml").read_text())["cases"][0]
+    assert case["endpoint_displacement"]["exceeds_threshold"] is True
+    assert case["endpoint_displacement"]["warning_threshold_A"] == pytest.approx(1.0)
 
 
 def test_surface_relaxation_pins_explicit_mask(tmp_path, monkeypatch):

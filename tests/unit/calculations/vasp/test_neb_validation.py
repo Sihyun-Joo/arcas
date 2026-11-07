@@ -61,6 +61,7 @@ def _data():
         1e-4,
         1e-5,
         3.0,
+        2.5,
     )
     geometry = GeometryConfig(3, 1e-8, 1e-8, 1e-8, 1e-8, "explicit")
     kwargs = dict(
