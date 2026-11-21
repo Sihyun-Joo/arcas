@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import json
-import platform
-import subprocess
-import tomllib
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -25,6 +21,7 @@ from arcas.calculations.execution import CalculationExecutor, resolve_mobility_m
 from arcas.calculations.neb.configuration import NEBConfig
 from arcas.calculations.neb.results import NEBResult
 from arcas.calculations.neb.validation import physics_signature, prepare_neb_inputs
+from arcas.config.provenance import describe_environment
 from arcas.properties.property_config import ReactionPathConfig
 from arcas.properties.reaction_path import ReactionPathSummary, analyze_reaction_path
 from arcas.storage.calculation_repository import CalculationRunRepository
@@ -103,92 +100,17 @@ def _source_run(path) -> Path:
     raise ValueError("resume_from must belong to a committed NEB run")
 
 
+#: NEB 실행 기록에 버전을 남기는 배포 이름. 계산기(SevenNet·D3)와 수치 기반 library다.
+_NEB_ENVIRONMENT_PACKAGES = ("ase", "sevenn", "torch", "torch-dftd", "numpy")
+
+
 def _environment() -> dict[str, Any]:
-    """실행 패키지와 실제 소스의 신원을 공통 workflow에서 기록한다.
+    """NEB 실행 패키지와 소스의 신원을 공통 출처 함수로 기록한다.
 
-    입력값
-    ------
-    없음. 호출된 ARCAS 모듈의 실제 위치와 설치 metadata를 사용한다.
-
-    기능
-    ----
-    library를 import하거나 모델을 열지 않고 버전과 Python 소스 SHA를 읽는다.
-    generic NEB는 dirty 개발본도 허용하므로, clean checkout만 허용하는 Tower
-    배포 정책을 호출하지 않고 Git commit과 clean 여부를 증거로 기록한다.
-
-    반환값
-    ------
-    versions, Python/platform, arcas_source_sha256, git mapping.
-    wheel 등 Git 근거가 없는 환경은 값을 만들지 않고 null과 사유를 반환한다.
-
-    오류
-    ----
-    소스·metadata 읽기 오류는 전파한다. Git 부재·명령 실패는 git의 사유로 남긴다.
-
-    주의
-    ----
-    Git dirty 여부는 산출물을 쓰는 것만으로 변할 수 있어 exact resume의 물리
-    동일성 문턱으로 쓰지 않는다. 소스 SHA와 유효 설정의 기존 검사는 유지한다.
+    기록 방식은 ``plots``와 공유하도록 :func:`arcas.config.provenance.describe_environment`
+    한 곳에 둔다. 이 이름은 기존 테스트의 monkeypatch 지점이므로 얇은 wrapper로 유지한다.
     """
-    versions = {}
-    for name in ("arcas", "ase", "sevenn", "torch", "torch-dftd", "numpy"):
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
-    package = Path(__file__).resolve().parents[1]
-    root = package.parents[1]
-    project = root / "pyproject.toml"
-    if versions["arcas"] is None and project.is_file():
-        with project.open("rb") as handle:
-            metadata = tomllib.load(handle).get("project", {})
-        if metadata.get("name") == "arcas":
-            versions["arcas"] = metadata.get("version")
-    digest = hashlib.sha256()
-    for path in sorted(package.rglob("*.py")):
-        digest.update(str(path.relative_to(package)).encode("utf-8"))
-        digest.update(path.read_bytes())
-    git = {
-        "commit": None,
-        "worktree_clean": None,
-        "repository": None,
-        "unavailable_reason": "ARCAS source has no Git checkout metadata",
-    }
-    if (root / ".git").exists() and project.is_file():
-        git["repository"] = str(root)
-        try:
-            commit = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=root,
-                capture_output=True,
-                check=True,
-                text=True,
-            ).stdout.strip()
-            if len(commit) not in (40, 64) or any(
-                c not in "0123456789abcdef" for c in commit
-            ):
-                raise ValueError("Git returned an invalid commit identity")
-            status = subprocess.run(
-                ["git", "status", "--porcelain", "--untracked-files=normal"],
-                cwd=root,
-                capture_output=True,
-                check=True,
-                text=True,
-            ).stdout
-            git.update(
-                commit=commit,
-                worktree_clean=not bool(status.strip()),
-                unavailable_reason=None,
-            )
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            git["unavailable_reason"] = type(exc).__name__ + ": " + str(exc)
-    return {
-        "versions": versions,
-        "python": platform.python_version(),
-        "platform": platform.platform(),
-        "arcas_source_sha256": digest.hexdigest(),
-        "git": git,
-    }
+    return describe_environment(_NEB_ENVIRONMENT_PACKAGES)
 
 
 def _plot_preflight(config: ReactionPathConfig) -> None:
@@ -311,7 +233,9 @@ def regenerate_neb_outputs(run_directory, *, analysis_config=None):
     directory = _source_run(run_directory)
     repository = NEBRunRepository(directory.parent.parent)
     manifest = repository.read_input_manifest(directory)
-    config = analysis_config or ReactionPathConfig(**manifest["analysis_config"])
+    config = analysis_config or ReactionPathConfig.from_dict(
+        manifest["analysis_config"]
+    )
     _plot_preflight(config)
     document = load_yaml_mapping(directory / "result.yaml")
     with repository.calculation_lock(manifest["calculation_id"]):

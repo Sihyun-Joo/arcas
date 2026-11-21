@@ -1,0 +1,37 @@
+# electrocatalysis 그림 전용 스타일. 글꼴·크기·저장 형식 같은 공통 값은 sheet.yaml이 정한다.
+# 색은 sheet.yaml의 Okabe–Ito 팔레트에서 골랐다(빨강–초록 대비를 쓰지 않음).
+schema_version: 1
+
+free_energy_diagram:
+  width: double                 # single(89 mm) | double(180 mm)
+  row_height_mm: 42.0           # 반응 한 행의 높이. HER이 없으면 2행이 된다
+  state_width_fraction: 0.62    # 인접 상태 간격 중 수평 자유에너지선이 차지하는 비율
+  state_line_width: 1.2
+  vertical_margin: 0.1           # y 범위 위아래 여백 비율. 상태선이 축 테두리에 겹치지 않게 한다
+  # 상태 사이 연결선은 barrier가 아니라 시각적 연결이므로 실선과 구분해 점선으로 그린다.
+  connector_line_width: 0.6
+  connector_line_style: ':'
+  zero_potential_color: '#2D2F2F'
+  equilibrium_potential_color: '#E69F00'
+  # 평형전위 경로에서 전위 결정 단계(PDS)를 화살표로 표시한다. barrier를 뜻하지 않는다.
+  pds_arrow_show: true
+  pds_arrow_color: '#D55E00'
+  pds_arrow_line_width: 0.9
+  pds_arrow_head_size: 6.0
+  show_zero_potential: true
+  show_equilibrium_potential: true
+  show_overpotential: true      # 패널 안에 η 값만 짧게 표시. PDS·U_L은 description과 CSV에 둔다
+  annotation_margin_fraction: 0.04
+  her_annotation_location: upper_left
+  oer_annotation_location: upper_left
+  orr_annotation_location: lower_left
+
+volcano:
+  width: single
+  height_mm: 62.0
+  line_points: 401              # 한계선을 그리는 descriptor 표본 수
+  descriptor_padding_eV: 0.4    # 점 범위 밖으로 한계선을 더 그리는 폭
+  line_color: '#2D2F2F'
+  point_color: '#0072B2'
+  label_points: true            # 점 옆에 촉매 이름 표시
+  label_offset_points: [3.0, 2.0]

@@ -1,0 +1,23 @@
+# DOS·pDOS·band structure 그림 전용 스타일. 공통 값은 sheet.yaml이 정한다.
+schema_version: 1
+
+dos:
+  width: single
+  height_mm: 55.0
+  energy_window_eV: [-6.0, 4.0]   # E − E_F 표시 범위
+  total_color: '#2D2F2F'
+  total_fill_alpha: 0.12          # 총 DOS 아래를 옅게 채워 투영 DOS 선과 구분한다
+  fermi_line_style: '--'          # E_F 기준선은 데이터가 아니므로 파선으로 구분
+  fermi_line_width: 0.6
+  spin_down_negative: true        # ISPIN=2이면 spin-down을 음수 방향으로 그린다
+
+band_structure:
+  width: single
+  height_mm: 70.0
+  energy_window_eV: [-6.0, 4.0]
+  band_color: '#4A557D'
+  spin_down_color: '#D55E00'      # spin-up과 구분되는 색약 친화 색
+  kpath_line_width: 0.4           # 고대칭점 세로선
+  fermi_line_style: '--'
+  fermi_line_width: 0.6
+  side_dos_width_ratio: 0.35      # 옆 DOS 패널 폭 / band 패널 폭

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -21,6 +22,9 @@ from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
 )
 from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+
+#: report 설정의 inch 값을 sheet의 mm로 바꾸는 단위 정의(1 inch = 25.4 mm).
+_MM_PER_INCH = 25.4
 
 
 
@@ -122,63 +126,48 @@ def _write_parity_plot(
     requested_axis_limits: tuple[float, float] | None = None,
     annotation_lines: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """label별 scatter·y=x·통계 각주를 같은 x/y 축 범위로 PNG 하나에 쓴다."""
+    """label별 scatter·y=x·통계 각주를 같은 x/y 축 범위로 PNG 하나에 쓴다.
 
-    import matplotlib
+    그림은 :func:`arcas.plots.parity.plot_parity`가 만들고, 이 함수는 축 범위와 저장 위치만
+    정한다. PNG 이름·DPI·크기는 report 설정(campaign YAML)을 그대로 따른다.
+    """
 
-    matplotlib.use("Agg")
-    from matplotlib import pyplot as plt
+    from arcas.plots.parity import plot_parity
+    from arcas.plots.sheet import save_sheet
 
-    values_x = np.asarray(x, dtype=float)
-    values_y = np.asarray(y, dtype=float)
-    label_array = np.asarray(labels, dtype=object)
-    if values_x.shape != values_y.shape or label_array.shape != values_x.shape:
-        raise ValueError("parity x/y/label arrays must have equal 1D shape")
     lower, upper = _resolved_axis_limits(
-        values_x,
-        values_y,
+        np.asarray(x, dtype=float),
+        np.asarray(y, dtype=float),
         minimum_span,
         config.axis_padding_fraction,
         requested_axis_limits,
     )
-    figure, axis = plt.subplots(
-        figsize=(config.figure_width_in, config.figure_height_in),
-        dpi=config.dpi,
+    sheet = plot_parity(
+        x,
+        y,
+        labels,
+        axis_limits=(lower, upper),
+        x_label=x_label,
+        y_label=y_label,
+        width_mm=config.figure_width_in * _MM_PER_INCH,
+        height_mm=config.figure_height_in * _MM_PER_INCH,
+        marker_area_pt2=config.marker_size_pt2,
+        marker_alpha=config.marker_alpha,
+        annotation_lines=annotation_lines,
+        title=title,
     )
-    for label in sorted(set(str(value) for value in labels)):
-        mask = label_array == label
-        axis.scatter(
-            values_x[mask],
-            values_y[mask],
-            s=config.marker_size_pt2,
-            alpha=config.marker_alpha,
-            label=label,
-        )
-    axis.plot([lower, upper], [lower, upper], color="black")
-    axis.set_xlim(lower, upper)
-    axis.set_ylim(lower, upper)
-    axis.set_aspect("equal", adjustable="box")
-    axis.set_xlabel(x_label)
-    axis.set_ylabel(y_label)
-    axis.set_title(title)
-    if annotation_lines:
-        from matplotlib.offsetbox import AnchoredText
-
-        # 축 좌표 숫자를 새 상수로 만들지 않고 matplotlib의 의미 기반 위치를 사용합니다.
-        axis.add_artist(
-            AnchoredText("\n".join(annotation_lines), loc="upper left", frameon=True)
-        )
-    if len(set(labels)) > 1:
-        # 통계 상자는 왼쪽 위에 고정되므로 범례를 반대편 아래에 두어 겹치지 않게 합니다.
-        axis.legend(loc="lower right")
-    figure.tight_layout()
-    figure.savefig(path)
-    plt.close(figure)
+    sheet = replace(
+        sheet,
+        config=replace(sheet.config, formats=("png",), raster_dpi=config.dpi),
+    )
+    # report 파일 목록과 checksum이 계약이므로 그림만 쓴다. 재현 자료는 pair 표와
+    # parity_plot_metadata.yaml이 이미 맡는다.
+    save_sheet(sheet, path.parent, path.stem, figure_only=True)
     return {
         "file": path.name,
         "axis_mode": "manual" if requested_axis_limits is not None else "automatic",
         "axis_limits": [lower, upper],
-        "scatter_input_n": int(values_x.size),
+        "scatter_input_n": int(np.asarray(x).size),
     }
 
 

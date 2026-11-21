@@ -1,0 +1,9 @@
+schema_version: 1
+
+electronic_structure:
+  # 고유값이 E_F보다 이 값 이상 높아야 비점유(전도대)로 본다. 같은 band가 E_F − 이 값 아래와
+  # E_F + 이 값 위에 모두 있으면 E_F를 가로지르는 것(금속)으로 보고 gap을 0으로 둔다.
+  fermi_tolerance_eV: 1.0e-4
+  # d-band center를 적분할 E − E_F 구간(eV). null이면 DOS 격자 전체를 쓴다.
+  # Hammer–Nørskov의 정의는 d band 전체의 1차 모멘트다.
+  band_center_window_eV: null

@@ -407,18 +407,13 @@ def test_parabolic_diagram_preserves_supplied_state_and_ts_heights(
 ):
     from matplotlib.figure import Figure
 
+    from arcas.plots.plot_config import ReactionPathPlotConfig
     from arcas.workflows.neb_run import plot_reaction_energy_diagram
 
     captured = []
     real_savefig = Figure.savefig
 
     def capture(figure, *args, **kwargs):
-        figure.canvas.draw()
-        renderer = figure.canvas.get_renderer()
-        title_box = figure.axes[0].title.get_window_extent(renderer)
-        for annotation in figure.axes[0].texts:
-            if annotation.get_text().startswith("TS "):
-                assert not title_box.overlaps(annotation.get_window_extent(renderer))
         captured.append(
             [
                 (line.get_xdata().copy(), line.get_ydata().copy())
@@ -429,6 +424,7 @@ def test_parabolic_diagram_preserves_supplied_state_and_ts_heights(
 
     monkeypatch.setattr(Figure, "savefig", capture)
     config = ReactionPathConfig.from_yaml()
+    points = ReactionPathPlotConfig.from_yaml().diagram_curve_points
     paths = plot_reaction_energy_diagram(
         [0.0, -0.4, 0.2],
         [0.7, 0.8],
@@ -436,8 +432,9 @@ def test_parabolic_diagram_preserves_supplied_state_and_ts_heights(
         output_prefix=tmp_path / "parabolic_ts",
         config=config,
     )
-    assert set(paths) == {"png", "svg"} and all(p.is_file() for p in paths.values())
-    curves = [y for x, y in captured[0] if len(x) == config.diagram_curve_points]
+    assert set(paths) == set(config.plot_formats)
+    assert all(p.is_file() for p in paths.values())
+    curves = [y for x, y in captured[0] if len(x) == points]
     assert len(curves) == 2
     assert curves[0][0] == pytest.approx(0.0)
     assert curves[0][-1] == pytest.approx(-0.4)

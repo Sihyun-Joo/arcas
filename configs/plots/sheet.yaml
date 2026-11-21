@@ -1,0 +1,64 @@
+# ARCAS 그림 공통 sheet 스타일.
+# 기준: MANUAL 02_Rules/01_Common/03_how_to_plot.md [5]–[7], [10]–[11]과
+#       plot-sheet skill assets/style.yaml(사용자의 다른 그림과 글씨·색을 통일하기 위해 같은 값을 씀).
+# 그림마다 따로 바꾸지 말고, 일회성 변경은 이 파일을 복사한 YAML을 SheetConfig.from_yaml()에 넘긴다.
+schema_version: 1
+
+font:
+  family: Arial
+  # 후보 경로. 있는 파일만 등록한다. 로컬 WSL은 Windows 글꼴, 서버는 ~/.fonts
+  # (MANUAL 01_User_Instruction/06_manual_sync.md 5절). 하나도 없으면 다른 글꼴로 바꾸지 않고 오류를 낸다.
+  files:
+    - /mnt/c/Windows/Fonts/arial.ttf
+    - /mnt/c/Windows/Fonts/arialbd.ttf
+    - /mnt/c/Windows/Fonts/ariali.ttf
+    - /mnt/c/Windows/Fonts/arialbi.ttf
+    - ~/.fonts/arial.ttf
+    - ~/.fonts/arialbd.ttf
+    - ~/.fonts/ariali.ttf
+    - ~/.fonts/arialbi.ttf
+  size_pt: 6.0                # 기본 글씨
+  label_pt: 6.5               # 축 이름
+  tick_pt: 6.0                # 눈금 숫자
+  legend_pt: 6.0              # 범례
+  panel_label_pt: 8.0         # a, b, c (굵게). sheet 안에서 모두 같은 크기
+
+ink_color: '#2D2F2F'          # 글자·축선 색
+
+sheet:
+  single_mm: 89               # 1단
+  double_mm: 180              # 2단
+  panel_aspect: 0.72          # 높이를 주지 않으면 패널 높이 = 패널 너비 × 이 값
+
+axes:
+  spine_width: 0.6
+  tick_length: 2.5
+  minor_tick_length: 1.5
+  tick_pad: 2.0
+  label_pad: 2.0
+
+lines:
+  width: 0.9
+  marker: o                   # MANUAL [7]: 데이터 점은 동그라미로 통일
+  marker_size: 2.4
+  band_alpha: 0.25
+
+colors:
+  primary: '#4A557D'          # 단일 계열 기본색 (SCALAR 논문 그림과 같음)
+  # 색약 친화 범주형 팔레트(Okabe–Ito). 같은 대상에는 모든 그림에서 같은 색을 고정해 쓴다.
+  categorical: ['#0072B2', '#E69F00', '#009E73', '#D55E00', '#CC79A7', '#56B4E9', '#F0E442', '#000000']
+  sequential_cmap: viridis
+
+legend:
+  frameon: false
+  handle_length: 1.6
+  border_pad: 0.0
+
+panel_label:
+  # 패널 기호 위치(축 좌표). 축 바깥 왼쪽 위에 두어 데이터를 가리지 않게 한다.
+  offset: [-0.16, 1.02]
+
+output:
+  formats: [png, pdf, svg]    # png는 raster, pdf·svg는 글꼴을 포함한 벡터
+  dpi: 600
+  pad_inches: 0.04

@@ -1,0 +1,17 @@
+# Versions verified in /tmp/scalar-crystal-toolkit-env on 2026-09-15.
+# Python 3.11; these are the current reproduction versions, not the paper's
+# unpublished historical package versions. Install only in the rendering venv.
+crystal-toolkit==2026.7.20
+pymatgen==2026.5.4
+pymatgen-core==2026.8.30
+dash==3.4.0
+dash-mp-components==0.5.2
+monty==2026.7.16
+numpy==2.4.6
+scipy==1.17.1
+ase==3.28.0
+Pillow==12.3.0
+playwright==1.62.0
+networkx==3.6.1
+python-pptx==1.0.2
+PyMuPDF==1.28.2

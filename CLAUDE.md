@@ -83,10 +83,11 @@ properties    → config, structures
 calculations  → config, structures
 adsorption    → config, properties, structures
 storage       → adsorption, calculations, config, properties, structures
-workflows     → adsorption, calculations, properties, storage, structures
+plots         → adsorption, config, properties, structures
+workflows     → adsorption, calculations, plots, properties, storage, structures
 ```
 
-`tests/unit/structures/test_layering.py`가 규칙 5개를 자동 검사한다.
+`tests/unit/structures/test_layering.py`가 규칙 8개를 자동 검사한다.
 
 ```
 1. 패키지 사이 양방향 의존 금지
@@ -94,7 +95,12 @@ workflows     → adsorption, calculations, properties, storage, structures
 3. 모듈 양방향은 ALLOWED_FACADE_PAIRS 에 등록된 facade 3쌍만
 4. 모듈이 패키지 이름을 가리지 않기
 5. 재수출 우회 import 금지 (심볼은 정의한 모듈에서 직접 import)
+6. plots 는 위 4개 패키지만 import, plots 를 import 하는 패키지는 workflows 뿐
+7. plot_config 는 plots 의 leaf 모듈 (plots 의 모든 *Config 가 여기)
+8. matplotlib 등 그림 라이브러리는 plots 안에서만 import
 ```
+
+`plots` 설계와 단계는 `docs/decisions/PLOTS_MODULE_PLAN.md`를 따른다.
 
 허용된 facade 3쌍 — 구조 객체의 메서드가 변환 모듈을 지연 import 하는 경우다.
 
@@ -113,6 +119,8 @@ oriented_bulk ↔ terminations       OrientedBulk.build_terminations()
 - `properties`는 **GPU·batch·OOM을 모른다.** `run_wulff` 시그니처에 `executor`가
   없는 것이 주석이 아니라 강제 수단이다.
 - `storage`는 물리 정의를 직접 쓰지 않고 `properties`에 위임한다.
+- `properties`는 **그림 스타일을 모른다.** 그림은 `plots`가 결과 객체를 받아 그리기만 하고,
+  스타일 값은 `configs/plots/`에 둔다.
 
 ---
 

@@ -1,0 +1,39 @@
+# 원자구조 렌더링 스타일(arcas.plots.render). light·webgl 두 mode가 같은 시점·색·크기 규칙을 쓴다.
+# 기준: SCALAR rendering kit(STRUCTURE_RENDERING_GUIDE.md, 2026-10-17) 1절의 승인 설정.
+schema_version: 1
+
+render:
+  default_mode: light           # light: matplotlib 벡터 2D 투영 | webgl: SCALAR Crystal Toolkit 캡처
+  width: single
+  height_mm: 70.0
+  # 그림용 표시 반지름. 이온·공유결합 반지름이 아니다(모든 원소 동일).
+  display_radius_A: 0.8
+  bond_radius_A: 0.1
+  color_scheme: VESTA           # pymatgen vis/ElementColorSchemes.yaml의 이름(VESTA | Jmol)
+  show_cell: true
+  cell_color: '#102332'
+  cell_line_width: 0.4
+  show_bonds: true
+  # light mode 결합 판정: 두 원자 사이 거리 ≤ (공유결합 반지름 합) × 이 값. 표시용이며 결합 차수가 아니다.
+  bond_cutoff_scale: 1.15
+  atom_edge_darken: 0.55        # light mode 원 테두리 색 = 원자 색 × 이 값
+  atom_edge_width: 0.3
+  show_legend: true             # 구조에 실제 있는 원소만 색 chip으로 표시
+  # a·b 분수좌표를 [0, 1)로 감쌀 때 정수로 간주하는 오차. c 좌표는 감싸지 않는다.
+  wrap_tolerance: 1.0e-10
+
+# 구조 역할별 시점. frame=b_edge이면 b 벡터가 화면에서 거의 수평이 되도록 azimuth를 구조마다 계산하고
+# yaw_deg만큼 비튼다. frame=custom이면 azimuth_deg를 그대로 쓴다.
+views:
+  slab: {elevation_deg: 16.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 5.0, surface: true}
+  slab_unit: {elevation_deg: 16.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 5.0, surface: true}
+  top: {elevation_deg: 90.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 0.0, surface: true}
+  bulk: {elevation_deg: 35.26438968, frame: custom, azimuth_deg: 45.0, yaw_deg: 0.0, surface: false}
+  oriented_bulk: {elevation_deg: 35.26438968, frame: custom, azimuth_deg: 45.0, yaw_deg: 0.0, surface: false}
+
+webgl:
+  # SCALAR kit 전용 Python(crystal-toolkit 2026.7.20, playwright 1.62.0 고정 환경).
+  # null이면 환경변수 ARCAS_WEBGL_PYTHON을 쓴다. 로컬 예: /home/sihyun/miniconda3/envs/scalar_rendering/bin/python
+  python: null
+  port: 8068
+  timeout_s: 900

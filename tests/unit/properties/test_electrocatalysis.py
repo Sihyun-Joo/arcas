@@ -43,37 +43,49 @@ def test_default_config_preserves_approved_corrections(
         "OH": 0.35,
         "OOH": 0.44,
     }
-    assert config.font_size == 13.0
-    assert config.legend_font_size == 13.0
-    assert config.legend_anchor == (0.515, 0.985)
-    assert config.plot_area_top == 0.94
-    assert config.state_width_fraction == 0.62
-    assert config.annotation_margin_fraction == 0.02
-    assert config.annotation_location("her") == "upper_left"
-    assert config.annotation_location("oer") == "upper_left"
-    assert config.annotation_location("orr") == "lower_left"
-    assert config.show_pds_arrow is True
-    assert config.pds_arrow_color == "red"
-    assert config.pds_arrow_line_width == 2.0
-    assert config.pds_arrow_head_size == 14.0
+    assert config.ooh_oh_scaling_eV == 3.2
+    assert config.equilibrium_potential("her") == 0.0
+    assert config.equilibrium_potential("oer") == config.equilibrium_potential("orr")
+    # 그림 스타일은 더 이상 물리 설정이 소유하지 않는다(configs/plots/electrocatalysis.yaml).
+    assert not hasattr(config, "font_size")
     with pytest.raises(FrozenInstanceError):
-        config.dpi = 100  # type: ignore[misc]
+        config.correction_source = "x"  # type: ignore[misc]
     with pytest.raises(ValueError, match="tolerance"):
         replace(config, free_energy_sum_tolerance_eV=float("nan"))
-    with pytest.raises(ValueError, match="at least one potential"):
-        replace(
-            config,
-            show_zero_potential=False,
-            show_equilibrium_potential=False,
-        )
-    with pytest.raises(ValueError, match="annotation_margin_fraction"):
-        replace(config, annotation_margin_fraction=0.5)
-    with pytest.raises(ValueError, match="annotation locations"):
-        replace(config, orr_annotation_location="center")
-    with pytest.raises(ValueError, match="PDS arrow"):
-        replace(config, pds_arrow_head_size=0.0)
+    with pytest.raises(ValueError, match="ooh_oh_scaling_eV"):
+        replace(config, ooh_oh_scaling_eV=0.0)
     with pytest.raises(ValueError, match="unknown electrocatalysis reaction"):
-        config.annotation_location("co2rr")
+        config.equilibrium_potential("co2rr")
+
+
+def test_schema3_snapshot_with_diagram_section_still_loads(tmp_path) -> None:
+    """배포된 campaign snapshot(schema 3, diagram 절 포함)의 물리 값을 그대로 읽어야 한다."""
+
+    import yaml
+
+    default = ElectrocatalysisConfig.from_yaml()
+    document = {
+        "schema_version": 3,
+        "electrocatalysis": {
+            "correction_source": "user_provided",
+            "equilibrium_potentials_V": {"her": 0.0, "oer_orr": 1.23},
+            "free_energy_corrections_eV": {
+                "solv": default.solv.as_dict(),
+                "nonsolv": default.nonsolv.as_dict(),
+            },
+            "free_energy_sum_tolerance_eV": 1.0e-10,
+        },
+        "diagram": {"dpi": 300, "font_size": 13.0},
+    }
+    path = tmp_path / "electrocatalysis.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    legacy = ElectrocatalysisConfig.from_yaml(path)
+    assert legacy.solv == default.solv
+    assert legacy.ooh_oh_scaling_eV == default.ooh_oh_scaling_eV
+    document["schema_version"] = 4
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="schema 4"):
+        ElectrocatalysisConfig.from_yaml(path)
 
 
 def test_calculate_all_six_overpotentials(
@@ -275,3 +287,46 @@ def test_invalid_adsorption_energy_input_is_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         calculate_overpotentials(energies, config=config)
+
+
+def test_volcano_limit_lines_match_scaling_relation(
+    config: ElectrocatalysisConfig,
+    adsorption_energies: dict[str, float],
+) -> None:
+    import numpy as np
+
+    from arcas.properties.electrocatalysis import (
+        volcano_apex,
+        volcano_descriptor,
+        volcano_overpotential,
+    )
+
+    c = config.ooh_oh_scaling_eV
+    u = config.equilibrium_potential("oer")
+    # OER 꼭대기 x = c/2에서 η = c/2 − U_eq, ORR 꼭대기 x = (4U − c)/2에서 η = U − x.
+    assert volcano_apex("oer", config=config) == pytest.approx(c / 2)
+    oer_top = volcano_overpotential([c / 2], "oer", config=config)[0]
+    assert oer_top == pytest.approx(c / 2 - u)
+    orr_x = volcano_apex("orr", config=config)
+    orr_top = volcano_overpotential([orr_x], "orr", config=config)[0]
+    assert orr_top == pytest.approx(u - orr_x)
+    assert volcano_overpotential([-0.2, 0.3], "her", config=config) == pytest.approx(
+        [0.2, 0.3]
+    )
+    # 한계선은 꼭대기에서 가장 낮다.
+    x = np.linspace(0.0, 3.0, 61)
+    assert volcano_overpotential(x, "oer", config=config).min() == pytest.approx(
+        oer_top, abs=1e-12
+    )
+
+    result = calculate_overpotentials(adsorption_energies, config=config)
+    solv = result.corrected_adsorption_free_energies("solv")
+    assert volcano_descriptor(result, "oer", "solv") == pytest.approx(
+        solv["O"] - solv["OH"]
+    )
+    assert volcano_descriptor(result, "orr", "solv") == pytest.approx(solv["OH"])
+    without_h = calculate_overpotentials(
+        {"O": 2.0, "OH": 1.0, "OOH": 3.5}, config=config
+    )
+    with pytest.raises(ValueError, match="no 'her' path"):
+        volcano_descriptor(without_h, "her", "solv")

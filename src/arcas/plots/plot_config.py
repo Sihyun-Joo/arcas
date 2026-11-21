@@ -1,0 +1,915 @@
+"""``plots``의 모든 그림 스타일 설정을 YAML에서 한 번 읽는 immutable 설정.
+
+``plots`` 안의 ``*Config`` dataclass는 모두 이 파일에만 둔다(``structures.structure_config``와
+같은 규칙). 이 모듈은 같은 패키지의 다른 모듈을 import하지 않는 **leaf**이고, matplotlib도
+import하지 않는다. 그래서 그림 라이브러리가 없는 환경에서도 설정 검증은 할 수 있다.
+
+물리 설정(보정값, 허용오차 등)은 여기에 두지 않는다. 그것은 ``properties``의 설정이 소유한다.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any
+
+from arcas.config import default_config_path, file_sha256, load_yaml_mapping
+
+#: 지원하는 저장 형식. png는 raster, pdf·svg는 글꼴을 포함한 벡터다.
+_SUPPORTED_FORMATS = frozenset({"png", "pdf", "svg"})
+
+#: ``configs/plots/sheet.yaml``의 (절, key) → ``SheetConfig`` field 이름.
+#: YAML은 사람이 읽기 쉽게 절로 묶고, 코드에서는 평평한 field로 접근한다. 이 표 하나가 두
+#: 형식의 대응을 정하므로, 누락·오타 key 검사와 field 채우기를 같은 표로 한다.
+_SHEET_YAML_FIELDS: dict[str, dict[str, str]] = {
+    "font": {
+        "family": "font_family",
+        "files": "font_files",
+        "size_pt": "font_size_pt",
+        "label_pt": "label_size_pt",
+        "tick_pt": "tick_size_pt",
+        "legend_pt": "legend_size_pt",
+        "panel_label_pt": "panel_label_size_pt",
+    },
+    "sheet": {
+        "single_mm": "single_width_mm",
+        "double_mm": "double_width_mm",
+        "panel_aspect": "panel_aspect",
+    },
+    "axes": {
+        "spine_width": "spine_width",
+        "tick_length": "tick_length",
+        "minor_tick_length": "minor_tick_length",
+        "tick_pad": "tick_pad",
+        "label_pad": "label_pad",
+    },
+    "lines": {
+        "width": "line_width",
+        "marker": "marker",
+        "marker_size": "marker_size",
+        "band_alpha": "band_alpha",
+    },
+    "colors": {
+        "primary": "primary_color",
+        "categorical": "categorical_colors",
+        "sequential_cmap": "sequential_cmap",
+    },
+    "legend": {
+        "frameon": "legend_frameon",
+        "handle_length": "legend_handle_length",
+        "border_pad": "legend_border_pad",
+    },
+    "panel_label": {"offset": "panel_label_offset"},
+    "output": {
+        "formats": "formats",
+        "dpi": "raster_dpi",
+        "pad_inches": "pad_inches",
+    },
+}
+
+
+#: matplotlib 선 종류 중 ARCAS 그림이 쓰는 것. MANUAL Plot [7]에 따라 실선이 기본이다.
+_LINE_STYLES = frozenset({"-", "--", ":", "-."})
+
+#: 반응 그림 패널 안 설명문 위치.
+_ANNOTATION_LOCATIONS = frozenset({"upper_left", "lower_left"})
+
+
+def _is_real(value: Any) -> bool:
+    """bool을 제외한 유한한 실수인지 판정한다(YAML의 ``true``가 1로 통과하지 않게)."""
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _require_positive(name: str, value: Any) -> None:
+    if not _is_real(value) or value <= 0:
+        raise ValueError(f"{name} must be finite and positive")
+
+
+def _require_nonnegative(name: str, value: Any) -> None:
+    if not _is_real(value) or value < 0:
+        raise ValueError(f"{name} must be finite and nonnegative")
+
+
+def _require_text(name: str, value: Any) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a nonempty string")
+
+
+def _require_bool(name: str, value: Any) -> None:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be boolean")
+
+
+def _require_fraction(name: str, value: Any) -> None:
+    """0과 1 사이(양 끝 제외)의 비율인지 확인한다."""
+    if not _is_real(value) or not 0 < value < 1:
+        raise ValueError(f"{name} must be between zero and one")
+
+
+def _require_width(name: str, value: Any) -> None:
+    """sheet 너비는 ``single``/``double`` 또는 mm 숫자다(:func:`arcas.plots.sheet.new_sheet`)."""
+    if value in ("single", "double"):
+        return
+    if not _is_real(value) or value <= 0:
+        raise ValueError(
+            f"{name} must be 'single', 'double' or a positive length in mm"
+        )
+
+
+def _require_line_style(name: str, value: Any) -> None:
+    if value not in _LINE_STYLES:
+        raise ValueError(f"{name} must be one of {sorted(_LINE_STYLES)}")
+
+
+def _require_pair(name: str, value: Any) -> tuple[float, float]:
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 2
+        or not all(_is_real(item) for item in value)
+    ):
+        raise ValueError(f"{name} must contain two finite numbers")
+    return (float(value[0]), float(value[1]))
+
+
+def _plain_dict(config: Any) -> dict[str, Any]:
+    """설정 dataclass를 출처 기록용 YAML/JSON 호환 dict로 바꾼다."""
+    return {
+        key: list(value) if isinstance(value, tuple) else value
+        for key, value in asdict(config).items()
+    }
+
+
+def _load_section(
+    cls: type,
+    relative_path: str,
+    path: str | Path | None,
+    section: str,
+    sections: frozenset[str],
+) -> Any:
+    """그림 종류별 YAML에서 절 하나를 읽어 설정 객체를 만든다.
+
+    YAML key 이름을 dataclass field 이름과 같게 두어, 누락·오타 key 검사와 객체 생성을
+    field 목록 하나로 한다. 같은 파일의 다른 절은 이름만 확인한다.
+
+    오류
+    ----
+    schema가 1이 아니거나, 모르는 절이 있거나, 절의 key가 field와 다르면 ``ValueError``.
+    """
+    source = (
+        default_config_path(relative_path)
+        if path is None
+        else Path(path).expanduser().resolve()
+    )
+    document = load_yaml_mapping(source)
+    expected = {"schema_version", *sections}
+    if set(document) != expected:
+        raise ValueError(
+            f"{relative_path} has missing or unexpected sections: "
+            f"{sorted(set(document) ^ expected)}"
+        )
+    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
+        raise ValueError(f"unsupported {relative_path} schema_version")
+    mapping = document[section]
+    names = {item.name for item in fields(cls)} - {"source_path", "source_sha256"}
+    if not isinstance(mapping, dict) or set(mapping) != names:
+        missing = sorted(names - set(mapping or {}))
+        unexpected = sorted(set(mapping or {}) - names)
+        raise ValueError(
+            f"{relative_path} section {section!r} has missing or unexpected keys: "
+            f"missing={missing}, unexpected={unexpected}"
+        )
+    return cls(**mapping, source_path=str(source), source_sha256=file_sha256(source))
+
+
+def _require_text_sequence(name: str, value: Any, *, allow_empty: bool) -> None:
+    if (
+        not isinstance(value, (list, tuple))
+        or (not value and not allow_empty)
+        or any(not isinstance(item, str) or not item.strip() for item in value)
+    ):
+        raise ValueError(f"{name} must be a list of nonempty strings")
+
+
+@dataclass(frozen=True, slots=True)
+class SheetConfig:
+    """모든 ARCAS 그림이 공유하는 sheet 스타일(글꼴, 크기, 축, 색, 저장 형식).
+
+    관련 그림끼리 같은 역할의 글씨 크기를 통일해야 하므로(MANUAL Plot [5]) 그림마다 따로
+    정의하지 않고 이 설정 하나를 공유한다. 길이 단위는 이름에 붙은 대로 mm·pt·inch이고,
+    ``panel_aspect``와 ``band_alpha``는 단위가 없다.
+    """
+
+    font_family: str
+    font_files: tuple[str, ...]
+    font_size_pt: float
+    label_size_pt: float
+    tick_size_pt: float
+    legend_size_pt: float
+    panel_label_size_pt: float
+    ink_color: str
+    single_width_mm: float
+    double_width_mm: float
+    panel_aspect: float
+    spine_width: float
+    tick_length: float
+    minor_tick_length: float
+    tick_pad: float
+    label_pad: float
+    line_width: float
+    marker: str
+    marker_size: float
+    band_alpha: float
+    primary_color: str
+    categorical_colors: tuple[str, ...]
+    sequential_cmap: str
+    legend_frameon: bool
+    legend_handle_length: float
+    legend_border_pad: float
+    panel_label_offset: tuple[float, float]
+    formats: tuple[str, ...]
+    raster_dpi: int
+    pad_inches: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "font_size_pt",
+            "label_size_pt",
+            "tick_size_pt",
+            "legend_size_pt",
+            "panel_label_size_pt",
+            "single_width_mm",
+            "double_width_mm",
+            "panel_aspect",
+            "spine_width",
+            "tick_length",
+            "minor_tick_length",
+            "line_width",
+            "marker_size",
+            "legend_handle_length",
+        ):
+            _require_positive(name, getattr(self, name))
+        for name in ("tick_pad", "label_pad", "legend_border_pad", "pad_inches"):
+            _require_nonnegative(name, getattr(self, name))
+        for name in (
+            "font_family",
+            "ink_color",
+            "marker",
+            "primary_color",
+            "sequential_cmap",
+        ):
+            _require_text(name, getattr(self, name))
+        # 글꼴 후보가 하나도 없어도 시스템에 설치된 글꼴을 쓸 수 있으므로 빈 목록을 허용한다.
+        _require_text_sequence("font_files", self.font_files, allow_empty=True)
+        _require_text_sequence(
+            "categorical_colors", self.categorical_colors, allow_empty=False
+        )
+        if not _is_real(self.band_alpha) or not 0 <= self.band_alpha <= 1:
+            raise ValueError("band_alpha must be between zero and one")
+        if not isinstance(self.legend_frameon, bool):
+            raise ValueError("legend_frameon must be boolean")
+        if (
+            not isinstance(self.panel_label_offset, (list, tuple))
+            or len(self.panel_label_offset) != 2
+            or not all(_is_real(value) for value in self.panel_label_offset)
+        ):
+            raise ValueError("panel_label_offset must contain two finite numbers")
+        if (
+            not isinstance(self.formats, (list, tuple))
+            or not self.formats
+            or any(value not in _SUPPORTED_FORMATS for value in self.formats)
+            or len(set(self.formats)) != len(self.formats)
+        ):
+            raise ValueError("formats must contain unique png/pdf/svg entries")
+        if type(self.raster_dpi) is not int or self.raster_dpi < 1:
+            raise ValueError("raster_dpi must be a positive integer")
+        # YAML list를 immutable tuple로 바꿔야 그림을 그리는 도중 설정이 바뀌지 않는다.
+        for name in ("font_files", "categorical_colors", "formats"):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
+        object.__setattr__(
+            self,
+            "panel_label_offset",
+            tuple(float(value) for value in self.panel_label_offset),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """원본 파일 정보와 실제 적용한 설정을 YAML/JSON 호환값으로 반환한다."""
+        return {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in asdict(self).items()
+        }
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "SheetConfig":
+        """기본 ``configs/plots/sheet.yaml`` 또는 지정한 YAML을 한 번 읽는다.
+
+        입력값
+        ------
+        path
+            읽을 YAML 경로. ``None``이면 ARCAS 기본 설정을 읽는다.
+
+        반환값
+        ------
+        원본 경로와 SHA-256을 기록한 :class:`SheetConfig`.
+
+        오류
+        ----
+        오타가 기본값으로 묻히지 않도록 알 수 없는 key와 누락된 key를 모두 ``ValueError``로
+        거부한다. 지원하지 않는 ``schema_version``도 거부한다.
+        """
+        source = (
+            default_config_path("plots/sheet.yaml")
+            if path is None
+            else Path(path).expanduser().resolve()
+        )
+        document = load_yaml_mapping(source)
+        expected = {"schema_version", "ink_color", *_SHEET_YAML_FIELDS}
+        if set(document) != expected:
+            raise ValueError(
+                "sheet YAML has missing or unexpected sections: "
+                f"missing={sorted(expected - set(document))}, "
+                f"unexpected={sorted(set(document) - expected)}"
+            )
+        if (
+            type(document["schema_version"]) is not int
+            or document["schema_version"] != 1
+        ):
+            raise ValueError("unsupported sheet config schema_version")
+        values: dict[str, Any] = {"ink_color": document["ink_color"]}
+        for section, field_map in _SHEET_YAML_FIELDS.items():
+            mapping = document[section]
+            if not isinstance(mapping, dict) or set(mapping) != set(field_map):
+                raise ValueError(
+                    f"sheet YAML section {section!r} requires exactly {sorted(field_map)}"
+                )
+            for key, field_name in field_map.items():
+                values[field_name] = mapping[key]
+        return cls(
+            **values,
+            source_path=str(source),
+            source_sha256=file_sha256(source),
+        )
+
+
+_ELECTROCATALYSIS_SECTIONS = frozenset({"free_energy_diagram", "volcano"})
+
+
+@dataclass(frozen=True, slots=True)
+class FreeEnergyDiagramConfig:
+    """HER/OER/ORR 자유에너지 도식(반응 행 × solv/nonsolv 열)의 그림 전용 값.
+
+    평형전위 같은 물리 값은 ``properties``의 ``ElectrocatalysisConfig``가 소유한다.
+    """
+
+    width: str | float
+    row_height_mm: float
+    state_width_fraction: float
+    state_line_width: float
+    vertical_margin: float
+    connector_line_width: float
+    connector_line_style: str
+    zero_potential_color: str
+    equilibrium_potential_color: str
+    pds_arrow_show: bool
+    pds_arrow_color: str
+    pds_arrow_line_width: float
+    pds_arrow_head_size: float
+    show_zero_potential: bool
+    show_equilibrium_potential: bool
+    show_overpotential: bool
+    annotation_margin_fraction: float
+    her_annotation_location: str
+    oer_annotation_location: str
+    orr_annotation_location: str
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        for name in (
+            "row_height_mm",
+            "state_line_width",
+            "connector_line_width",
+            "pds_arrow_line_width",
+            "pds_arrow_head_size",
+        ):
+            _require_positive(name, getattr(self, name))
+        _require_fraction("state_width_fraction", self.state_width_fraction)
+        _require_fraction("vertical_margin", self.vertical_margin)
+        _require_line_style("connector_line_style", self.connector_line_style)
+        for name in (
+            "zero_potential_color",
+            "equilibrium_potential_color",
+            "pds_arrow_color",
+        ):
+            _require_text(name, getattr(self, name))
+        for name in (
+            "pds_arrow_show",
+            "show_zero_potential",
+            "show_equilibrium_potential",
+            "show_overpotential",
+        ):
+            _require_bool(name, getattr(self, name))
+        if not (self.show_zero_potential or self.show_equilibrium_potential):
+            raise ValueError("diagram must show at least one potential")
+        if (
+            not _is_real(self.annotation_margin_fraction)
+            or not 0 <= self.annotation_margin_fraction < 0.5
+        ):
+            raise ValueError("annotation_margin_fraction must be in [0, 0.5)")
+        for reaction in ("her", "oer", "orr"):
+            if self.annotation_location(reaction) not in _ANNOTATION_LOCATIONS:
+                raise ValueError(
+                    "annotation locations must be 'upper_left' or 'lower_left'"
+                )
+
+    def annotation_location(self, reaction: str) -> str:
+        """반응별 설명문 위치. ORR처럼 내려가는 경로는 아래쪽에 두어 선을 가리지 않게 한다."""
+        if reaction not in ("her", "oer", "orr"):
+            raise ValueError(f"unknown electrocatalysis reaction: {reaction!r}")
+        return getattr(self, f"{reaction}_annotation_location")
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "FreeEnergyDiagramConfig":
+        """``configs/plots/electrocatalysis.yaml``의 ``free_energy_diagram`` 절을 읽는다."""
+        return _load_section(
+            cls,
+            "plots/electrocatalysis.yaml",
+            path,
+            "free_energy_diagram",
+            _ELECTROCATALYSIS_SECTIONS,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class VolcanoConfig:
+    """Volcano 그림(촉매 점 + scaling relation 한계선)의 그림 전용 값."""
+
+    width: str | float
+    height_mm: float
+    line_points: int
+    descriptor_padding_eV: float
+    line_color: str
+    point_color: str
+    label_points: bool
+    label_offset_points: tuple[float, float]
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        if type(self.line_points) is not int or self.line_points < 3:
+            raise ValueError("line_points must be an integer >= 3")
+        _require_nonnegative("descriptor_padding_eV", self.descriptor_padding_eV)
+        _require_text("line_color", self.line_color)
+        _require_text("point_color", self.point_color)
+        _require_bool("label_points", self.label_points)
+        object.__setattr__(
+            self,
+            "label_offset_points",
+            _require_pair("label_offset_points", self.label_offset_points),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "VolcanoConfig":
+        """``configs/plots/electrocatalysis.yaml``의 ``volcano`` 절을 읽는다."""
+        return _load_section(
+            cls,
+            "plots/electrocatalysis.yaml",
+            path,
+            "volcano",
+            _ELECTROCATALYSIS_SECTIONS,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ReactionPathPlotConfig:
+    """NEB 경로·수렴·반응 에너지 도식의 그림 전용 값.
+
+    peak 동률 문턱과 그림 저장 여부는 ``properties``의 ``ReactionPathConfig``가 소유한다.
+    """
+
+    width: str | float
+    height_mm: float
+    path_color: str
+    maximum_color: str
+    reference_line_style: str
+    reference_line_width: float
+    diagram_plateau_width: float
+    diagram_curve_points: int
+    diagram_line_style: str
+    diagram_vertical_margin: float
+    annotate_transition_states: bool
+    transition_state_label_format: str
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        _require_positive("reference_line_width", self.reference_line_width)
+        for name in ("path_color", "maximum_color", "transition_state_label_format"):
+            _require_text(name, getattr(self, name))
+        _require_line_style("reference_line_style", self.reference_line_style)
+        _require_line_style("diagram_line_style", self.diagram_line_style)
+        _require_fraction("diagram_plateau_width", self.diagram_plateau_width)
+        _require_fraction("diagram_vertical_margin", self.diagram_vertical_margin)
+        if (
+            type(self.diagram_curve_points) is not int
+            or self.diagram_curve_points < 3
+            or self.diagram_curve_points % 2 != 1
+        ):
+            raise ValueError("diagram_curve_points must be an odd integer >= 3")
+        _require_bool("annotate_transition_states", self.annotate_transition_states)
+        try:
+            self.transition_state_label_format.format(0.0)
+        except (IndexError, KeyError, ValueError) as exc:
+            raise ValueError(
+                "transition_state_label_format must format one number"
+            ) from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "ReactionPathPlotConfig":
+        """``configs/plots/reaction_path.yaml``의 ``reaction_path`` 절을 읽는다."""
+        return _load_section(
+            cls,
+            "plots/reaction_path.yaml",
+            path,
+            "reaction_path",
+            frozenset({"reaction_path"}),
+        )
+
+
+#: 시점 frame 이름. ``b_edge``는 b 벡터 방향으로 azimuth를 계산하고, ``custom``은 그대로 쓴다.
+_VIEW_FRAMES = frozenset({"b_edge", "custom"})
+
+#: 렌더링 mode. light는 matplotlib 벡터 투영, webgl은 SCALAR Crystal Toolkit 캡처다.
+RENDER_MODES = ("light", "webgl")
+
+
+@dataclass(frozen=True, slots=True)
+class ViewSpec:
+    """구조 역할 하나의 카메라 시점(정사영).
+
+    ``surface``가 참이면 a·b 분수좌표만 감싸고 c 좌표와 c 방향 주기 이웃은 건드리지 않는다.
+    """
+
+    elevation_deg: float
+    frame: str
+    azimuth_deg: float
+    yaw_deg: float
+    surface: bool
+
+    def __post_init__(self) -> None:
+        if not _is_real(self.elevation_deg) or not 0 <= self.elevation_deg <= 90:
+            raise ValueError("elevation_deg must be between 0 and 90")
+        if self.frame not in _VIEW_FRAMES:
+            raise ValueError(f"frame must be one of {sorted(_VIEW_FRAMES)}")
+        for name in ("azimuth_deg", "yaw_deg"):
+            if not _is_real(getattr(self, name)):
+                raise ValueError(f"{name} must be finite")
+        _require_bool("surface", self.surface)
+
+
+@dataclass(frozen=True, slots=True)
+class RenderConfig:
+    """원자구조 렌더링 스타일. light·webgl 두 mode가 같은 시점·색·크기 규칙을 공유한다."""
+
+    default_mode: str
+    width: str | float
+    height_mm: float
+    display_radius_A: float
+    bond_radius_A: float
+    color_scheme: str
+    show_cell: bool
+    cell_color: str
+    cell_line_width: float
+    show_bonds: bool
+    bond_cutoff_scale: float
+    atom_edge_darken: float
+    atom_edge_width: float
+    show_legend: bool
+    wrap_tolerance: float
+    views: dict[str, ViewSpec]
+    webgl_python: str | None
+    webgl_port: int
+    webgl_timeout_s: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.default_mode not in RENDER_MODES:
+            raise ValueError(f"default_mode must be one of {RENDER_MODES}")
+        _require_width("width", self.width)
+        for name in (
+            "height_mm",
+            "display_radius_A",
+            "bond_radius_A",
+            "cell_line_width",
+            "bond_cutoff_scale",
+            "atom_edge_width",
+            "wrap_tolerance",
+            "webgl_timeout_s",
+        ):
+            _require_positive(name, getattr(self, name))
+        _require_fraction("atom_edge_darken", self.atom_edge_darken)
+        if self.color_scheme not in ("VESTA", "Jmol"):
+            raise ValueError("color_scheme must be 'VESTA' or 'Jmol'")
+        _require_text("cell_color", self.cell_color)
+        for name in ("show_cell", "show_bonds", "show_legend"):
+            _require_bool(name, getattr(self, name))
+        if not self.views or not all(
+            isinstance(view, ViewSpec) for view in self.views.values()
+        ):
+            raise ValueError("views must map role names to ViewSpec")
+        if self.webgl_python is not None:
+            _require_text("webgl_python", self.webgl_python)
+        if type(self.webgl_port) is not int or not 1024 <= self.webgl_port <= 65535:
+            raise ValueError("webgl_port must be an integer in [1024, 65535]")
+        object.__setattr__(self, "views", dict(self.views))
+
+    def view(self, role: str) -> ViewSpec:
+        """구조 역할 이름의 시점을 반환한다. 모르는 역할은 추정하지 않고 오류를 낸다."""
+        if role not in self.views:
+            raise ValueError(
+                f"unknown structure role {role!r}; known: {sorted(self.views)}"
+            )
+        return self.views[role]
+
+    def to_dict(self) -> dict[str, Any]:
+        values = _plain_dict(self)
+        values["views"] = {role: asdict(view) for role, view in self.views.items()}
+        return values
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "RenderConfig":
+        """``configs/plots/render.yaml``을 읽는다.
+
+        오류
+        ----
+        절·key 누락이나 오타, 잘못된 시점 값은 ``ValueError``.
+        """
+        source = (
+            default_config_path("plots/render.yaml")
+            if path is None
+            else Path(path).expanduser().resolve()
+        )
+        document = load_yaml_mapping(source)
+        expected = {"schema_version", "render", "views", "webgl"}
+        if set(document) != expected:
+            raise ValueError(
+                "render YAML has missing or unexpected sections: "
+                f"{sorted(set(document) ^ expected)}"
+            )
+        if (
+            type(document["schema_version"]) is not int
+            or document["schema_version"] != 1
+        ):
+            raise ValueError("unsupported render config schema_version")
+        render, views, webgl = document["render"], document["views"], document["webgl"]
+        names = {item.name for item in fields(cls)} - {
+            "views",
+            "webgl_python",
+            "webgl_port",
+            "webgl_timeout_s",
+            "source_path",
+            "source_sha256",
+        }
+        if not isinstance(render, dict) or set(render) != names:
+            raise ValueError(
+                "render section has missing or unexpected keys: "
+                f"{sorted(set(render or {}) ^ names)}"
+            )
+        view_keys = {item.name for item in fields(ViewSpec)}
+        if not isinstance(views, dict) or not all(
+            isinstance(value, dict) and set(value) == view_keys
+            for value in views.values()
+        ):
+            raise ValueError(f"each view requires exactly {sorted(view_keys)}")
+        if not isinstance(webgl, dict) or set(webgl) != {"python", "port", "timeout_s"}:
+            raise ValueError(
+                "webgl section requires exactly python, port and timeout_s"
+            )
+        return cls(
+            **render,
+            views={role: ViewSpec(**value) for role, value in views.items()},
+            webgl_python=webgl["python"],
+            webgl_port=webgl["port"],
+            webgl_timeout_s=webgl["timeout_s"],
+            source_path=str(source),
+            source_sha256=file_sha256(source),
+        )
+
+
+_ELECTRONIC_SECTIONS = frozenset({"dos", "band_structure"})
+
+
+def _require_window(name: str, value: Any) -> tuple[float, float]:
+    low, high = _require_pair(name, value)
+    if low >= high:
+        raise ValueError(f"{name} must be [low, high] with low < high")
+    return (low, high)
+
+
+@dataclass(frozen=True, slots=True)
+class DosPlotConfig:
+    """DOS·pDOS 그림 전용 값."""
+
+    width: str | float
+    height_mm: float
+    energy_window_eV: tuple[float, float]
+    total_color: str
+    total_fill_alpha: float
+    fermi_line_style: str
+    fermi_line_width: float
+    spin_down_negative: bool
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        _require_positive("fermi_line_width", self.fermi_line_width)
+        _require_text("total_color", self.total_color)
+        _require_line_style("fermi_line_style", self.fermi_line_style)
+        _require_bool("spin_down_negative", self.spin_down_negative)
+        if not _is_real(self.total_fill_alpha) or not 0 <= self.total_fill_alpha <= 1:
+            raise ValueError("total_fill_alpha must be between zero and one")
+        object.__setattr__(
+            self,
+            "energy_window_eV",
+            _require_window("energy_window_eV", self.energy_window_eV),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "DosPlotConfig":
+        """``configs/plots/electronic_structure.yaml``의 ``dos`` 절을 읽는다."""
+        return _load_section(
+            cls, "plots/electronic_structure.yaml", path, "dos", _ELECTRONIC_SECTIONS
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BandStructurePlotConfig:
+    """band structure(+ 옆 DOS) 그림 전용 값."""
+
+    width: str | float
+    height_mm: float
+    energy_window_eV: tuple[float, float]
+    band_color: str
+    spin_down_color: str
+    kpath_line_width: float
+    fermi_line_style: str
+    fermi_line_width: float
+    side_dos_width_ratio: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        for name in ("height_mm", "kpath_line_width", "fermi_line_width"):
+            _require_positive(name, getattr(self, name))
+        for name in ("band_color", "spin_down_color"):
+            _require_text(name, getattr(self, name))
+        _require_line_style("fermi_line_style", self.fermi_line_style)
+        _require_positive("side_dos_width_ratio", self.side_dos_width_ratio)
+        object.__setattr__(
+            self,
+            "energy_window_eV",
+            _require_window("energy_window_eV", self.energy_window_eV),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "BandStructurePlotConfig":
+        """``configs/plots/electronic_structure.yaml``의 ``band_structure`` 절을 읽는다."""
+        return _load_section(
+            cls,
+            "plots/electronic_structure.yaml",
+            path,
+            "band_structure",
+            _ELECTRONIC_SECTIONS,
+        )
+
+
+_CHARGE_SECTIONS = frozenset({"bader", "profile", "isosurface"})
+
+
+@dataclass(frozen=True, slots=True)
+class BaderPlotConfig:
+    """Bader 순전하를 원자구조에 색칠한 그림의 전용 값."""
+
+    width: str | float
+    height_mm: float
+    colormap: str
+    charge_limit_e: float | None
+    colorbar_width_ratio: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        _require_text("colormap", self.colormap)
+        if self.charge_limit_e is not None:
+            _require_positive("charge_limit_e", self.charge_limit_e)
+        _require_positive("colorbar_width_ratio", self.colorbar_width_ratio)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "BaderPlotConfig":
+        """``configs/plots/charge.yaml``의 ``bader`` 절을 읽는다."""
+        return _load_section(cls, "plots/charge.yaml", path, "bader", _CHARGE_SECTIONS)
+
+
+@dataclass(frozen=True, slots=True)
+class ChargeProfilePlotConfig:
+    """평면 적분 Δρ(z)와 누적 Δq(z) 그림의 전용 값."""
+
+    width: str | float
+    height_mm: float
+    line_color: str
+    zero_line_style: str
+    zero_line_width: float
+    show_atom_layers: bool
+    layer_line_color: str
+    layer_line_width: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        for name in ("height_mm", "zero_line_width", "layer_line_width"):
+            _require_positive(name, getattr(self, name))
+        for name in ("line_color", "layer_line_color"):
+            _require_text(name, getattr(self, name))
+        _require_line_style("zero_line_style", self.zero_line_style)
+        _require_bool("show_atom_layers", self.show_atom_layers)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "ChargeProfilePlotConfig":
+        """``configs/plots/charge.yaml``의 ``profile`` 절을 읽는다."""
+        return _load_section(
+            cls, "plots/charge.yaml", path, "profile", _CHARGE_SECTIONS
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class IsosurfaceConfig:
+    """Δρ 등치면(CDD)을 원자구조 위에 겹친 그림의 전용 값."""
+
+    width: str | float
+    height_mm: float
+    iso_value_e_per_A3: float
+    positive_color: str
+    negative_color: str
+    alpha: float
+    step_size: int
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        _require_positive("iso_value_e_per_A3", self.iso_value_e_per_A3)
+        for name in ("positive_color", "negative_color"):
+            _require_text(name, getattr(self, name))
+        _require_fraction("alpha", self.alpha)
+        if type(self.step_size) is not int or self.step_size < 1:
+            raise ValueError("step_size must be a positive integer")
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "IsosurfaceConfig":
+        """``configs/plots/charge.yaml``의 ``isosurface`` 절을 읽는다."""
+        return _load_section(
+            cls, "plots/charge.yaml", path, "isosurface", _CHARGE_SECTIONS
+        )

@@ -1,0 +1,152 @@
+"""render(light·webgl), charge, parity 그림이 같은 시점·색 규칙과 입력값을 지키는지 검사한다."""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.build import add_adsorbate, fcc111
+
+from arcas.plots.plot_config import RenderConfig
+from arcas.properties.charge import (
+    bader_net_charges,
+    density_difference,
+    normal_heights,
+    plane_integrated_profile,
+)
+
+render = pytest.importorskip("arcas.plots.render")
+charge = pytest.importorskip("arcas.plots.charge")
+parity = pytest.importorskip("arcas.plots.parity")
+
+
+@pytest.fixture(scope="module")
+def slab() -> Atoms:
+    atoms = fcc111("Pt", (2, 2, 3), vacuum=6.0)
+    add_adsorbate(atoms, "O", 1.2, "fcc")
+    return atoms
+
+
+def test_prepare_view_aligns_surface_and_wraps_only_ab(slab) -> None:
+    shifted = slab.copy()
+    shifted.positions[0] += shifted.cell[0]  # a 방향으로 한 cell 밖
+    view = render.prepare_view(shifted, role="slab")
+    # a → +x, a×b → +z
+    assert view.cell_A[0, 1:] == pytest.approx([0.0, 0.0], abs=1e-12)
+    assert view.cell_A[:2, 2] == pytest.approx([0.0, 0.0], abs=1e-12)
+    fractional = view.positions_A @ np.linalg.inv(view.cell_A)
+    # 역행렬로 되돌린 분수좌표에는 1e-16 수준 반올림이 남는다.
+    assert ((fractional[:, :2] > -1e-12) & (fractional[:, :2] < 1 - 1e-12)).all()
+    # c 분수좌표는 감싸지 않는다.
+    original = shifted.cell.scaled_positions(shifted.positions)
+    assert fractional[:, 2] == pytest.approx(original[:, 2])
+    # 강체 회전이므로 (감싸기가 필요 없는 원자 사이) 거리는 그대로다.
+    plain = render.prepare_view(slab, role="slab")
+    assert np.linalg.norm(plain.positions_A[1] - plain.positions_A[2]) == pytest.approx(
+        slab.get_distance(1, 2, mic=False), abs=1e-9
+    )
+    assert view.colors[0] == render.element_colors(["Pt"])[0]
+
+
+def test_b_edge_view_matches_kit_formula(slab) -> None:
+    config = RenderConfig.from_yaml()
+    view = render.prepare_view(slab, role="slab", config=config)
+    b = view.cell_A[1]
+    expected = -np.degrees(np.arctan2(b[1], b[0])) - config.view("slab").yaw_deg
+    assert view.azimuth_deg == pytest.approx(expected)
+    basis = view.basis
+    assert basis @ basis.T == pytest.approx(np.eye(3), abs=1e-12)
+    with pytest.raises(ValueError, match="unknown structure role"):
+        render.prepare_view(slab, role="primitive")
+
+
+def test_light_render_sheet(slab, font_ready) -> None:
+    sheet = render.render_structure(slab, role="slab", mode="light")
+    assert sheet.table.num_rows == len(slab)
+    assert sheet.metadata["mode"] == "light"
+    assert sheet.metadata["bond_count"] > 0
+    with pytest.raises(ValueError, match="one entry per atom"):
+        render.prepare_view(slab, colors=["red"])
+    with pytest.raises(ValueError, match="mode"):
+        render.render_structure(slab, mode="ray")
+
+
+@pytest.mark.skipif(
+    not os.environ.get(render.WEBGL_PYTHON_ENV),
+    reason="set ARCAS_WEBGL_PYTHON to the SCALAR rendering Python to run",
+)
+def test_webgl_render_smoke(slab, font_ready, tmp_path) -> None:
+    colors = ["#0072B2"] * (len(slab) - 1) + ["#D55E00"]
+    sheet = render.render_structure(
+        slab, role="slab", mode="webgl", colors=colors, workdir=tmp_path / "webgl"
+    )
+    assert sheet.metadata["mode"] == "webgl"
+    assert (tmp_path / "webgl" / "render" / "sample.png").is_file()
+
+
+def test_webgl_requires_python(slab, monkeypatch) -> None:
+    monkeypatch.delenv(render.WEBGL_PYTHON_ENV, raising=False)
+    view = render.prepare_view(slab)
+    with pytest.raises(RuntimeError, match="SCALAR rendering Python"):
+        render.render_webgl_png(view)
+
+
+def test_bader_charges_and_coloring(slab, font_ready) -> None:
+    symbols = slab.get_chemical_symbols()
+    counts = [10.2 if s == "Pt" else 6.8 for s in symbols]
+    q = bader_net_charges(counts, symbols, {"Pt": 10.0, "O": 6.0})
+    assert q[-1] == pytest.approx(-0.8)
+    with pytest.raises(ValueError, match="missing"):
+        bader_net_charges(counts, symbols, {"Pt": 10.0})
+    sheet = charge.plot_bader_charges(slab, q)
+    assert sheet.table.column("net_charge_e").to_pylist() == pytest.approx(q)
+    # 가장 음전하인 O는 색 지도의 한쪽 끝 색이다.
+    colors = sheet.table.column("color").to_pylist()
+    assert colors[-1] != colors[0]
+
+
+def test_charge_profile_integrates_plane(font_ready) -> None:
+    cell = np.diag([2.0, 3.0, 10.0])
+    rho = np.zeros((4, 4, 10))
+    rho[:, :, 2] = 0.5  # 한 층에 e/Å³
+    profile = plane_integrated_profile(rho, cell)
+    # λ = 0.5 × 면적 6 = 3 e/Å, 두께 1 Å 한 칸이므로 누적 3 e
+    assert profile.line_density_e_per_A[2] == pytest.approx(3.0)
+    assert profile.cumulative_e[-1] == pytest.approx(3.0)
+    assert normal_heights([[0, 0, 12.0]], cell) == pytest.approx([2.0])
+    with pytest.raises(ValueError, match="same shape"):
+        density_difference(rho, [np.zeros((2, 2, 2))])
+    sheet = charge.plot_charge_profile(profile, atom_heights_A=[2.0, 5.0])
+    assert len(sheet.axes) == 2
+
+
+def test_charge_isosurface(font_ready) -> None:
+    pytest.importorskip("skimage")
+    atoms = Atoms("Pt", positions=[[2.0, 2.0, 2.0]], cell=np.diag([4.0] * 3), pbc=True)
+    grid = np.linspace(0, 1, 16, endpoint=False)
+    x, y, z = np.meshgrid(grid, grid, grid, indexing="ij")
+    rho = 0.01 * np.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2 + (z - 0.5) ** 2) / 0.02)
+    sheet = charge.plot_charge_isosurface(atoms, rho - 0.004 * (z > 0.8), role="bulk")
+    signs = set(sheet.table.column("sign").to_pylist())
+    assert signs == {1, -1}
+    with pytest.raises(ValueError, match="no isosurface"):
+        charge.plot_charge_isosurface(atoms, np.zeros_like(rho), role="bulk")
+
+
+def test_parity_plot_table(font_ready) -> None:
+    sheet = parity.plot_parity(
+        [0.0, 1.0, 2.0],
+        [0.1, 0.9, 2.2],
+        ["a", "a", "b"],
+        axis_limits=(-0.5, 2.5),
+        x_label="DFT",
+        y_label="MLIP",
+        width_mm=60.0,
+        height_mm=60.0,
+        marker_area_pt2=4.0,
+        marker_alpha=0.8,
+    )
+    assert sheet.axes[0].get_xlim() == pytest.approx((-0.5, 2.5))
+    assert sheet.table.column("y").to_pylist() == pytest.approx([0.1, 0.9, 2.2])

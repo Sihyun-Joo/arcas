@@ -99,3 +99,111 @@ class IonicFrame:
     outcar_sha256: str
     cell: tuple[tuple[float, float, float], ...] | None = None
     native_positions: tuple[tuple[float, float, float], ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VaspDosData:
+    """VASP 출력에서 읽은 DOS 원자료. 물리 해석(Fermi 정렬, 합산)은 하지 않는다.
+
+    Attributes
+    ----------
+    energies_eV
+        VASP 절대 에너지 격자 (n,). Fermi level을 빼지 않은 값이다.
+    total_dos
+        (spin, n) 총 DOS (states/eV). ISPIN=1이면 spin 축 길이 1.
+    projected_dos
+        (atom, spin, orbital, n) 원자·궤도별 DOS 또는 ``None``(LORBIT 없음).
+    orbital_labels
+        ``projected_dos`` 궤도 축 이름. LORBIT=11이면 s, py, pz, px, dxy, … (pymatgen 표기).
+    symbols
+        원자 순서대로의 원소 기호(POSCAR 순서).
+    fermi_eV
+        이 계산이 보고한 Fermi level(eV).
+    source_files
+        읽은 파일 경로 → SHA-256.
+    """
+
+    energies_eV: object
+    total_dos: object
+    projected_dos: object | None
+    orbital_labels: tuple[str, ...]
+    symbols: tuple[str, ...]
+    fermi_eV: float
+    source_files: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class VaspBandData:
+    """VASP 출력에서 읽은 band 고유값 원자료. Fermi 정렬·gap 계산은 하지 않는다.
+
+    Attributes
+    ----------
+    kpoints_frac
+        (k, 3) 역격자 분수좌표.
+    reciprocal_lattice
+        (3, 3) 역격자 벡터 행(2π 포함, Å⁻¹).
+    eigenvalues_eV
+        (spin, k, band) 절대 고유값.
+    labels
+        (k 번호, 이름) 목록. line-mode KPOINTS의 고대칭점 이름이다.
+    fermi_eV
+        **이 계산**이 보고한 Fermi level. non-SCF band 계산의 값은 부정확하므로 정렬에는
+        SCF 계산의 값을 따로 쓴다.
+    source_files
+        읽은 파일 경로 → SHA-256.
+    """
+
+    kpoints_frac: object
+    reciprocal_lattice: object
+    eigenvalues_eV: object
+    labels: tuple[tuple[int, str], ...]
+    fermi_eV: float
+    source_files: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class BaderData:
+    """Bader 프로그램 ``ACF.dat``의 원자별 값. 물리 해석(순전하)은 하지 않는다.
+
+    Attributes
+    ----------
+    electron_counts
+        (atom,) Bader 영역 안의 전자 수(``CHARGE`` 열). 순전하가 아니다.
+    atomic_volumes
+        (atom,) Bader 영역 부피. 단위는 bader 프로그램이 출력한 그대로다.
+    minimum_distances
+        (atom,) 영역 경계까지의 최소 거리. 단위는 출력 그대로다.
+    total_electrons
+        ``NUMBER OF ELECTRONS`` 줄의 값(없으면 ``None``).
+    source_files
+        읽은 파일 경로 → SHA-256.
+    """
+
+    electron_counts: object
+    atomic_volumes: object
+    minimum_distances: object
+    total_electrons: float | None
+    source_files: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class VaspVolumetricData:
+    """CHGCAR류 파일의 3차원 격자 값.
+
+    Attributes
+    ----------
+    density
+        (nx, ny, nz) 전자밀도 (e/Å³). VASP 파일의 ρ×V_cell을 cell 부피로 나눈 값이다.
+    cell_A
+        (3, 3) 격자 벡터 행 (Å).
+    symbols, positions_A
+        원자 원소와 직교좌표 (Å).
+    source_files
+        읽은 파일 경로 → SHA-256.
+    """
+
+    density: object
+    cell_A: object
+    symbols: tuple[str, ...]
+    positions_A: object
+    source_files: dict[str, str]

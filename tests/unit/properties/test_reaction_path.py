@@ -119,10 +119,10 @@ def test_invalid_geometry_contract_is_rejected(overrides):
         summarize([0, 1, -1], **overrides)
 
 
-def test_default_config_enables_both_plot_formats_and_provenance():
+def test_default_config_enables_plot_formats_and_provenance():
     config = ReactionPathConfig.from_yaml()
     assert config.plot_enabled
-    assert config.plot_formats == ("png", "svg")
+    assert config.plot_formats == ("png", "pdf", "svg")
     assert config.peak_energy_tolerance_eV == 1e-6
     assert len(config.source_sha256) == 64
     assert config.source_path.endswith("properties/reaction_path.yaml")
@@ -135,18 +135,12 @@ def test_default_config_enables_both_plot_formats_and_provenance():
         {"peak_energy_tolerance_eV": 0},
         {"peak_energy_tolerance_eV": True},
         {"peak_energy_tolerance_eV": np.nan},
-        {"dpi": True},
-        {"dpi": 1.5},
+        {"peak_energy_tolerance_eV": None},
         {"plot_enabled": 1},
         {"plot_formats": ["png", "png"]},
-        {"plot_formats": ["pdf"]},
-        {"grid_alpha": 2},
-        {"figure_size_inches": [0, 3]},
-        {"peak_energy_tolerance_eV": None},
-        {"font_size": "large"},
+        {"plot_formats": ["jpg"]},
+        {"plot_formats": []},
         {"plot_formats": [["png"]]},
-        {"grid_alpha": None},
-        {"figure_size_inches": ["wide", 3]},
     ],
 )
 def test_invalid_analysis_or_plot_settings_are_rejected(overrides):
@@ -164,13 +158,57 @@ def test_yaml_unknown_key_is_not_silently_ignored(tmp_path):
         ReactionPathConfig.from_yaml(path)
 
 
+_LEGACY_PLOT = {
+    "enabled": True,
+    "formats": ["png", "svg"],
+    "figure_size_inches": [7.0, 4.8],
+    "dpi": 180,
+    "font_size": 11.0,
+    "legend_font_size": 9.0,
+    "line_width": 1.5,
+    "marker_size": 4.0,
+    "path_color": "#475569",
+    "maximum_color": "#d62728",
+    "grid_alpha": 0.2,
+    "diagram_plateau_width": 0.35,
+    "diagram_curve_points": 81,
+    "diagram_line_style": "--",
+    "diagram_vertical_margin": 0.18,
+}
+
+
+def test_schema1_snapshot_and_legacy_manifest_still_load(tmp_path):
+    """배포된 snapshot(schema 1)과 과거 NEB manifest의 그림 스타일 key는 받아서 버린다."""
+    document = {
+        "schema_version": 1,
+        "reaction_path": {"peak_energy_tolerance_eV": 1.0e-6},
+        "plot": dict(_LEGACY_PLOT),
+    }
+    path = tmp_path / "reaction_path.yaml"
+    path.write_text(yaml.safe_dump(document))
+    legacy = ReactionPathConfig.from_yaml(path)
+    assert legacy.plot_formats == ("png", "svg")
+
+    manifest = {
+        "peak_energy_tolerance_eV": 1.0e-6,
+        "plot_enabled": True,
+        "plot_formats": ["png", "svg"],
+        **{k: v for k, v in _LEGACY_PLOT.items() if k not in {"enabled", "formats"}},
+        "source_path": None,
+        "source_sha256": None,
+    }
+    assert ReactionPathConfig.from_dict(manifest).plot_formats == ("png", "svg")
+    with pytest.raises(ValueError, match="unknown reaction path config"):
+        ReactionPathConfig.from_dict({**manifest, "typo": 1})
+    # schema 2에는 스타일 key를 쓸 수 없다.
+    document["schema_version"] = 2
+    path.write_text(yaml.safe_dump(document))
+    with pytest.raises(ValueError, match="missing or unexpected"):
+        ReactionPathConfig.from_yaml(path)
+
+
 def test_yaml_sequences_are_immutable_copies():
     formats = ["png", "svg"]
-    size = [7.0, 4.8]
-    config = replace(
-        ReactionPathConfig.from_yaml(), plot_formats=formats, figure_size_inches=size
-    )
+    config = replace(ReactionPathConfig.from_yaml(), plot_formats=formats)
     formats.clear()
-    size[0] = 0
     assert config.plot_formats == ("png", "svg")
-    assert config.figure_size_inches == (7.0, 4.8)

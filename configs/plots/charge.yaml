@@ -1,0 +1,30 @@
+# Bader 전하와 전하밀도 차이(Δρ) 그림 전용 스타일. 공통 값은 sheet.yaml, 구조 시점·크기는 render.yaml.
+schema_version: 1
+
+bader:
+  width: single
+  height_mm: 70.0
+  # 순전하 q = ZVAL − N 색 지도. 0을 가운데(흰색)에 둔 발산형 지도다. 빨강(+, 전자 잃음)–파랑(−).
+  colormap: RdBu_r
+  charge_limit_e: null          # 색 범위 ±값(e). null이면 |q|의 최댓값
+  colorbar_width_ratio: 0.05    # 색 막대 패널 폭 / 구조 패널 폭
+
+profile:
+  width: single
+  height_mm: 70.0
+  line_color: '#4A557D'
+  zero_line_style: ':'
+  zero_line_width: 0.5
+  show_atom_layers: true        # 원자 높이에 옅은 세로선
+  layer_line_color: '#B0B0B0'
+  layer_line_width: 0.3
+
+isosurface:
+  width: single
+  height_mm: 70.0
+  iso_value_e_per_A3: 0.002     # |Δρ| 등치면 값(e/Å³)
+  # VESTA 관례: 노랑 = 전자 증가(Δρ > 0), 청록 = 전자 감소(Δρ < 0)
+  positive_color: '#E6C229'
+  negative_color: '#2FB7C4'
+  alpha: 0.55
+  step_size: 1                  # marching cubes 격자 건너뛰기(1 = 모든 점). 크면 빠르고 거칠다

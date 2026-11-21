@@ -33,6 +33,7 @@ def test_official_config_yamls_are_all_packaged() -> None:
         "configs/calculations/vasp",
         "configs/workflows/tower_vasp",
         "configs/properties",
+        "configs/plots",
         "assets/lookups",
     )
     missing = sorted(

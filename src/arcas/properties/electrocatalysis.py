@@ -24,6 +24,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
 
+import numpy as np
+
 from arcas.properties.property_config import (
     AdsorbateFreeEnergyCorrections,
     ElectrocatalysisConfig,
@@ -528,3 +530,98 @@ def calculate_overpotentials(
         overpotential_orr_nonsolv=by_key[("orr", "nonsolv")].overpotential_V,
         paths=ordered_paths,
     )
+
+
+def volcano_descriptor(
+    result: ElectrocatalysisResult, reaction: str, correction: str
+) -> float:
+    """한 촉매 결과를 volcano의 가로축 값(eV)으로 바꾼다.
+
+    입력값
+    ------
+    result
+        :func:`calculate_overpotentials`의 결과.
+    reaction
+        ``her``(descriptor ΔG_H), ``oer``(ΔG_O − ΔG_OH), ``orr``(ΔG_OH).
+    correction
+        ``solv`` 또는 ``nonsolv``. 보정된 흡착 자유에너지를 쓴다.
+
+    오류
+    ----
+    결과에 해당 반응이 없거나(H 없는 HER) 이름이 틀리면 ``ValueError``.
+    """
+
+    if reaction not in result.reactions:
+        raise ValueError(f"result has no {reaction!r} path")
+    energies = result.corrected_adsorption_free_energies(correction)
+    if reaction == "her":
+        return energies["H"]
+    if reaction == "oer":
+        return energies["O"] - energies["OH"]
+    return energies["OH"]
+
+
+def volcano_overpotential(
+    descriptor_eV, reaction: str, *, config: ElectrocatalysisConfig
+) -> np.ndarray:
+    """scaling relation으로 줄인 2-단계 volcano 한계선의 과전압(V)을 계산한다.
+
+    입력값
+    ------
+    descriptor_eV
+        :func:`volcano_descriptor`와 같은 정의의 가로축 값 배열(eV).
+    reaction
+        ``her``, ``oer``, ``orr``.
+    config
+        평형전위 U_eq와 scaling 값 c = ΔG_OOH − ΔG_OH를 가진 설정.
+
+    기능
+    ----
+    - HER: η = |ΔG_H| / e. 경로 계산의 HER descriptor와 같은 정의다.
+    - OER: x = ΔG_O − ΔG_OH 일 때 두 중간 단계 ΔG₂ = x, ΔG₃ = c − x 중 큰 쪽이 전위를
+      정한다. η = max(x, c − x)/e − U_eq.
+    - ORR: x = ΔG_OH 일 때 첫 단계(O₂ → OOH*, ΔG_OOH = x + c)와 마지막 단계(OH* → H₂O)가
+      전위를 정한다. U_L = min(x, 4U_eq − c − x), η = U_eq − U_L.
+    음수는 경로 계산과 같은 방식으로 0으로 자른다.
+
+    반환값
+    ------
+    descriptor와 같은 모양의 과전압 배열(V).
+
+    주의
+    ----
+    한계선은 scaling relation을 가정한 이론적 상한 모양이다. 실제 촉매 점은 네 단계 전체로
+    계산한 :class:`ElectrocatalysisResult`의 과전압이므로 선 위나 아래에 올 수 있다.
+    """
+
+    x = np.asarray(descriptor_eV, dtype=float)
+    if not np.isfinite(x).all():
+        raise ValueError("volcano descriptor values must be finite")
+    equilibrium = config.equilibrium_potential(reaction)
+    scaling = float(config.ooh_oh_scaling_eV)
+    if reaction == "her":
+        overpotential = np.abs(x)
+    elif reaction == "oer":
+        overpotential = np.maximum(x, scaling - x) - equilibrium
+    elif reaction == "orr":
+        limiting = np.minimum(x, 4.0 * equilibrium - scaling - x)
+        overpotential = equilibrium - limiting
+    else:
+        raise ValueError(f"unknown electrocatalysis reaction: {reaction!r}")
+    return np.maximum(overpotential, 0.0)
+
+
+def volcano_apex(reaction: str, *, config: ElectrocatalysisConfig) -> float:
+    """:func:`volcano_overpotential` 한계선의 꼭대기 descriptor 값(eV)을 반환한다.
+
+    두 한계선이 만나는 점이다. HER은 ΔG_H = 0, OER은 x = c/2, ORR은 x = (4U_eq − c)/2.
+    그림이 꼭대기를 잘라 먹지 않도록 가로축 범위를 정할 때 쓴다.
+    """
+    scaling = float(config.ooh_oh_scaling_eV)
+    if reaction == "her":
+        return 0.0
+    if reaction == "oer":
+        return scaling / 2.0
+    if reaction == "orr":
+        return (4.0 * config.equilibrium_potential(reaction) - scaling) / 2.0
+    raise ValueError(f"unknown electrocatalysis reaction: {reaction!r}")

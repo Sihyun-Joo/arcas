@@ -1,0 +1,18 @@
+# NEB 반응 경로 그림 전용 스타일. 공통 값은 sheet.yaml이 정한다.
+schema_version: 1
+
+reaction_path:
+  width: single
+  height_mm: 60.0
+  path_color: '#4A557D'
+  maximum_color: '#D55E00'
+  # 0 eV 기준선은 데이터가 아닌 기준이므로 얇은 점선으로 구분한다.
+  reference_line_style: ':'
+  reference_line_width: 0.6
+  # 반응 에너지 도식: 상태 plateau 폭, TS 연결 포물선 표본 수(홀수), 위아래 여백 비율.
+  diagram_plateau_width: 0.35
+  diagram_curve_points: 81
+  diagram_line_style: '--'
+  diagram_vertical_margin: 0.18
+  annotate_transition_states: true
+  transition_state_label_format: '{:.2f}'

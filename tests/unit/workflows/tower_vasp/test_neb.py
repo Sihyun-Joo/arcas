@@ -232,9 +232,12 @@ def test_cpu_ordinary_to_ci_and_matched_force_pipeline(tmp_path, monkeypatch):
     assert status["candidates"][0]["ci_activation_barrier_eV"] == pytest.approx(1.2)
     assert (root / "reports/neb/pt_ooh/ordinary/plots/energy_profile.svg").is_file()
     assert (root / "reports/neb/pt_ooh/climbing/plots/convergence.png").is_file()
+    # 수치 상태는 그림 제목이 아니라 sheet 설명에 남긴다(MANUAL Plot [1]).
     assert (
-        "[ci_valid]"
-        in (root / "reports/neb/pt_ooh/climbing/plots/energy_profile.svg").read_text()
+        "ci_valid"
+        in (
+            root / "reports/neb/pt_ooh/climbing/plots/energy_profile_description.md"
+        ).read_text()
     )
     assert sorted(
         {

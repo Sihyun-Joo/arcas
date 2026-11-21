@@ -1,26 +1,34 @@
-"""실행기/모델과 분리한 중립 반응 경로 CSV·그림 출력."""
+"""실행기/모델과 분리한 중립 반응 경로 CSV·그림 출력.
+
+그림은 :mod:`arcas.plots.reaction_path`가 만들고 이 모듈은 저장 위치와 형식만 정한다.
+함수 이름과 반환값(형식 → 경로)은 기존 NEB workflow·Tower VASP 호출부를 위해 유지한다.
+"""
 
 from __future__ import annotations
 
 import csv
+from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
-
+from arcas.plots.plot_config import ReactionPathPlotConfig, SheetConfig
+from arcas.plots.reaction_path import (
+    check_diagram_inputs,
+    plot_convergence_history,
+    plot_path_profile,
+    plot_reaction_diagram,
+)
+from arcas.plots.sheet import PlotSheet, save_sheet, style_context
 from arcas.properties.property_config import ReactionPathConfig
 from arcas.properties.reaction_path import ReactionPathSummary
 
 
 def check_plot(config: ReactionPathConfig) -> None:
-    """자동 그림을 요청했는데 의존성이 없으면 비싼 계산 전에 알린다."""
+    """자동 그림을 요청했는데 그림 설정·글꼴·matplotlib이 없으면 비싼 계산 전에 알린다."""
     if config.plot_enabled:
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        from matplotlib.colors import is_color_like
-        from matplotlib.figure import Figure
-
-        if not all(is_color_like(c) for c in (config.path_color, config.maximum_color)):
-            raise ValueError("reaction path plot colors are invalid")
-        FigureCanvasAgg(Figure())
+        sheet_config = SheetConfig.from_yaml()
+        ReactionPathPlotConfig.from_yaml()
+        with style_context(sheet_config):
+            pass
 
 
 def _summary(value):
@@ -28,74 +36,45 @@ def _summary(value):
     return value.to_dict() if isinstance(value, ReactionPathSummary) else dict(value)
 
 
-def plot_path(
-    summary, *, output_prefix, config: ReactionPathConfig, status="unknown"
+def _save(
+    sheet: PlotSheet, output_prefix, config: ReactionPathConfig, context: dict
 ) -> dict[str, Path]:
-    """입력값: properties summary, 출력 prefix, 공통 그림 설정과 수치 상태.
+    """``ReactionPathConfig.plot_formats``로 저장하고 형식별 그림 경로만 돌려준다.
 
-    반환값: PNG/SVG 경로. 실제 이미지 점을 연결하며 TS 포물선 도식과 섞지 않는다.
+    같은 run을 다시 그리면(``regenerate_neb_outputs``) 이전 판을 ``archives/``로 옮긴다.
+    """
+    prefix = Path(output_prefix).expanduser()
+    sheet = replace(sheet, config=replace(sheet.config, formats=config.plot_formats))
+    paths = save_sheet(
+        sheet,
+        prefix.parent,
+        prefix.name,
+        provenance={"reaction_path_config": config.to_dict(), **context},
+        archive_existing=True,
+    )
+    return {fmt: paths[fmt] for fmt in config.plot_formats}
+
+
+def plot_path(
+    summary,
+    *,
+    output_prefix,
+    config: ReactionPathConfig,
+    status="unknown",
+    plot_config: ReactionPathPlotConfig | None = None,
+    sheet_config: SheetConfig | None = None,
+) -> dict[str, Path]:
+    """입력값: properties summary, 출력 prefix, 공통 설정과 수치 상태.
+
+    반환값: 형식별 그림 경로. 실제 이미지 점을 연결하며 TS 포물선 도식과 섞지 않는다.
+    그림을 끈 설정이면 아무것도 만들지 않고 빈 dict를 반환한다.
     """
     if not config.plot_enabled:
         return {}
-    check_plot(config)
-    import matplotlib as mpl
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    values = _summary(summary)
-    prefix = Path(output_prefix).expanduser()
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    paths = {}
-    with mpl.rc_context({"font.size": config.font_size}):
-        fig = Figure(figsize=config.figure_size_inches, layout="constrained")
-        FigureCanvasAgg(fig)
-        ax = fig.subplots()
-        x, y = values["cumulative_displacement_A"], values["relative_energies_eV"]
-        ax.plot(
-            x,
-            y,
-            "-o",
-            color=config.path_color,
-            linewidth=config.line_width,
-            markersize=config.marker_size,
-        )
-        imax = values["maximum_index"]
-        ax.plot(
-            x[imax],
-            y[imax],
-            "o",
-            color=config.maximum_color,
-            markersize=config.marker_size,
-            label="Path maximum",
-        )
-        ax.axhline(
-            0, color=config.path_color, linestyle="--", linewidth=config.line_width
-        )
-        ax.set(
-            xlabel="Cumulative path displacement (Å)",
-            ylabel="E(image) - E(IS) (eV)",
-            title="NEB potential-energy path [" + status + "]",
-        )
-        ax.text(
-            0.02,
-            0.98,
-            "Forward = {:.4f} eV\nReverse = {:.4f} eV\nΔE = {:.4f} eV".format(
-                values["forward_path_height_eV"],
-                values["reverse_path_height_eV"],
-                values["reaction_energy_eV"],
-            ),
-            transform=ax.transAxes,
-            ha="left",
-            va="top",
-        )
-        ax.grid(alpha=config.grid_alpha)
-        ax.legend(fontsize=config.legend_font_size, loc="best")
-        for extension in config.plot_formats:
-            path = prefix.with_name(prefix.name + "." + extension)
-            fig.savefig(path, dpi=config.dpi)
-            paths[extension] = path
-        fig.clear()
-    return paths
+    sheet = plot_path_profile(
+        _summary(summary), status=status, config=plot_config, sheet_config=sheet_config
+    )
+    return _save(sheet, output_prefix, config, {"status": status})
 
 
 def plot_convergence(
@@ -105,59 +84,27 @@ def plot_convergence(
     config: ReactionPathConfig,
     status="unknown",
     thresholds=None,
+    plot_config: ReactionPathPlotConfig | None = None,
+    sheet_config: SheetConfig | None = None,
 ) -> dict[str, Path]:
-    """입력값: stage_id/step/residual 기록. 반환값: backend 독립 수렴 그림.
+    """입력값: stage_id/step/residual 기록. 반환값: 형식별 수렴 그림 경로.
 
-    주의: IDPP 목적함수는 물리 NEB residual이 아니므로 history에 섞지 않는다.
+    기록이 없으면 그림을 만들지 않는다. IDPP 목적함수는 물리 NEB residual이 아니므로
+    history에 섞지 않는다.
     """
     if not config.plot_enabled:
         return {}
-    grouped = {}
-    for row in history:
-        stage, step, residual = row["stage_id"], row["step"], row["residual"]
-        if not np.isfinite(residual) or not np.isfinite(step):
-            raise ValueError("convergence history must be finite")
-        entry = grouped.setdefault(stage, [[], []])
-        entry[0].append(step)
-        entry[1].append(residual)
-    if not grouped:
+    history = list(history)
+    if not history:
         return {}
-    check_plot(config)
-    import matplotlib as mpl
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    prefix = Path(output_prefix).expanduser()
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    paths = {}
-    with mpl.rc_context({"font.size": config.font_size}):
-        fig = Figure(figsize=config.figure_size_inches, layout="constrained")
-        FigureCanvasAgg(fig)
-        ax = fig.subplots()
-        for stage, (steps, residuals) in grouped.items():
-            (line,) = ax.plot(
-                steps, residuals, label=stage, linewidth=config.line_width
-            )
-            if thresholds and stage in thresholds:
-                ax.axhline(
-                    thresholds[stage],
-                    color=line.get_color(),
-                    linestyle="--",
-                    linewidth=config.line_width,
-                )
-        ax.set(
-            xlabel="Optimizer step within stage",
-            ylabel="Maximum mobile NEB force residual (eV/Å)",
-            title="NEB convergence [" + status + "]",
-        )
-        ax.grid(alpha=config.grid_alpha)
-        ax.legend(fontsize=config.legend_font_size)
-        for extension in config.plot_formats:
-            path = prefix.with_name(prefix.name + "." + extension)
-            fig.savefig(path, dpi=config.dpi)
-            paths[extension] = path
-        fig.clear()
-    return paths
+    sheet = plot_convergence_history(
+        history,
+        status=status,
+        thresholds=thresholds,
+        config=plot_config,
+        sheet_config=sheet_config,
+    )
+    return _save(sheet, output_prefix, config, {"status": status})
 
 
 def export_report(
@@ -169,7 +116,7 @@ def export_report(
     status="unknown",
     thresholds=None,
 ) -> dict[str, Path]:
-    """입력값: 저장된 summary/수렴 scalar 기록. 반환값: CSV와 PNG/SVG 경로.
+    """입력값: 저장된 summary/수렴 scalar 기록. 반환값: CSV와 형식별 그림 경로.
 
     기능: backend별 repository를 모르고 중립 관측 값만 출력한다.
     주의: 수치 실패를 성공으로 승격하거나 ordinary path height를 CI 장벽으로 바꾸지 않는다.
@@ -242,132 +189,40 @@ def plot_diagram(
     state_labels,
     output_prefix,
     config: ReactionPathConfig,
-    title="Reaction energy diagram",
-    energy_label="Relative energy (eV)",
+    title=None,
+    energy_label=r"$E$ (eV)",
+    plot_config: ReactionPathPlotConfig | None = None,
+    sheet_config: SheetConfig | None = None,
 ) -> dict[str, Path]:
-    """같은 기준의 상태/TS 높이를 보존하며 TS를 포물선 모양으로 연결한다.
+    """같은 기준의 상태/TS 높이를 보존하며 TS를 포물선 모양으로 연결한 도식을 저장한다.
 
     입력값
     ------
-    state_energies_eV: n개 중간 상태의 상대 에너지. CHE 보정과 공통 기준은 호출자가 정한다.
-    transition_state_energies_eV: n-1개 구간의 TS 절대 높이 또는 None.
-        activation barrier 자체가 아니라 해당 IS 높이에 barrier를 더한 높이를 받는다.
-    state_labels: n개 상태 이름. output_prefix: 확장자를 제외한 출력 경로.
-    config: YAML에서 읽은 그림 설정. energy_label: 계산 근거에 맞춘 축 이름.
+    state_energies_eV, transition_state_energies_eV, state_labels, energy_label
+        :func:`arcas.plots.reaction_path.plot_reaction_diagram`과 같다.
+    output_prefix
+        확장자를 제외한 출력 경로.
+    title
+        호환용 인자. MANUAL Plot [1]에 따라 그림에 쓰지 않고 출처 기록에만 남긴다.
 
     반환값
     ------
-    PNG/SVG 형식별 경로. 입력 에너지와 실제 NEB 이미지의 표본값은 변경하지 않는다.
-
-    주의
-    ----
-    두 이차함수 가지는 endpoint와 TS를 연결하는 도식이다. 곡률/가로축에는 kinetics 의미가 없다.
-    None은 TS 미제공 구간으로 직선 연결만 한다. endpoint보다 낮은 TS는 임의로 올리지 않고 거부한다.
-    전위/용매/진동 보정을 이 시각화 함수가 만들어 주지 않는다.
+    형식별 그림 경로. 입력이 잘못되면 그림 설정과 무관하게 ``ValueError``를 낸다.
     """
     if not isinstance(config, ReactionPathConfig):
         raise TypeError("config must be ReactionPathConfig")
-    states = np.asarray(state_energies_eV, dtype=float)
-    peaks = list(transition_state_energies_eV)
-    labels = list(state_labels)
-    if states.ndim != 1 or len(states) < 2 or not np.isfinite(states).all():
-        raise ValueError("state energies require at least two finite scalar values")
-    if len(peaks) != len(states) - 1 or len(labels) != len(states):
-        raise ValueError("TS and label counts must match the state sequence")
-    if any(not isinstance(label, str) or not label.strip() for label in labels):
-        raise ValueError("state_labels must be nonempty strings")
-    for i, peak in enumerate(peaks):
-        if peak is not None:
-            if (
-                isinstance(peak, (bool, np.bool_))
-                or not np.isscalar(peak)
-                or not np.isfinite(float(peak))
-                or float(peak) < max(states[i], states[i + 1])
-            ):
-                raise ValueError(
-                    "TS height must be finite and at least both adjacent state energies"
-                )
-            peaks[i] = float(peak)
     if not config.plot_enabled:
+        # 그림을 끈 설정에서도 입력 오류는 똑같이 알린다.
+        check_diagram_inputs(
+            state_energies_eV, transition_state_energies_eV, state_labels
+        )
         return {}
-    check_plot(config)
-    import matplotlib as mpl
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    prefix = Path(output_prefix).expanduser()
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    paths = {}
-    with mpl.rc_context({"font.size": config.font_size}):
-        fig = Figure(figsize=config.figure_size_inches, layout="constrained")
-        FigureCanvasAgg(fig)
-        ax = fig.subplots()
-        half = config.diagram_plateau_width / 2
-        for i, energy in enumerate(states):
-            ax.plot(
-                [i - half, i + half],
-                [energy, energy],
-                color=config.path_color,
-                linewidth=config.line_width,
-            )
-        for i, peak in enumerate(peaks):
-            left, right = i + half, i + 1 - half
-            if peak is None:
-                ax.plot(
-                    [left, right],
-                    states[i : i + 2],
-                    color=config.path_color,
-                    linestyle=config.diagram_line_style,
-                    linewidth=config.line_width,
-                )
-                continue
-            middle = (left + right) / 2
-            # 가운데 꼭짓점을 공유하는 두 포물선: 서로 다른 IS/FS 높이에서도 peak를 정확히 보존한다.
-            count = (config.diagram_curve_points + 1) // 2
-            x_left = np.linspace(left, middle, count)
-            x_right = np.linspace(middle, right, count)
-            y_left = (
-                peak - (peak - states[i]) * ((x_left - middle) / (left - middle)) ** 2
-            )
-            y_right = (
-                peak
-                - (peak - states[i + 1]) * ((x_right - middle) / (right - middle)) ** 2
-            )
-            x = np.concatenate([x_left, x_right[1:]])
-            y = np.concatenate([y_left, y_right[1:]])
-            ax.plot(
-                x,
-                y,
-                color=config.maximum_color,
-                linestyle=config.diagram_line_style,
-                linewidth=config.line_width,
-                label="Schematic TS connection" if i == 0 else None,
-            )
-            ax.annotate(
-                f"TS {i + 1}: {peak:.3f} eV",
-                (middle, peak),
-                xytext=(0, config.font_size),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-                fontsize=config.legend_font_size,
-            )
-        ax.set(
-            xticks=np.arange(len(states)),
-            xticklabels=labels,
-            xlabel="Reaction coordinate",
-            ylabel=energy_label,
-            title=title,
-        )
-        ax.grid(axis="y", alpha=config.grid_alpha)
-        ax.margins(y=config.diagram_vertical_margin)
-        fig.supxlabel(
-            "Schematic curves; state and TS heights are supplied values",
-            fontsize=config.legend_font_size,
-        )
-        for extension in config.plot_formats:
-            path = prefix.with_name(prefix.name + "." + extension)
-            fig.savefig(path, dpi=config.dpi)
-            paths[extension] = path
-        fig.clear()
-    return paths
+    sheet = plot_reaction_diagram(
+        state_energies_eV,
+        transition_state_energies_eV,
+        state_labels=state_labels,
+        energy_label=energy_label,
+        config=plot_config,
+        sheet_config=sheet_config,
+    )
+    return _save(sheet, output_prefix, config, {"title": title})

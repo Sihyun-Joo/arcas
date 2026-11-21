@@ -40,8 +40,10 @@ def test_report_exports_real_profile_and_convergence_in_png_svg(tmp_path):
     assert set(paths) == {
         "path_profile",
         "energy_profile_png",
+        "energy_profile_pdf",
         "energy_profile_svg",
         "convergence_png",
+        "convergence_pdf",
         "convergence_svg",
     }
     assert all(path.is_file() and path.stat().st_size > 0 for path in paths.values())
@@ -85,6 +87,7 @@ def test_diagram_is_shared_by_legacy_wrapper(tmp_path):
 
 
 def test_report_imports_only_allowed_arcas_layers():
+    """report는 계산·저장소를 모르고 properties 결과와 plots 그림만 조합한다."""
     import arcas.workflows.reaction_path_report as report
 
     tree = ast.parse(Path(report.__file__).read_text())
@@ -92,7 +95,31 @@ def test_report_imports_only_allowed_arcas_layers():
         node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
     ]
     assert all(
-        not module.startswith("arcas.") or module.startswith("arcas.properties.")
+        not module.startswith("arcas.")
+        or module.startswith(("arcas.properties.", "arcas.plots."))
         for module in imported
         if module
     )
+
+
+def test_regenerating_report_archives_previous_figures(tmp_path):
+    """같은 run을 다시 그리면 이전 그림을 덮어쓰지 않고 archives/로 옮긴다."""
+    config = replace(ReactionPathConfig.from_yaml(), plot_formats=("png",))
+    for _ in range(2):
+        export_report(_summary(), [], output_directory=tmp_path, config=config)
+    plots = tmp_path / "plots"
+    assert (plots / "energy_profile.png").is_file()
+    archived = list((plots / "archives").glob("*/energy_profile.png"))
+    assert len(archived) == 1
+
+
+def test_disabled_diagram_still_validates_inputs(tmp_path):
+    config = replace(ReactionPathConfig.from_yaml(), plot_enabled=False)
+    with pytest.raises(ValueError, match="TS height"):
+        plot_diagram(
+            [0.0, -0.4],
+            [-1.0],
+            state_labels=["IS", "FS"],
+            output_prefix=tmp_path / "x",
+            config=config,
+        )

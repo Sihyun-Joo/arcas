@@ -10,6 +10,11 @@
 4. **패키지 이름과 같은 모듈명이 없을 것**. 파일명의 문맥은 접두사가 아니라 서브패키지
    경로가 소유한다 (2026-08-14 갱신).
 5. 어떤 이름이든 **정의한 모듈에서 직접 import할 것** (재수출 우회 금지)
+6. ``plots``는 ``config``, ``structures``, ``adsorption``, ``properties``만 import하고,
+   ``plots``를 import하는 패키지는 ``workflows``뿐일 것 (2026-11-21 추가)
+7. ``plots.plot_config``는 ``plots``의 leaf이고 ``plots``의 모든 ``*Config``가 거기 있을 것
+8. matplotlib 같은 그림 라이브러리는 ``plots`` 안에서만 import할 것
+   (설계: ``docs/decisions/PLOTS_MODULE_PLAN.md`` §3)
 """
 
 from __future__ import annotations
@@ -272,4 +277,133 @@ def test_names_are_imported_from_the_module_that_defines_them() -> None:
     assert offenders == [], (
         "재수출을 타고 우회 import 하고 있습니다. 정의한 모듈에서 직접 가져오십시오:\n  "
         + "\n  ".join(offenders)
+    )
+
+
+#: ``plots``가 import할 수 있는 패키지. 그림은 계산된 결과 객체와 구조 객체만 받으므로 파일
+#: 읽기(``calculations``), 저장소(``storage``), 실행 순서(``workflows``)를 몰라야 한다.
+PLOTS_ALLOWED_PACKAGES = {"plots", "config", "structures", "adsorption", "properties"}
+
+#: ``plots``를 import할 수 있는 패키지. 물리·저장 계층이 그림 라이브러리에 묶이지 않도록
+#: 읽기 → 계산 → 그림 → 저장 순서를 정하는 ``workflows``만 그림을 호출한다.
+PLOTS_IMPORTERS = {"plots", "workflows"}
+
+#: ``plots`` 밖에서 import하면 안 되는 그림 라이브러리의 최상위 이름.
+PLOTTING_LIBRARIES = {"matplotlib", "pyvista"}
+
+#: 그리지 않고 설치 여부만 확인하는 import. 제출 전 검사(preflight)가 원격 작업에 필요한
+#: 의존성을 미리 확인하는 것이므로 그림 코드가 아니며, 옮길 대상도 아니다.
+PLOTTING_AVAILABILITY_CHECKS = {
+    "arcas.workflows.tower_vasp.for_nurion.submission",
+}
+
+
+def _module_name(path: pathlib.Path) -> str:
+    name = ".".join(path.relative_to(ROOT.parent).with_suffix("").parts)
+    return name[: -len(".__init__")] if name.endswith(".__init__") else name
+
+
+def test_plots_imports_only_allowed_packages() -> None:
+    """``plots``가 ``calculations``·``storage``·``workflows``를 import하면 안 된다."""
+
+    top, lazy = _import_graph()
+    offenders = sorted(
+        f"{source} → {target}"
+        for source, targets in list(top.items()) + list(lazy.items())
+        if _subpackage(source) == "plots"
+        for target in targets
+        if _subpackage(target) not in PLOTS_ALLOWED_PACKAGES | {"arcas"}
+    )
+    assert offenders == [], f"plots가 허용하지 않은 패키지를 import 합니다: {offenders}"
+
+
+def test_only_workflows_import_plots() -> None:
+    """``properties`` 등 하위 계층이 그림 패키지에 의존하면 안 된다."""
+
+    top, lazy = _import_graph()
+    offenders = sorted(
+        f"{source} → {target}"
+        for source, targets in list(top.items()) + list(lazy.items())
+        if _subpackage(source) not in PLOTS_IMPORTERS
+        for target in targets
+        if _subpackage(target) == "plots"
+    )
+    assert offenders == [], f"workflows 밖에서 plots를 import 합니다: {offenders}"
+
+
+def test_plot_config_is_a_leaf_module() -> None:
+    """``plot_config``는 같은 패키지와 그림 라이브러리를 import하지 않아야 한다.
+
+    그래야 모든 그림 모듈이 순환 없이 설정을 가져가고, matplotlib이 없는 환경에서도 설정을
+    검증할 수 있다.
+    """
+
+    top, lazy = _import_graph()
+    name = "arcas.plots.plot_config"
+    internal = {
+        target
+        for target in top.get(name, set()) | lazy.get(name, set())
+        if target.startswith("arcas.plots")
+    }
+    assert internal == set(), (
+        f"plot_config.py 가 같은 패키지를 import 합니다: {sorted(internal)}"
+    )
+    tree = ast.parse((ROOT / "plots" / "plot_config.py").read_text(encoding="utf-8"))
+    libraries = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        node.module.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert libraries.isdisjoint(PLOTTING_LIBRARIES), (
+        "plot_config.py 는 그림 라이브러리 없이 import 되어야 합니다"
+    )
+
+
+def test_all_plot_config_classes_live_in_plot_config() -> None:
+    """``plots`` 안의 ``*Config`` 정의가 ``plot_config.py`` 밖에 있으면 안 된다."""
+
+    offenders: list[str] = []
+    for path in sorted((ROOT / "plots").glob("*.py")):
+        if path.name == "plot_config.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        offenders.extend(
+            f"{path.name}::{node.name}"
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name.endswith("Config")
+        )
+    assert offenders == [], f"plot_config.py 밖에서 정의된 config 클래스: {offenders}"
+
+
+def test_plotting_libraries_are_imported_only_in_plots() -> None:
+    """그림 라이브러리는 ``plots`` 안에서만, 함수 안 지연 import까지 포함해 검사한다."""
+
+    importers: set[str] = set()
+    for path in sorted(ROOT.rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots = {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                roots = {node.module.split(".")[0]}
+            else:
+                continue
+            if roots & PLOTTING_LIBRARIES:
+                importers.add(_module_name(path))
+    outside = {name for name in importers if _subpackage(name) != "plots"}
+    allowed = PLOTTING_AVAILABILITY_CHECKS
+    unexpected = sorted(outside - allowed)
+    stale = sorted(allowed - outside)
+    assert unexpected == [], (
+        f"plots 밖에서 그림 라이브러리를 import 합니다: {unexpected}"
+    )
+    assert stale == [], (
+        f"더 이상 그림 라이브러리를 import 하지 않는 모듈을 허용 목록에서 지우십시오: {stale}"
     )

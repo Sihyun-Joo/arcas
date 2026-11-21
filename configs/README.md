@@ -11,8 +11,22 @@ configs/
 ├── methods/        계산 방법 registry
 ├── calculations/   계산 실행 (장비·batch·수렴)
 ├── properties/     γ·Wulff·bulk 안정성·electrocatalysis 물성 설정
+├── plots/          그림 스타일 (arcas.plots)
 └── campaigns/      campaign 별 고정 설정
 ```
+
+그림 스타일 — `plots/`
+
+- `sheet.yaml`: 모든 그림이 공유하는 sheet 스타일. 글꼴(Arial)과 역할별 글씨 크기, 89/180 mm 너비,
+  닫힌 축의 선 두께, 색약 친화 팔레트, ○ marker, 저장 형식(png 600 dpi, pdf, svg). 값은 MANUAL Plot
+  원칙과 plot-sheet skill `style.yaml`에 맞췄다. 일회성 변경은 복사한 YAML을 `SheetConfig.from_yaml()`에 넘긴다.
+- `electrocatalysis.yaml`: free-energy diagram(행 높이, plateau 폭, U = 0 / U_eq 선 색, PDS 화살표,
+  η 표기와 위치)과 volcano(점·한계선 색, 이름 표시) 스타일.
+- `reaction_path.yaml`: NEB 경로·수렴·반응 에너지 도식 스타일(경로·최고점 색, TS 포물선 표본 수 등).
+- `render.yaml`: 원자구조 렌더링. 기본 mode(light | webgl), 역할별 시점(slab·slab_unit 16°/b-edge/yaw 5°,
+  top 90°, bulk 35.26°/45°), 표시 반지름 0.8 Å, 결합 0.1 Å, VESTA 색, cell 색, webgl Python 경로.
+- `electronic_structure.yaml`: DOS(에너지 창, 총 DOS 색, spin-down 음수 표시)와 band structure 스타일.
+- `charge.yaml`: Bader 색 지도, Δρ(z) 그래프, Δρ 등치면 값·색(노랑 증가 / 청록 감소).
 
 구조 설정 — `structures/`
 
@@ -50,8 +64,10 @@ configs/
 
 - `properties/gamma_wulff.yaml`: γ 변환 상수, Wulff 동률·on-wulff 허용오차(각 1e-4),
   R-trigonal 변환, bulk 안정성 문턱값(`stable` 1e-6 / `metastable` 0.1 eV/atom)
-- `properties/electrocatalysis.yaml` (`schema_version: 3`): 흡착에너지에서 HER/OER/ORR
-  열역학적 과전압과 free-energy diagram을 만들 때 사용하는 설정
+- `properties/electrocatalysis.yaml` (`schema_version: 4`): 흡착에너지에서 HER/OER/ORR
+  열역학적 과전압과 volcano 한계선을 계산할 때 쓰는 물리 설정. 그림 스타일은 `plots/electrocatalysis.yaml`
+  (2026-11-21). 배포된 schema 3 snapshot도 읽고, 그 `diagram` 절은 쓰지 않는다.
+- `properties/electronic_structure.yaml`: band gap 판정 허용오차와 band center 적분 구간
 
 `electrocatalysis.yaml`의 책임은 다음과 같습니다.
 
@@ -61,9 +77,7 @@ configs/
   - nonsolv: `{H: 0.24, O: 0.07, OH: 0.35, OOH: 0.44}` eV
 - 평형전위: HER 0 V, OER/ORR 1.23 V
 - 네 OER 단계 자유에너지 합을 확인하는 수치 허용오차
-- 3×2 그림의 크기, 해상도, 글꼴, 범례, plateau 폭과 설명문 여백
-- 반응별 설명문 위치: HER/OER은 왼쪽 위, ORR은 왼쪽 아래
-- OER/ORR 평형전위 경로의 PDS 반응 방향 화살표 색상·굵기·화살촉 크기
+- volcano 한계선용 scaling relation ΔG_OOH − ΔG_OH = 3.2 eV와 그 출처
 
 이 YAML은 흡착에너지 자체나 calculation method를 고르지 않습니다. 현재 ARCAS
 `run_electrocatalysis()`는 같은 method와 같은 adsorbate reference set에서 얻은 `H`, `O`, `OH`,
@@ -92,9 +106,9 @@ NEB 설정
 - `calculations/neb.yaml`: 총 image 수, endpoint force 기준, mapping/PBC 검증 허용오차,
   IDPP/ordinary/CI MDMin 단계, 재평가 허용오차, trajectory/checkpoint 주기를 정의합니다.
 - `trajectory_interval_steps: 1`이 기본입니다. 간격을 늘려도 초기·단계 종료·최종 band는 보존합니다.
-- `properties/reaction_path.yaml`: path maximum 동률 판정, PNG/SVG 및 그림 스타일 설정입니다.
-  `diagram_plateau_width`, `diagram_curve_points`, `diagram_line_style`은 TS를 두 포물선 가지로
-  연결하는 free-energy 도식의 표시만 바꿉니다. 계산 에너지나 전위 보정값을 바꾸지 않습니다.
+- `properties/reaction_path.yaml` (`schema_version: 2`): path maximum 동률 판정과 그림 저장 여부·형식
+  (png/pdf/svg). 그림 스타일은 `plots/reaction_path.yaml`이다. 배포된 schema 1 snapshot과 과거
+  NEB manifest의 스타일 key는 읽고 버린다.
 
 사용 예제와 출력·재시작 계약: [NEB](../docs/architecture/NEB.md).
 
