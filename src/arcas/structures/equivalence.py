@@ -100,7 +100,10 @@ import numpy as np
 from ase import Atoms
 
 from arcas.structures.canonicalize import canonical_surface_frame_rotation
-from arcas.structures.structure_config import EquivalenceConfig, StructureValidationConfig
+from arcas.structures.structure_config import (
+    EquivalenceConfig,
+    StructureValidationConfig,
+)
 
 #: 사다리의 어느 칸에서 처음 막혔는지 나타내는 ``reason`` 값.
 REASONS = (
@@ -633,7 +636,7 @@ def surfaces_equivalent(
     입력값
     ------
     a, b
-        비교할 두 구조. :class:`~arcas.structures.PrimitivePlane`,
+        비교할 두 구조. :class:`~arcas.structures.SlabUnit`,
         :class:`~arcas.structures.Slab`, ``AdsorbateSlab`` 같은 ARCAS 표면 구조 객체나 raw
         ``ase.Atoms``를 받는다. **a가 기준이고 b를 a에 맞춘다.**
     allow_normal_reversal

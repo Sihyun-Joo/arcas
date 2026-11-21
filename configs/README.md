@@ -21,9 +21,9 @@ configs/
 - `slab.yaml`: adsorption/gamma Slab의 최소 길이와 vacuum
 - `surface_tagging.yaml`: 공통 tagging 알고리즘과 adsorption/gamma별 독립적인
   `enabled`, `tag_top`, `tag_bottom` 규칙
-- `termination.yaml`: scan 규칙(`mid_gap`), 높이 후보 병합, `surface_id_token`
+- `termination.yaml`: scan 규칙(`mid_gap`), 규칙별 tolerance, 최상층 원자군 audit와 `surface_id_token`
 - `equivalence.yaml`: 구조 동등성 판정 tolerance와 면내 정수 변환 탐색 범위
-- `structure_validation.yaml`: PrimitivePlane 천장 계약 등 불변조건
+- `structure_validation.yaml`: SlabUnit의 PBC·정준 좌표계와 천장 여유 상한 (`max_top_gap_fraction`) 등 불변조건
 - `identity.yaml`: 구조 ID 생성 규칙
 
 흡착 구조 생성 설정 — `adsorption/`

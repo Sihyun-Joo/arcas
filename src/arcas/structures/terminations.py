@@ -1,4 +1,4 @@
-"""OrientedBulk를 자를 위치를 정하고 termination(PrimitivePlane)을 생성한다.
+"""OrientedBulk를 자를 위치를 정하고 termination(SlabUnit)을 생성한다.
 
 ``t_idx``는 저장된 termination의 **조밀한 순번 1..n**이다(자른 위치 오름차순). 2026-08-08
 이전의 "대표 원자의 candidate rank"라는 희소 번호가 아니다 — 근거는 :func:`build_terminations`
@@ -13,10 +13,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from ase import Atoms
 
-from arcas.structures.structure_identifiers import make_surface_id, with_atom_uids
 from arcas.structures.oriented_bulk import OrientedBulk
-from arcas.structures.primitive_plane import PrimitivePlane
+from arcas.structures.slab_unit import SlabUnit
 from arcas.structures.structure_config import TerminationConfig
+from arcas.structures.structure_identifiers import make_surface_id, with_atom_uids
 
 if TYPE_CHECKING:
     from arcas.structures.structure_config import EquivalenceConfig
@@ -40,9 +40,9 @@ class TerminationCandidateAudit:
 
 @dataclass(frozen=True, slots=True)
 class TerminationGenerationResult:
-    """생성된 PrimitivePlane과 전체 원자 후보 audit."""
+    """생성된 SlabUnit과 전체 원자 후보 audit."""
 
-    primitive_planes: tuple[PrimitivePlane, ...]
+    slab_units: tuple[SlabUnit, ...]
     candidates: tuple[TerminationCandidateAudit, ...]
 
 
@@ -110,7 +110,7 @@ def build_terminations(
     ```text
     1. 원자 높이를 모은다                     rank_termination_atoms
     2. 규칙이 자를 위치를 정한다               termination_strategies.resolve_scan(cfg.scan)
-    3. 위치마다 잘라 PrimitivePlane 후보를 만든다
+    3. 위치마다 잘라 SlabUnit 후보를 만든다
     4. 물리적으로 같은 후보를 묶는다           equivalence.surfaces_equivalent
     5. 남은 것에 1부터 조밀한 t_idx를 붙인다
     ```
@@ -165,7 +165,7 @@ def build_terminations(
 
     ordinal_of = {kept: number for number, kept in enumerate(representatives, start=1)}
 
-    primitive_planes: list[PrimitivePlane] = []
+    slab_units: list[SlabUnit] = []
     audits: list[TerminationCandidateAudit] = []
     for index, shift in enumerate(shifts):
         group = _atoms_at_top(ranked, shift=shift, c_z=c_z, config=cfg)
@@ -173,8 +173,8 @@ def build_terminations(
         stored = owner[index] == index
         t_idx = ordinal_of[index] if stored else None
         if stored:
-            primitive_planes.append(
-                _finish_plane(
+            slab_units.append(
+                _finish_slab_unit(
                     oriented_bulk,
                     cuts[index],
                     shift=shift,
@@ -207,7 +207,7 @@ def build_terminations(
             )
         )
 
-    return TerminationGenerationResult(tuple(primitive_planes), tuple(audits))
+    return TerminationGenerationResult(tuple(slab_units), tuple(audits))
 
 
 def _atoms_at_top(
@@ -243,7 +243,7 @@ def _cut_atoms(
     *,
     config: TerminationConfig,
 ) -> Atoms:
-    """``shift`` 에서 잘라 PrimitivePlane 모양 ``Atoms`` 를 만든다 (ID 는 아직 안 붙인다)."""
+    """``shift`` 에서 잘라 SlabUnit 모양 ``Atoms`` 를 만든다 (ID 는 아직 안 붙인다)."""
 
     atoms = oriented_bulk.to_atoms()
     fractional = atoms.get_scaled_positions(wrap=True)
@@ -277,7 +277,7 @@ def _cut_atoms(
     return atoms
 
 
-def _finish_plane(
+def _finish_slab_unit(
     oriented_bulk: OrientedBulk,
     atoms: Atoms,
     *,
@@ -287,8 +287,8 @@ def _finish_plane(
     source_atom_uids: tuple[str, ...],
     termination_ordinal: int,
     config: TerminationConfig,
-) -> PrimitivePlane:
-    """잘린 ``Atoms`` 에 ID 와 provenance 를 붙여 :class:`PrimitivePlane` 으로 만든다."""
+) -> SlabUnit:
+    """잘린 ``Atoms`` 에 ID 와 provenance 를 붙여 :class:`SlabUnit` 으로 만든다."""
 
     surface_id = (
         make_surface_id(
@@ -319,7 +319,7 @@ def _finish_plane(
         "top_convention": "frac_c_isclose_1_wrap_false",
         "builder_version": "termination_v2_scan",
     }
-    return PrimitivePlane(
+    return SlabUnit(
         atoms,
         surface_id=surface_id,
         bulk_id=oriented_bulk.bulk_id,

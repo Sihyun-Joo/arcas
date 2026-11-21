@@ -1,4 +1,4 @@
-"""``PrimitivePlane``에서 ``Slab``으로 가는 결정론적 전진 변환.
+"""``SlabUnit``에서 ``Slab``으로 가는 결정론적 전진 변환.
 
 이 모듈의 물리 규칙은 다음 최신 검증 코드를 기준으로 한다.
 
@@ -26,14 +26,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 from ase import Atoms
 
-from arcas.structures.primitive_plane import PrimitivePlane
+from arcas.structures.slab import Slab, SlabPurpose
+from arcas.structures.slab_unit import SlabUnit
 from arcas.structures.structure_config import (
     SlabBuildConfig,
     StructureValidationConfig,
     SurfaceTaggingConfig,
 )
-from arcas.structures.slab import Slab, SlabPurpose
-from arcas.structures.structure_validation import assert_canonical_primitive_plane
+from arcas.structures.structure_validation import assert_canonical_slab_unit
 from arcas.structures.tagging import tag_surface_atoms
 
 
@@ -48,7 +48,7 @@ def adsorption_repeat(
     입력값
     ------
     atoms
-        정준화된 PrimitivePlane의 ASE ``Atoms``.
+        정준화된 SlabUnit의 ASE ``Atoms``.
     config
         최소 a/b 길이와 slab 두께. ``None``이면 기본 설정을 사용한다.
 
@@ -74,7 +74,7 @@ def adsorption_repeat(
     b_len = float(np.linalg.norm(cell[1]))
     c_height = abs(float(cell[2, 2]))
     if min(a_len, b_len, c_height) <= validation_config.zero_length_A:
-        raise ValueError("degenerate primitive-plane cell")
+        raise ValueError("degenerate slab-unit cell")
 
     return (
         max(1, int(math.ceil(cfg.min_ab_A / a_len))),
@@ -94,7 +94,7 @@ def gamma_repeat(
     입력값
     ------
     atoms
-        정준화된 PrimitivePlane의 ASE ``Atoms``.
+        정준화된 SlabUnit의 ASE ``Atoms``.
     config
         최소 slab 두께. ``None``이면 기본 설정을 사용한다.
 
@@ -105,7 +105,7 @@ def gamma_repeat(
 
     ``|c|``에서 ``c_z``로 바꾼 이유 (2026-08-06 결정)
     ------------------------------------------------
-    legacy ``slab_gamma_v4.db``는 primitive c vector의 길이 ``|c|``를 썼다. 그러나 slab의
+    legacy ``slab_gamma_v4.db``는 slab unit c vector의 길이 ``|c|``를 썼다. 그러나 slab의
     실제 두께는 표면 법선 방향 높이 ``c_z``이고, c가 기울어진 cell에서는 ``|c| > c_z``이므로
     ``|c|``로 반복 수를 정하면 목표 ``min_thickness_A``보다 **얇은** slab이 만들어진다.
     사용자가 물리적으로 옳은 ``c_z`` 기준을 채택하기로 결정했다.
@@ -126,13 +126,13 @@ def gamma_repeat(
     # legacy는 |c| = norm(cell[2]) 였다. 실제 두께인 법선 높이 c_z 로 바꿨다.
     c_height = abs(float(np.asarray(atoms.cell.array)[2, 2]))
     if c_height <= validation_config.zero_length_A:
-        raise ValueError("degenerate primitive-plane c vector")
+        raise ValueError("degenerate slab-unit c vector")
     nz = max(1, int(math.ceil(cfg.min_thickness_A / c_height)))
     return (1, 1, nz)
 
 
 def build_slab(
-    primitive_plane: PrimitivePlane,
+    slab_unit: SlabUnit,
     *,
     purpose: SlabPurpose | str,
     config: SlabBuildConfig | None = None,
@@ -140,12 +140,12 @@ def build_slab(
     tag_surface: bool = True,
     structure_config: "StructureConfig | None" = None,
 ) -> Slab:
-    """정준 PrimitivePlane에서 최종 Slab을 만든다.
+    """정준 SlabUnit에서 최종 Slab을 만든다.
 
     입력값
     ------
-    primitive_plane
-        tiling과 vacuum을 적용할 :class:`PrimitivePlane`.
+    slab_unit
+        tiling과 vacuum을 적용할 :class:`SlabUnit`.
     purpose
         ``adsorption`` 또는 ``gamma``. ``SlabPurpose`` enum이나 문자열로 지정한다.
     config
@@ -164,16 +164,16 @@ def build_slab(
 
     반환값
     ------
-    새 :class:`Slab` 객체. 입력 PrimitivePlane은 바뀌지 않는다.
+    새 :class:`Slab` 객체. 입력 SlabUnit은 바뀌지 않는다.
     """
 
-    structure_cfg = structure_config or primitive_plane.structure_config
+    structure_cfg = structure_config or slab_unit.structure_config
     cfg = config or structure_cfg.slab
     tagging_cfg = tagging_config or structure_cfg.surface_tagging
     validation_cfg = structure_cfg.validation
     slab_purpose = SlabPurpose(purpose)
-    term = primitive_plane.to_atoms()
-    assert_canonical_primitive_plane(term, validation_config=validation_cfg)
+    term = slab_unit.to_atoms()
+    assert_canonical_slab_unit(term, validation_config=validation_cfg)
 
     if slab_purpose is SlabPurpose.ADSORPTION:
         repeat = adsorption_repeat(
@@ -215,7 +215,7 @@ def build_slab(
         {
             "structure_type": "slab",
             "slab_purpose": slab_purpose.value,
-            "parent_structure_id": primitive_plane.surface_id,
+            "parent_structure_id": slab_unit.surface_id,
             "repeat": repeat,
             "vacuum_A": cfg.vacuum_A,
             **tagging_metadata,
@@ -225,16 +225,16 @@ def build_slab(
     return Slab(
         output,
         purpose=slab_purpose,
-        surface_id=primitive_plane.surface_id,
-        parent_structure_id=primitive_plane.surface_id,
+        surface_id=slab_unit.surface_id,
+        parent_structure_id=slab_unit.surface_id,
         repeat=repeat,
         vacuum_A=cfg.vacuum_A,
         metadata={
-            "bulk_id": primitive_plane.bulk_id,
-            "oriented_bulk_id": primitive_plane.oriented_bulk_id,
-            "miller": primitive_plane.miller,
-            "t_idx": primitive_plane.t_idx,
-            "shift": primitive_plane.shift,
+            "bulk_id": slab_unit.bulk_id,
+            "oriented_bulk_id": slab_unit.oriented_bulk_id,
+            "miller": slab_unit.miller,
+            "t_idx": slab_unit.t_idx,
+            "shift": slab_unit.shift,
             **tagging_metadata,
         },
         structure_config=structure_cfg,

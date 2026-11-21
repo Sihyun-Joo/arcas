@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 from ase import Atoms
@@ -51,7 +51,7 @@ class Slab(AtomicStructure):
         surface_id
             이 slab이 나타내는 surface ID.
         parent_structure_id
-            부모 PrimitivePlane의 ID.
+            부모 SlabUnit의 ID.
         repeat
             부모를 a/b/c 방향으로 각각 몇 번 반복했는지 나타내는 ``(nx, ny, nz)``.
         vacuum_A

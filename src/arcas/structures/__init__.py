@@ -7,7 +7,7 @@ structure_config.py      모든 *Config dataclass. 같은 패키지를 import �
    ↑
 base / structure_identifiers / symmetry / canonicalize / structure_validation / tagging / equivalence
    ↑
-bulk → oriented_bulk → primitive_plane → slab          구조 객체
+bulk → oriented_bulk → slab_unit → slab          구조 객체
    ↑
 orientation / terminations / builders / transforms      변환 로직
 ```
@@ -26,7 +26,7 @@ facade 패턴 — 구조 객체 메서드와 변환 함수는 한 쌍이다
 |---|---|
 | `Bulk.orient()` | `orientation.build_oriented_bulk()` |
 | `OrientedBulk.build_terminations()` | `terminations.build_terminations()` |
-| `PrimitivePlane.build_slab()` | `builders.build_slab()` |
+| `SlabUnit.build_slab()` | `builders.build_slab()` |
 
 메서드는 지연 import로 변환 함수를 부르고, 변환 모듈은 구조 객체를 top-level로 import한다.
 top-level만 보면 순환이 아니므로 실행에 문제가 없다. 이 세 쌍은
@@ -42,7 +42,7 @@ from arcas.structures.bulk import Bulk, CellType, Standardization
 from arcas.structures.canonicalize import (
     canonical_surface_frame_rotation,
     canonicalize_periodic_c_origin,
-    canonicalize_primitive_plane,
+    canonicalize_slab_unit,
     rotate_atoms,
 )
 from arcas.structures.equivalence import (
@@ -50,23 +50,16 @@ from arcas.structures.equivalence import (
     PreparedSurface,
     SurfaceEquivalence,
     SurfaceExtents,
-    surface_extents,
     deduplicate_surfaces,
     prepare_surface,
+    surface_extents,
     surfaces_equivalent,
-)
-from arcas.structures.structure_identifiers import (
-    make_oriented_bulk_id,
-    make_surface_id,
-    miller_text,
-    miller_token,
-    normalize_miller,
 )
 from arcas.structures.millers import enumerate_symmetrically_distinct_millers
 from arcas.structures.orientation import build_oriented_bulk
 from arcas.structures.oriented_bulk import OrientedBulk
-from arcas.structures.primitive_plane import PrimitivePlane
 from arcas.structures.slab import Slab, SlabPurpose
+from arcas.structures.slab_unit import SlabUnit
 from arcas.structures.structure_config import (
     BulkConfig,
     EquivalenceConfig,
@@ -79,16 +72,23 @@ from arcas.structures.structure_config import (
     SurfaceTaggingConfig,
     TerminationConfig,
 )
+from arcas.structures.structure_identifiers import (
+    make_oriented_bulk_id,
+    make_surface_id,
+    miller_text,
+    miller_token,
+    normalize_miller,
+)
+from arcas.structures.structure_validation import assert_canonical_slab_unit
+from arcas.structures.symmetry import make_spacegroup_analyzer
+from arcas.structures.tagging import tag_surface_atoms
 from arcas.structures.terminations import (
     TerminationCandidateAudit,
     TerminationGenerationResult,
     build_terminations,
 )
-from arcas.structures.structure_validation import assert_canonical_primitive_plane
-from arcas.structures.tagging import tag_surface_atoms
-from arcas.structures.symmetry import make_spacegroup_analyzer
 from arcas.structures.transforms import (
-    reduce_slab_to_primitive_plane,
+    reduce_slab_to_slab_unit,
     round_trip_equivalence,
     round_trip_error,
 )
@@ -105,7 +105,7 @@ __all__ = [
     "SurfaceExtents",
     "OrientedBulk",
     "OrientationConfig",
-    "PrimitivePlane",
+    "SlabUnit",
     "Slab",
     "SlabBuildConfig",
     "SlabPurpose",
@@ -118,10 +118,10 @@ __all__ = [
     "TerminationGenerationResult",
     "StructureValidationConfig",
     "IdentityConfig",
-    "assert_canonical_primitive_plane",
+    "assert_canonical_slab_unit",
     "canonical_surface_frame_rotation",
     "canonicalize_periodic_c_origin",
-    "canonicalize_primitive_plane",
+    "canonicalize_slab_unit",
     "rotate_atoms",
     "build_oriented_bulk",
     "make_oriented_bulk_id",
@@ -129,7 +129,7 @@ __all__ = [
     "miller_text",
     "miller_token",
     "normalize_miller",
-    "reduce_slab_to_primitive_plane",
+    "reduce_slab_to_slab_unit",
     "round_trip_equivalence",
     "round_trip_error",
     "surface_extents",

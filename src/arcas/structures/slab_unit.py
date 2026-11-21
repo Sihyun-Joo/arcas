@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Mapping
 
 from ase import Atoms
 
 from arcas.structures.base import AtomicStructure
 
 
-class PrimitivePlane(AtomicStructure):
+class SlabUnit(AtomicStructure):
     """하나의 termination을 나타내는 slab 생성 직전 구조.
 
     구조 조건
@@ -19,10 +19,11 @@ class PrimitivePlane(AtomicStructure):
     - ``a × b``로 계산한 표면 법선은 +z 방향이다.
     - ``c_z > 0``이다.
     - x/y 방향 PBC는 켜고 z 방향 PBC는 끈다.
-    - 최상단 candidate 원자는 Cartesian ``z = c_z``에 맞춘다.
+    - 원자는 천장 ``z = c_z``를 넘지 않으며 최상단 여유는 validation 설정 이내다.
+    - ``mid_gap``은 최상단 원자와 천장 사이의 간격을 허용한다.
     """
 
-    structure_type = "primitive_plane"
+    structure_type = "slab_unit"
 
     def __init__(
         self,
@@ -38,14 +39,14 @@ class PrimitivePlane(AtomicStructure):
         structure_config: "StructureConfig | None" = None,
         check: bool = True,
     ) -> None:
-        """PrimitivePlane 객체를 만든다.
+        """SlabUnit 객체를 만든다.
 
         입력값
         ------
         atoms
             termination이 정해진 ASE ``Atoms``. vacuum이 없어야 한다.
         surface_id
-            이 surface의 ID. 예: ``mp-103_h1k1l0_t1``. 값을 부여하려면
+            이 surface의 ID. 예: ``mp-103_h1k1l0_c1``. 값을 부여하려면
             ``bulk_id``도 반드시 있어야 한다.
         bulk_id
             최초 부모 bulk의 ID.
@@ -56,7 +57,8 @@ class PrimitivePlane(AtomicStructure):
         t_idx
             동일 OrientedBulk 안에서의 termination 번호. 1부터 시작한다.
         shift
-            최상단 candidate였던 부모 원자의 fractional c 좌표.
+            termination scan이 선택한 절단 위치의 fractional c 좌표.
+            ``mid_gap``과 ``layer_top``의 의미는 metadata의 ``termination_scan``으로 구분한다.
         metadata
             위 필드 외에 보존할 추가 정보.
         check
@@ -66,7 +68,7 @@ class PrimitivePlane(AtomicStructure):
 
         반환값
         ------
-        새 ``PrimitivePlane`` 객체. Python의 ``__init__``이므로 직접 반환되는 값은 없다.
+        새 ``SlabUnit`` 객체. Python의 ``__init__``이므로 직접 반환되는 값은 없다.
         """
 
         if structure_config is None:
@@ -94,16 +96,16 @@ class PrimitivePlane(AtomicStructure):
             self.validate()
 
     def validate(self) -> None:
-        """PrimitivePlane의 정준 좌표계, PBC, 최상단 정렬을 검사한다.
+        """SlabUnit의 정준 좌표계, PBC, 천장과 최상단 여유를 검사한다.
 
         문제가 없으면 아무 값도 반환하지 않는다. 조건을 위반하면 원인을 설명하는
         ``ValueError``가 발생한다.
         """
 
         super().validate()
-        from arcas.structures.structure_validation import assert_canonical_primitive_plane
+        from arcas.structures.structure_validation import assert_canonical_slab_unit
 
-        assert_canonical_primitive_plane(
+        assert_canonical_slab_unit(
             self._atoms,
             validation_config=self.structure_config.validation,
         )
@@ -116,7 +118,7 @@ class PrimitivePlane(AtomicStructure):
         *,
         tag_surface: bool = True,
     ) -> "Slab":
-        """현재 PrimitivePlane으로 adsorption 또는 gamma Slab을 만든다.
+        """현재 SlabUnit으로 adsorption 또는 gamma Slab을 만든다.
 
         입력값
         ------
@@ -148,7 +150,6 @@ class PrimitivePlane(AtomicStructure):
         )
 
 
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from arcas.structures.slab import Slab, SlabPurpose

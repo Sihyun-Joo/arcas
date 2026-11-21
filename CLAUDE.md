@@ -99,7 +99,7 @@ workflows     → adsorption, calculations, properties, storage, structures
 허용된 facade 3쌍 — 구조 객체의 메서드가 변환 모듈을 지연 import 하는 경우다.
 
 ```
-builders      ↔ primitive_plane    PrimitivePlane.build_slab()
+builders      ↔ slab_unit          SlabUnit.build_slab()
 bulk          ↔ orientation        Bulk.orient()
 oriented_bulk ↔ terminations       OrientedBulk.build_terminations()
 ```
@@ -121,7 +121,7 @@ oriented_bulk ↔ terminations       OrientedBulk.build_terminations()
 ```
 src/arcas/
 ├── config/        패키지 동봉 파일을 찾고(loader) 식별한다(checksums). leaf
-├── structures/    Bulk → OrientedBulk → PrimitivePlane → Slab   깨끗한 표면 사슬만
+├── structures/    Bulk → OrientedBulk → SlabUnit → Slab   깨끗한 표면 사슬만
 ├── adsorption/    Adsorbate, AdsorbateSlab, site 탐색·배치·sampling·dedup·이상 판정
 ├── properties/    γ, E_ads, Wulff, hull 거리, EAH, electrocatalysis ← 물리 공식은 전부 여기
 ├── calculations/  method registry, SevenNet, 세 실행기, batch profile, trajectory
@@ -182,9 +182,17 @@ VASP 전체 typed 설정 모듈은 `configuration.py`로 부른다.
 ### 구조 계보와 ID
 
 ```
-Bulk → OrientedBulk(= bulk + miller) → PrimitivePlane(= + termination) → Slab
+Bulk → OrientedBulk(= bulk + miller) → SlabUnit(= + termination) → Slab
 surface_id = bulk_id + miller + t_idx     t_idx 는 1 부터 시작 (legacy term_idx 는 0 부터)
 ```
+
+현행 명칭은 `OrientedBulk` / `oriented_bulk`와 `SlabUnit` / `slab_unit`이다.
+초기 legacy `prim_plane`은 **OrientedBulk**, `prim_plane_terminated` 및 구 ARCAS
+`PrimitivePlane`은 **SlabUnit**을 뜻한다. 두 대상을 같은 약칭으로 부르지 않는다.
+OrientedBulk는 termination 선택 전 PBC `TTT`, SlabUnit은 termination 선택 후 PBC `TTF`이며
+목적별 반복과 추가 vacuum 적용 전 단위다. `primitive cell` 같은 결정학 용어는 별개다.
+과거 스냅샷·인용 코드·원본 데이터 경로는 당시 이름을 보존한다. 현재 정의는
+`docs/PROJECT_GUIDE.md` §6을 따른다 (2026-10-17 용어 전환).
 
 ### property stage — 한 번에 채울 수 없다
 
@@ -514,7 +522,7 @@ Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.p
 
 ### [ ] 7. `FacetEnergy` 용어 정의 (대원칙 [6])
 
-`properties`의 `FacetEnergy`는 정의어 5개(Bulk/OrientedBulk/PrimitivePlane/Slab/AdsorbateSlab)에
+`properties`의 `FacetEnergy`는 정의어 5개(Bulk/OrientedBulk/SlabUnit/Slab/AdsorbateSlab)에
 없다. Wulff 다면체의 면을 뜻하는 별개 개념이면 그대로 두되, **"Facet = miller 방향"**임을
 `docs/architecture/WORKFLOWS.md`나 `PROJECT_GUIDE.md` §6 용어에 한 줄 적는다.
 

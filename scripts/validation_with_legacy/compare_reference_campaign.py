@@ -52,20 +52,30 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from ase.db import connect
 
-from arcas.storage import AdsorbateReferenceEnergyRepository, AdsorbateRepository
-from arcas.adsorption import AdsorbateSlab, AdsorptionAnomalyConfig, evaluate_relaxed_adsorption_configuration, sample_adsorbate_slabs, select_best_adsorption_configuration
+from arcas.adsorption import (
+    AdsorbateSlab,
+    AdsorptionAnomalyConfig,
+    evaluate_relaxed_adsorption_configuration,
+    sample_adsorbate_slabs,
+    select_best_adsorption_configuration,
+)
 from arcas.adsorption.adsorption_config import AdsorptionConfig
+from arcas.calculations import (
+    CalculationConfig,
+    CalculationExecutor,
+    CalculationMethodRegistry,
+)
+from arcas.config import load_yaml_mapping
 from arcas.properties import (
-    PropertyConfig,
     FacetEnergy,
+    PropertyConfig,
     build_wulff_result,
     calculate_surface_energy,
     flatten_by_miller,
 )
-from arcas.calculations import CalculationMethodRegistry
-from arcas.config import load_yaml_mapping
-from arcas.calculations import CalculationExecutor, CalculationConfig
 from arcas.storage import (
+    AdsorbateReferenceEnergyRepository,
+    AdsorbateRepository,
     AdsorptionManifestRepository,
     AseBulkRepository,
     CalculationRunRepository,
@@ -80,7 +90,6 @@ from arcas.structures import (
 )
 from arcas.structures.base import AtomicStructure
 from arcas.structures.tagging import tag_surface_atoms
-
 
 _REQUIRED_CAMPAIGN_SECTIONS = {
     "campaign",
@@ -289,16 +298,16 @@ def _wulff_structures(
     for miller in millers:
         oriented = bulk.orient(miller)
         generated = oriented.build_terminations()
-        for primitive in generated.primitive_planes:
-            slab = primitive.build_slab(SlabPurpose.GAMMA)
+        for slab_unit in generated.slab_units:
+            slab = slab_unit.build_slab(SlabPurpose.GAMMA)
             assert slab.surface_id is not None
             slabs.append(slab)
             rows.append(
                 {
                     "bulk_id": bulk_id,
                     "miller": str(tuple(miller)).replace(" ", ""),
-                    "t_idx": int(primitive.t_idx),
-                    "shift": float(primitive.shift),
+                    "t_idx": int(slab_unit.t_idx),
+                    "shift": float(slab_unit.shift),
                     "surface_id": slab.surface_id,
                     "natoms": len(slab),
                     "area_A2": float(

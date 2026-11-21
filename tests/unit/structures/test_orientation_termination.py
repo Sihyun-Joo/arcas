@@ -141,16 +141,16 @@ def test_t_idx_is_dense_and_top_layer_ranks_survive_in_metadata() -> None:
 
     result = _manual_oriented_bulk().build_terminations(_layer_top_config())
 
-    assert [plane.t_idx for plane in result.primitive_planes] == [1, 2, 3, 4]
-    assert [round(plane.shift, 6) for plane in result.primitive_planes] == [
+    assert [plane.t_idx for plane in result.slab_units] == [1, 2, 3, 4]
+    assert [round(plane.shift, 6) for plane in result.slab_units] == [
         0.5,
         0.7,
         0.8,
         0.9,
     ]
     # 0.2 Å 안에 있는 rank 4 는 rank 3 절단의 표면 층에 함께 들어간다.
-    assert result.primitive_planes[2].metadata["candidate_group_ranks"] == (3, 4)
-    assert result.primitive_planes[0].metadata["termination_scan"] == "layer_top"
+    assert result.slab_units[2].metadata["candidate_group_ranks"] == (3, 4)
+    assert result.slab_units[0].metadata["termination_scan"] == "layer_top"
 
 
 def test_scan_rule_changes_where_the_cut_lands() -> None:
@@ -160,11 +160,11 @@ def test_scan_rule_changes_where_the_cut_lands() -> None:
     layer = oriented.build_terminations(_layer_top_config())
     mid = oriented.build_terminations(_mid_gap_config())
 
-    layer_shifts = {round(plane.shift, 6) for plane in layer.primitive_planes}
-    mid_shifts = {round(plane.shift, 6) for plane in mid.primitive_planes}
+    layer_shifts = {round(plane.shift, 6) for plane in layer.slab_units}
+    mid_shifts = {round(plane.shift, 6) for plane in mid.slab_units}
     assert layer_shifts.isdisjoint(mid_shifts)
     assert all(
-        plane.metadata["termination_scan"] == "mid_gap" for plane in mid.primitive_planes
+        plane.metadata["termination_scan"] == "mid_gap" for plane in mid.slab_units
     )
 
 
@@ -176,6 +176,6 @@ def test_exact_equivalent_shift_is_audited_not_stored_twice() -> None:
     )
     result = copper.orient((0, 0, 1)).build_terminations()
 
-    assert [plane.t_idx for plane in result.primitive_planes] == [1]
-    assert result.primitive_planes[0].surface_id == "cu_h0k0l1_c1"
+    assert [plane.t_idx for plane in result.slab_units] == [1]
+    assert result.slab_units[0].surface_id == "cu_h0k0l1_c1"
     assert result.candidates[1].skip_reason == "duplicate_structure:c1"

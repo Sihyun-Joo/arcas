@@ -29,8 +29,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[3] / "src" / "arcas"
 #: import한다. top-level만 보면 순환이 아니므로 실행에 문제가 없고, 사용자 API를 짧게
 #: 유지하면서 물리 로직을 한 곳에 모을 수 있다.
 ALLOWED_FACADE_PAIRS = {
-    # PrimitivePlane.build_slab()  →  builders.build_slab()
-    ("arcas.structures.builders", "arcas.structures.primitive_plane"),
+    # SlabUnit.build_slab()  →  builders.build_slab()
+    ("arcas.structures.builders", "arcas.structures.slab_unit"),
     # Bulk.orient()                →  orientation.build_oriented_bulk()
     ("arcas.structures.bulk", "arcas.structures.orientation"),
     # OrientedBulk.build_terminations() → terminations.build_terminations()

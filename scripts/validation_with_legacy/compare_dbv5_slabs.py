@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DB_v5 PrimitivePlane에서 만든 slab과 현재 ARCAS 결과를 표본 비교한다.
+"""DB_v5 SlabUnit에서 만든 slab과 현재 ARCAS 결과를 표본 비교한다.
 
 이 검증은 energy 계산을 하지 않는 CPU-only 구조 검증이다. ``tag``는 원자 기하에
 영향을 주지 않으므로 계산하지 않는다.
@@ -38,12 +38,11 @@ from ase import Atoms
 from arcas.config import file_sha256
 from arcas.structures import (
     EquivalenceConfig,
-    PrimitivePlane,
     SlabBuildConfig,
+    SlabUnit,
     surface_extents,
     surfaces_equivalent,
 )
-
 
 DB_ROOT = Path(
     "/home/users/sihyun/03_GEN/17_DB_reconsturction/07_DB_v5/01_structure"
@@ -241,7 +240,7 @@ def render_readme(summary: dict[str, Any]) -> str:
     ads = summary["adsorption"]
     gamma = summary["gamma"]
     successful = sample["successful"]
-    return f"""# DB_v5 PrimitivePlane → Slab 1,000-sample 비교
+    return f"""# DB_v5 SlabUnit → Slab 1,000-sample 비교
 
 ## 결론
 
@@ -354,16 +353,16 @@ def main() -> int:
                 )
                 surface_id = str(surface_ids[0])
 
-                primitive = PrimitivePlane(
+                slab_unit = SlabUnit(
                     term,
                     surface_id=surface_id,
                     bulk_id=str(term_kvp.get("bulk_id")),
                     check=True,
                 )
-                current_ads = primitive.build_slab(
+                current_ads = slab_unit.build_slab(
                     "adsorption", config=config, tag_surface=False
                 )
-                current_gamma = primitive.build_slab(
+                current_gamma = slab_unit.build_slab(
                     "gamma", config=config, tag_surface=False
                 )
                 ads_atoms = current_ads.to_atoms(copy=False)
@@ -462,7 +461,7 @@ def main() -> int:
     source_files = {
         "builders.py": PACKAGE_ROOT / "src/arcas/structures/builders.py",
         "canonicalize.py": PACKAGE_ROOT / "src/arcas/structures/canonicalize.py",
-        "primitive_plane.py": PACKAGE_ROOT / "src/arcas/structures/primitive_plane.py",
+        "slab_unit.py": PACKAGE_ROOT / "src/arcas/structures/slab_unit.py",
         "slab.yaml": PACKAGE_ROOT / "configs/structures/slab.yaml",
         "comparison_script": Path(__file__).resolve(),
     }

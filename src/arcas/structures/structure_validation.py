@@ -16,13 +16,13 @@ import numpy as np
 from ase import Atoms
 
 
-def assert_canonical_primitive_plane(
+def assert_canonical_slab_unit(
     atoms: Atoms,
     *,
     tolerance_A: float | None = None,
     validation_config: "StructureValidationConfig | None" = None,
 ) -> None:
-    """ASE 구조가 PrimitivePlane 정준 규칙을 만족하는지 검사한다.
+    """ASE 구조가 SlabUnit 정준 규칙을 만족하는지 검사한다.
 
     입력값
     ------
@@ -69,19 +69,19 @@ def assert_canonical_primitive_plane(
         tolerance_A = validation_config.canonical_frame_tolerance_A
     cell = np.asarray(atoms.cell.array, dtype=np.float64)
     if abs(cell[0, 1]) > tolerance_A or abs(cell[0, 2]) > tolerance_A:
-        raise ValueError("primitive-plane a vector must point along +x")
+        raise ValueError("slab-unit a vector must point along +x")
     if abs(cell[1, 2]) > tolerance_A:
-        raise ValueError("primitive-plane b vector must lie in the xy plane")
+        raise ValueError("slab-unit b vector must lie in the xy plane")
     if cell[0, 0] <= 0.0 or cell[1, 1] <= 0.0 or cell[2, 2] <= 0.0:
         raise ValueError("canonical cell requires a_x > 0, b_y > 0, and c_z > 0")
     if not np.array_equal(np.asarray(atoms.pbc, dtype=bool), [True, True, False]):
-        raise ValueError("a primitive plane must have PBC=[True, True, False]")
+        raise ValueError("a slab unit must have PBC=[True, True, False]")
     top_gap = float(cell[2, 2]) - float(atoms.positions[:, 2].max())
     if top_gap < -tolerance_A:
-        raise ValueError("no primitive-plane atom may sit above the ceiling z=c_z")
+        raise ValueError("no slab-unit atom may sit above the ceiling z=c_z")
     if top_gap > validation_config.max_top_gap_fraction * float(cell[2, 2]) + tolerance_A:
         raise ValueError(
-            "the empty space above the top primitive-plane atom exceeds "
+            "the empty space above the top slab-unit atom exceeds "
             f"{validation_config.max_top_gap_fraction:.2f} x c_z"
         )
 

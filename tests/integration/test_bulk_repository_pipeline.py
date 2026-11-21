@@ -19,13 +19,13 @@ def test_ase_repository_to_tagged_slabs(tmp_path) -> None:
     bulk = repository.get(bulk_id="cu")
     oriented = bulk.orient((1, 1, 1))
     terminations = oriented.build_terminations()
-    primitive_plane = terminations.primitive_planes[0]
+    slab_unit = terminations.slab_units[0]
 
-    adsorption = primitive_plane.build_slab("adsorption")
-    gamma = primitive_plane.build_slab("gamma")
+    adsorption = slab_unit.build_slab("adsorption")
+    gamma = slab_unit.build_slab("gamma")
 
     assert bulk.metadata["source_row_id"] == 1
-    assert primitive_plane.surface_id == "cu_h1k1l1_c1"
+    assert slab_unit.surface_id == "cu_h1k1l1_c1"
     for slab in (adsorption, gamma):
         tags = slab.to_atoms(copy=False).get_tags()
         positions_z = slab.to_atoms(copy=False).positions[:, 2]

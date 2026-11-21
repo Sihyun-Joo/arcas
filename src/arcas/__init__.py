@@ -1,14 +1,14 @@
 """Atomic Research for Catalysis and Surface."""
 
 from arcas.structures import (
-    PrimitivePlane,
     Slab,
     SlabBuildConfig,
     SlabPurpose,
+    SlabUnit,
 )
 
 __all__ = [
-    "PrimitivePlane",
+    "SlabUnit",
     "Slab",
     "SlabBuildConfig",
     "SlabPurpose",

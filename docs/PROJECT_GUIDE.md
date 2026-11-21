@@ -44,7 +44,7 @@ ARCAS가 최종적으로 지원해야 하는 큰 기능 범위는 다음과 같�
 ASE DB / ASE Atoms
   → Bulk
   → OrientedBulk
-  → PrimitivePlane (조밀 t_idx, mid_gap scan)
+  → SlabUnit (조밀 t_idx, mid_gap scan)
   → adsorption Slab
   → gamma Slab
   → Cartesian top 2.5 Å tagging
@@ -60,7 +60,7 @@ src/arcas/structures/structure_identifiers.py
 src/arcas/structures/orientation.py
 src/arcas/structures/oriented_bulk.py
 src/arcas/structures/terminations.py
-src/arcas/structures/primitive_plane.py
+src/arcas/structures/slab_unit.py
 src/arcas/structures/slab.py
 src/arcas/structures/canonicalize.py
 src/arcas/structures/builders.py
@@ -137,7 +137,7 @@ c vector 길이 `|c|`를 썼으나, 기울어진 c에서 `|c| > c_z`라 목표 �
 
 - `Bulk`
 - `OrientedBulk`
-- `PrimitivePlane`
+- `SlabUnit`
 - `Slab`
 - 각 단계의 전진 변환
 - 부모 구조 회수
@@ -326,7 +326,7 @@ campaign
 │       │   ├── base.py              # 구조 객체의 공통 ASE/VASP 기능
 │       │   ├── bulk.py              # Bulk 객체
 │       │   ├── oriented_bulk.py     # OrientedBulk 객체
-│       │   ├── primitive_plane.py   # PrimitivePlane 객체
+│       │   ├── slab_unit.py         # SlabUnit 객체
 │       │   ├── slab.py              # Slab 객체와 purpose
 │       │   ├── structure_identifiers.py  # 구조 ID 생성과 검증
 │       │   ├── canonicalize.py      # 좌표계 canonicalization (회전, c 원점 선택)
@@ -407,18 +407,28 @@ ARCAS의 기본 구조 계보는 다음과 같다.
 ```text
 Bulk
   └── OrientedBulk                  bulk_id + Miller index
-        └── PrimitivePlane          termination/shift 결정, surface_id 부여
+        └── SlabUnit                 termination/shift 결정, surface_id 부여
               ├── Slab(purpose=adsorption)
               └── Slab(purpose=gamma)
 ```
 
-과거 DB 이름과 새 이름이 다르므로 특히 주의한다.
+2026-10-17부터 현행 문서·API·새 스키마의 명칭은 `OrientedBulk` / `oriented_bulk`와
+`SlabUnit` / `slab_unit`으로 통일한다. 컬렉션은 `slab_units`다. 초기 `prim_plane`은
+OrientedBulk를 뜻했고, `prim_plane_terminated`와 구 ARCAS `PrimitivePlane`은 SlabUnit을
+뜻했다. 구 이름을 발견하면 파일·스키마 계보를 먼저 확인하고 두 개념을 구분한다.
+
+원본 DB·Parquet·구조·scene 및 과거 실행 기록은 변경하지 않는다. legacy 입력은 명시적인
+읽기 경계에서 현행 이름으로 정규화하고 새 출력에는 현행 이름만 사용한다. 프로젝트 폴더명과
+원본 파일 경로는 이번 전환에 포함하지 않는다. 물리 좌표·cell·PBC·surface_id·termination 번호는
+명칭 변경으로 바꾸지 않는다.
+
+과거 DB 이름은 provenance를 확인할 수 있도록 아래와 같이 원문을 남긴다.
 
 | ARCAS 용어 | 기존 DB_v4/v5에서 대응하는 이름 | 설명 |
 |---|---|---|
 | `Bulk` | `bulk` | 가장 기준이 되는 벌크 구조 |
 | `OrientedBulk` | `prim_plane` | Miller 면 배향과 깍둑썰기 및 좌표계 canonicalization 완료 |
-| `PrimitivePlane` | `prim_plane_terminated` | shift 적용, z PBC 해제, vacuum은 아직 없음 |
+| `SlabUnit` | `prim_plane_terminated` | shift 적용, z PBC 해제, vacuum은 아직 없음 |
 | adsorption `Slab` | `slab_adsorption` | x/y/z tiling과 vacuum 적용 |
 | gamma `Slab` | `slab_gamma` | z tiling과 vacuum 적용; xy tiling 불필요 |
 
@@ -456,7 +466,7 @@ Bulk
 - `miller: [h, k, l]`을 별도 structure-level metadata로 저장한다.
 - 원자별 ASE `tags`는 Miller metadata를 저장하는 용도로 사용하지 않는다.
 - a축은 +x 방향, b축은 xy 평면, 표면 법선은 +z 방향이 되도록 canonicalize한다.
-- c 방향 주기성을 유지한다.
+- PBC는 `[True, True, True]` (TTT)이며 termination 선택 전의 구조다.
 
 개념적인 ID는 다음과 같다.
 
@@ -466,12 +476,15 @@ oriented_bulk_id = {bulk_id}_{hkl}
 
 문자열 ID는 사람이 읽기 위한 표현이며, DB에는 `bulk_id`와 `miller`를 별도 필드로 저장한다.
 
-### 6.3 `PrimitivePlane`
+### 6.3 `SlabUnit`
 
-하나의 termination이 선택된 slab 원형이다.
+하나의 termination이 선택된 slab 생성 단위다. 한 원자층에 한정되지 않으며 여러 원자층을
+포함할 수 있다. `OrientedBulk`와 달리 PBC는 `[True, True, False]` (TTF)다. 계산 목적별
+두께 반복, 면내 tiling 및 추가 vacuum을 적용하기 전의 구조를 뜻한다.
 
-- `OrientedBulk`의 특정 원자를 최상단 후보로 선택한다.
-- 해당 원자의 fractional c를 `shift`로 기록한다.
+- `OrientedBulk`에서 `scan` 규칙에 따라 절단 위치를 선택한다 (현재 기본 `mid_gap`).
+- 절단 위치의 부모 fractional c를 `shift`로 기록한다. `mid_gap`에서는 원자 위치가 아닌
+  층 사이 빈 공간의 중점이며 `mod(frac_c - shift, 1)`로 새 cell에 배치한다.
 - shift 변환 후 z 방향 PBC를 끊는다.
 - 아직 vacuum을 추가하지 않는다.
 - 이 단계부터 하나의 surface와 1:1로 대응한다.
@@ -500,7 +513,7 @@ mp-103_h1k1l0_c2
 
 ### 6.4 `Slab`
 
-`PrimitivePlane`을 반복하고 vacuum을 추가한 실제 surface 계산 구조다.
+`SlabUnit`을 반복하고 vacuum을 추가한 실제 surface 계산 구조다.
 
 #### Adsorption용 slab
 
@@ -556,11 +569,14 @@ surface atom을 정하는 기존 규칙은 adslab 패키지 계보에 있다. �
 
 - `t_idx`는 1부터 시작한다.
 - 모든 OrientedBulk 원자에 top-down 후보 순위를 먼저 매긴다.
-- 0.2 Å 이내의 같은 높이 후보는 하나로 합친다.
-- 자를 위치는 `configs/structures/termination.yaml`의 `scan` 규칙이 정한다(기본 `mid_gap`).
-- 구조가 같은 후보를 묶은 뒤, 남은 것에 **자른 위치 오름차순으로 1..n 조밀한 `t_idx`**를 붙인다.
-- 병합으로 사라진 원자 rank는 `candidate_group_ranks`에 남는다.
-- 선택된 대표의 fractional c를 `[0,1)` 범위의 `shift`로 기록한다.
+- 자를 위치는 `configs/structures/termination.yaml`의 `scan` 규칙이 정한다 (기본 `mid_gap`).
+- 현재 `mid_gap`은 법선 높이 간격이 `scan_tolerance_A.mid_gap=0.01 Å`보다 큰 틈의
+  중점을 선택한다. 주기 경계를 넘는 틈도 검사한다.
+- `layer_top`은 legacy 재현용이며 `scan_tolerance_A.layer_top=0.2 Å`를 사용한다.
+- 구조가 같은 절단을 묶은 뒤, 남은 것에 **자른 위치 오름차순으로 1..n 조밀한 `t_idx`**를 붙인다.
+- 절단 뒤 최상층 원자군의 원자 rank는 `candidate_group_ranks`에 남는다.
+  `height_tolerance_A=0.2 Å`는 이 원자군/audit 분류에 쓰이며 `mid_gap` 절단 간격과 구분한다.
+- 절단 위치의 부모 fractional c를 `[0,1)` 범위의 `shift`로 기록한다.
 
 > **왜 희소에서 조밀로 바꿨나 (2026-08-08)**
 >
@@ -578,7 +594,7 @@ surface atom을 정하는 기존 규칙은 adslab 패키지 계보에 있다. �
 4. atomic number: 오름차순
 ```
 
-같은 높이 병합과 별개로, 서로 다른 shift가 translational symmetry 때문에 같은 PrimitivePlane을
+scan 규칙과 별개로, 서로 다른 shift가 translational symmetry 때문에 같은 SlabUnit을
 만들 수 있으므로 생성 결과 exact-equivalence 검사를 수행한다. 생략된 후보와 이유는 audit
 metadata에 남긴다.
 
@@ -586,15 +602,22 @@ metadata에 남긴다.
 
 ```text
 shift metadata: [0, 1)
-PrimitivePlane 좌표: wrap=False, 0 ≤ frac_c ≤ 1
-top candidate: frac_c=1
-bottom boundary: frac_c=0 허용
+SlabUnit 좌표: wrap=False
+PBC: [True, True, False]
+천장: z = c_z
+top_gap = c_z - max(z)
+0 ≤ top_gap ≤ max_top_gap_fraction × c_z (수치 tolerance 포함)
 ```
+
+현재 `mid_gap` 절단에서는 최상단 원자가 정확히 `frac_c=1`에 있을 필요가 없다.
+`assert_canonical_slab_unit`과 `configs/structures/structure_validation.yaml`이 검증을 소유하며
+`max_top_gap_fraction` 기본값은 기존과 같은 **0.5**다. 과거 atom-at-top 계보의
+`frac_c=1` 및 bottom `frac_c=0` 설명을 현행 전체 구조의 필수 조건으로 적용하지 않는다.
 
 ### 7.3 수치 tolerance의 역할
 
-termination 높이 후보 병합에는 versioned `termination_height_tolerance_A`를 사용한다. 그 밖에 다음
-검증에는 훨씬 작은 수치 tolerance가 따로 필요하다.
+절단 규칙별 `scan_tolerance_A`와 최상층 원자군/audit용 `height_tolerance_A`를 구분한다.
+그 밖에 다음 검증에는 훨씬 작은 수치 tolerance가 따로 필요하다.
 
 - 좌표계 회전 전후의 구조 비교
 - 전진/역변환 round-trip 검증
@@ -605,7 +628,7 @@ termination 높이 후보 병합에는 versioned `termination_height_tolerance_A
 
 ## 8. 구조 객체의 공통 책임
 
-`Bulk`, `OrientedBulk`, `PrimitivePlane`, `Slab`은 각각 명시적인 객체를 가져야 한다.
+`Bulk`, `OrientedBulk`, `SlabUnit`, `Slab`은 각각 명시적인 객체를 가져야 한다.
 구현 방식이 ASE `Atoms` 상속인지 composition인지는 아직 최종 확정하지 않았지만, 각 객체는 최소한
 다음 기능을 제공해야 한다.
 
@@ -627,7 +650,7 @@ termination 높이 후보 병합에는 versioned `termination_height_tolerance_A
 ARCAS에서 기본 역변환은 relaxed 구조만 보고 부모를 기하학적으로 추측하는 것이 아니다.
 
 ```text
-Slab → PrimitivePlane → OrientedBulk → Bulk
+Slab → SlabUnit → OrientedBulk → Bulk
 ```
 
 이 방향은 생성 당시 기록한 provenance를 따라 원본 부모 구조를 정확히 회수하는 것을 의미한다.
@@ -991,7 +1014,7 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 
 - 대표 bulk → oriented bulk
 - 대표 oriented bulk → 모든 termination
-- primitive plane → adsorption/gamma slab
+- slab unit → adsorption/gamma slab
 - VASP write/read
 - parent structure recovery
 - legacy fixture와 좌표/셀 비교
@@ -1020,22 +1043,23 @@ adsorbate 정의는 가능하면 YAML/JSON/extxyz 같은 명시적이고 이식 
 - 코드 저장소와 대용량 외부 data root를 분리한다.
 - `src/arcas` package layout을 사용한다.
 - `utils`, `etc` 같은 포괄 디렉터리를 만들지 않는다.
-- `Bulk → OrientedBulk → PrimitivePlane → Slab` 계보를 사용한다.
-- `PrimitivePlane`부터 `surface_id`가 존재한다.
+- `Bulk → OrientedBulk → SlabUnit → Slab` 계보를 사용한다.
+- `SlabUnit`부터 `surface_id`가 존재한다.
 - primitive/conventional bulk 입력을 모두 지원한다.
 - Miller index는 ID 문자열 파싱에 의존하지 않고 별도 metadata로 저장한다.
 - Miller index는 최대공약수(GCD)로 나누어 가장 간단한 정수비로 정규화한다.
 - `t_idx`는 1부터 시작한다.
-- 모든 원자에 top-down candidate rank를 매긴 뒤, legacy처럼 0.2 Å 이내의 같은 높이 후보를
-  하나의 termination으로 합친다.
+- 모든 원자에 top-down candidate rank를 매기고, 현재 기본 `mid_gap`은 0.01 Å보다 넓은
+  층간 틈의 중점에서 절단한다. 0.2 Å 원자군/audit tolerance 및 legacy `layer_top` 규칙과 구분한다.
 - `t_idx`는 저장된 termination의 조밀한 순번 1..n이다 (자른 위치 오름차순, 2026-08-08 확정).
 - `surface_id`의 termination 접두어는 `surface_id_token`이며 기본값은 `c`다 (legacy `t`와 구분).
 - tie-breaker는 height 내림차순, wrapped frac a/b 오름차순, atomic number 오름차순이다.
-- shift는 candidate 원자의 fractional c다.
-- shift metadata는 `[0,1)`이며 PrimitivePlane의 top candidate 좌표는 `wrap=False`에서
-  `frac_c=1`이다. bottom boundary의 `frac_c=0`을 허용한다.
+- shift는 부모 OrientedBulk의 절단 위치 fractional c다. 현재 `mid_gap`에서는 층간 중점이다.
+- shift metadata는 `[0,1)`이며 SlabUnit은 `wrap=False`를 사용한다. 최상단 원자는
+  천장 `z=c_z` 이하에 있고 `top_gap/c_z ≤ max_top_gap_fraction`이어야 한다
+  (현재 설정 0.5; `mid_gap` 허용). 정확한 천장 접촉은 필수 조건이 아니다.
 - space-group 판정의 길이/각도 tolerance 기본값은 각각 0.1 Å/0.1°이며 config에서 변경한다.
-- PrimitivePlane과 Slab은 purpose별로 1:1 대응한다. 즉 하나의 PrimitivePlane에는 adsorption
+- SlabUnit과 Slab은 purpose별로 1:1 대응한다. 즉 하나의 SlabUnit에는 adsorption
   Slab 하나와 gamma Slab 하나가 대응하며 `(surface_id, purpose)`가 unique하다.
 - adsorption과 gamma의 z repeat는 모두 법선 높이 `c_z` 기준이며 최종 c는 순수 +z 벡터다.
   legacy gamma의 `|c|` 기준은 2026-08-06에 폐기했다.

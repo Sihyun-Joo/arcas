@@ -13,14 +13,33 @@ from arcas.structures import (
     Bulk,
     CellType,
     OrientedBulk,
-    PrimitivePlane,
     Slab,
     SlabPurpose,
+    SlabUnit,
     Standardization,
     StructureConfig,
 )
 
-StoredStructure = Bulk | OrientedBulk | PrimitivePlane | Slab
+StoredStructure = Bulk | OrientedBulk | SlabUnit | Slab
+
+# 과거 DB는 수정하지 않고 읽기 경계에서만 옛 타입과 ID 접두사를 해석한다.
+STRUCTURE_SCHEMA_VERSION = 2
+_LEGACY_SLAB_UNIT_TYPE = "primitive_plane"
+
+
+def _storage_id_candidates(storage_id: str) -> tuple[str, ...]:
+    """원본 DB를 재작성하지 않아도 새 ID로 과거 부모 계보를 읽기 위한 후보다."""
+
+    prefix, separator, identifier = str(storage_id).partition(":")
+    if separator and prefix in {"slab_unit", _LEGACY_SLAB_UNIT_TYPE}:
+        return (f"slab_unit:{identifier}", f"{_LEGACY_SLAB_UNIT_TYPE}:{identifier}")
+    return (str(storage_id),)
+
+
+def _stored_structure_type(value: str) -> str:
+    """legacy 타입을 객체 생성 직전에만 정식 용어로 정규화한다."""
+
+    return "slab_unit" if value == _LEGACY_SLAB_UNIT_TYPE else value
 
 
 def _restore_atom_arrays(atoms, payload: Mapping[str, Any]):
@@ -86,15 +105,16 @@ class AseStructureRepository:
 
         storage_id, parent_storage_id, payload = self._record(structure)
         database = connect(self.path)
-        if database.count(storage_id=storage_id):
+        if any(database.count(storage_id=value) for value in _storage_id_candidates(storage_id)):
             raise ValueError(f"structure already exists in ASE DB: {storage_id}")
-        if parent_storage_id is not None and not database.count(
-            storage_id=parent_storage_id
-        ):
-            raise ValueError(
-                "parent structure must be stored first: "
-                f"{parent_storage_id} -> {storage_id}"
-            )
+        if parent_storage_id is not None:
+            try:
+                self._get_row(database, parent_storage_id)
+            except KeyError as exc:
+                raise ValueError(
+                    "parent structure must be stored first: "
+                    f"{parent_storage_id} -> {storage_id}"
+                ) from exc
         key_values: dict[str, str] = {
             "storage_id": storage_id,
             "structure_type": structure.structure_type,
@@ -117,9 +137,12 @@ class AseStructureRepository:
         """사람이 읽을 수 있는 ``storage_id``로 구조 하나를 복원한다."""
 
         database = connect(self.path)
-        row = database.get(storage_id=str(storage_id))
+        row = self._get_row(database, storage_id)
         payload = dict(row.data["arcas"])
-        structure_type = str(row.structure_type)
+        schema_version = int(payload.get("schema_version", 1))
+        if schema_version not in {1, STRUCTURE_SCHEMA_VERSION}:
+            raise ValueError(f"unsupported structure schema version: {schema_version}")
+        structure_type = _stored_structure_type(str(row.structure_type))
         config = StructureConfig.from_dict(payload["structure_config"])
         atoms = _restore_atom_arrays(row.toatoms(), payload)
         metadata = payload.get("metadata", {})
@@ -156,11 +179,11 @@ class AseStructureRepository:
                 metadata=metadata,
                 structure_config=config,
             )
-        if structure_type == "primitive_plane":
+        if structure_type == "slab_unit":
             parent = self.get(str(row.parent_storage_id))
             if not isinstance(parent, OrientedBulk):
-                raise TypeError("PrimitivePlane parent row is not an OrientedBulk")
-            return PrimitivePlane(
+                raise TypeError("SlabUnit parent row is not an OrientedBulk")
+            return SlabUnit(
                 atoms,
                 surface_id=payload["surface_id"],
                 bulk_id=payload["bulk_id"],
@@ -173,8 +196,8 @@ class AseStructureRepository:
             )
         if structure_type == "slab":
             parent = self.get(str(row.parent_storage_id))
-            if not isinstance(parent, PrimitivePlane):
-                raise TypeError("Slab parent row is not a PrimitivePlane")
+            if not isinstance(parent, SlabUnit):
+                raise TypeError("Slab parent row is not a SlabUnit")
             return Slab(
                 atoms,
                 purpose=SlabPurpose(payload["purpose"]),
@@ -201,11 +224,11 @@ class AseStructureRepository:
         assert isinstance(result, OrientedBulk)
         return result
 
-    def get_primitive_plane(self, surface_id: str) -> PrimitivePlane:
-        """``surface_id``로 PrimitivePlane을 읽는다."""
+    def get_slab_unit(self, surface_id: str) -> SlabUnit:
+        """``surface_id``로 SlabUnit을 읽는다."""
 
-        result = self.get(self.primitive_plane_storage_id(surface_id))
-        assert isinstance(result, PrimitivePlane)
+        result = self.get(self.slab_unit_storage_id(surface_id))
+        assert isinstance(result, SlabUnit)
         return result
 
     def get_slab(self, surface_id: str, purpose: SlabPurpose | str) -> Slab:
@@ -223,7 +246,7 @@ class AseStructureRepository:
             if isinstance(structure_or_id, str)
             else self._record(structure_or_id)[0]
         )
-        row = connect(self.path).get(storage_id=storage_id)
+        row = self._get_row(connect(self.path), storage_id)
         parent_id = row.get("parent_storage_id")
         return None if parent_id is None else self.get(str(parent_id))
 
@@ -243,6 +266,21 @@ class AseStructureRepository:
         return current
 
     @staticmethod
+    def _get_row(database, storage_id: str):
+        """과거 저장 ID도 읽되 별도 row가 양쪽 이름을 쓰면 계보를 추측하지 않는다."""
+
+        rows = [
+            row
+            for candidate in _storage_id_candidates(storage_id)
+            for row in database.select(storage_id=candidate)
+        ]
+        if len(rows) > 1:
+            raise ValueError(f"ambiguous stored structure ID or legacy alias: {storage_id}")
+        if rows:
+            return rows[0]
+        raise KeyError(f"no stored structure with ID: {storage_id}")
+
+    @staticmethod
     def bulk_storage_id(bulk_id: str) -> str:
         return f"bulk:{bulk_id}"
 
@@ -251,8 +289,8 @@ class AseStructureRepository:
         return f"oriented_bulk:{oriented_bulk_id}"
 
     @staticmethod
-    def primitive_plane_storage_id(surface_id: str) -> str:
-        return f"primitive_plane:{surface_id}"
+    def slab_unit_storage_id(surface_id: str) -> str:
+        return f"slab_unit:{surface_id}"
 
     @staticmethod
     def slab_storage_id(surface_id: str, purpose: SlabPurpose | str) -> str:
@@ -263,6 +301,7 @@ class AseStructureRepository:
         structure: StoredStructure,
     ) -> tuple[str, str | None, dict[str, Any]]:
         common = {
+            "schema_version": STRUCTURE_SCHEMA_VERSION,
             "metadata": structure.metadata,
             "structure_config": structure.structure_config.to_dict(),
             "atom_arrays": {
@@ -302,15 +341,15 @@ class AseStructureRepository:
                     "c_origin_shift": structure.c_origin_shift,
                 },
             )
-        if isinstance(structure, PrimitivePlane):
+        if isinstance(structure, SlabUnit):
             if not structure.surface_id or not structure.oriented_bulk_id:
                 raise ValueError(
-                    "persistent PrimitivePlane requires surface_id and oriented_bulk_id"
+                    "persistent SlabUnit requires surface_id and oriented_bulk_id"
                 )
             if structure.miller is None or structure.t_idx is None or structure.shift is None:
-                raise ValueError("persistent PrimitivePlane requires miller, t_idx and shift")
+                raise ValueError("persistent SlabUnit requires miller, t_idx and shift")
             return (
-                self.primitive_plane_storage_id(structure.surface_id),
+                self.slab_unit_storage_id(structure.surface_id),
                 self.oriented_bulk_storage_id(structure.oriented_bulk_id),
                 {
                     **common,
@@ -329,7 +368,7 @@ class AseStructureRepository:
                 )
             return (
                 self.slab_storage_id(structure.surface_id, structure.purpose),
-                self.primitive_plane_storage_id(structure.parent_structure_id),
+                self.slab_unit_storage_id(structure.parent_structure_id),
                 {
                     **common,
                     "purpose": structure.purpose.value,

@@ -2,7 +2,7 @@
 
 ARCAS는 촉매 및 표면 atomic simulation을 위한 Python 패키지입니다.
 
-현재 구현 범위는 `Bulk → OrientedBulk → PrimitivePlane → Slab → AdsorbateSlab`의 구조 vertical slice와
+현재 구현 범위는 `Bulk → OrientedBulk → SlabUnit → Slab → AdsorbateSlab`의 구조 vertical slice와
 ASE bulk/adsorbate asset 읽기, 조밀 `t_idx` termination, surface tagging, 흡착 site 탐색·배치·sampling,
 세 기본 계산 실행기, Calculation/Run Parquet 저장·복원 및 VASP 출력입니다. 전체 설계와 아직 결정되지 않은 사항은
 [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md)를 참고하십시오.
@@ -19,8 +19,8 @@ oriented_bulk = bulk.orient((0, 0, 1))
 termination_result = oriented_bulk.build_terminations()
 
 # 저장된 termination만 포함합니다. 병합/중복 생략 이유는 result.candidates에 있습니다.
-primitive_plane = termination_result.primitive_planes[0]
-slab = primitive_plane.build_slab("adsorption")
+slab_unit = termination_result.slab_units[0]
+slab = slab_unit.build_slab("adsorption")
 slab.write_vasp("slab_adsorption.vasp")
 ```
 

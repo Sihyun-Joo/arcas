@@ -58,7 +58,7 @@ Bulk
  → 대칭적으로 서로 다른 Miller 열거      enumerate_symmetrically_distinct_millers
  → Miller마다 OrientedBulk                Bulk.orient
  → OrientedBulk마다 모든 termination      build_terminations
- → termination마다 gamma Slab             PrimitivePlane.build_slab(GAMMA)   # c_z 기준
+ → termination마다 gamma Slab             SlabUnit.build_slab(GAMMA)   # c_z 기준
  → Bulk 1회 + Slab 전부 single-point      CalculationExecutor
  → γ 계산                                 properties.calculate_surface_energy
  → surface_energy stage 저장              PropertyRepository

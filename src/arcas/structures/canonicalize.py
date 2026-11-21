@@ -99,13 +99,13 @@ def rotate_atoms(atoms: Atoms, rotation: np.ndarray) -> Atoms:
     return rotated
 
 
-def canonicalize_primitive_plane(
+def canonicalize_slab_unit(
     atoms: Atoms,
     *,
     align_top: bool = True,
     validation_config: "StructureValidationConfig | None" = None,
 ) -> Atoms:
-    """임의 방향의 primitive plane을 ARCAS 정준 좌표계로 변환한다.
+    """임의 방향의 slab unit을 ARCAS 정준 좌표계로 변환한다.
 
     입력값
     ------
@@ -221,4 +221,7 @@ def canonicalize_periodic_c_origin(
 
 
 if TYPE_CHECKING:
-    from arcas.structures.structure_config import OrientationConfig, StructureValidationConfig
+    from arcas.structures.structure_config import (
+        OrientationConfig,
+        StructureValidationConfig,
+    )

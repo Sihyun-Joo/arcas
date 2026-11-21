@@ -11,10 +11,10 @@ ASE DB 또는 ASE Atoms
 Bulk
         ↓ conventional standard working Bulk
 OrientedBulk(miller)
-        ↓ top-down 원자 후보 순위 + 0.2 Å 병합
+        ↓ mid_gap 절단 (0.01 Å보다 넓은 틈의 중점) + 구조 중복 제거
 TerminationGenerationResult
         ↓ 저장 대상으로 선택된 unique termination
-PrimitivePlane
+SlabUnit
         ↓ repeat + vacuum + surface tagging
 Slab(purpose=adsorption | gamma)
         ↓ 출력용 원소 정렬
@@ -72,6 +72,10 @@ oriented_bulk = bulk.orient(
 ```
 
 입력은 Miller index이고 출력은 새 `OrientedBulk`다. 입력 Bulk는 바뀌지 않는다.
+`OrientedBulk` / `oriented_bulk`는 termination 선택 전 PBC `TTT` 구조다.
+`SlabUnit` / `slab_unit`은 termination 선택 후 PBC `TTF`이며 목적별 반복·추가 vacuum 전 단위다.
+여러 원자층을 포함할 수 있다. 초기 legacy `prim_plane`은 OrientedBulk,
+`prim_plane_terminated` 및 구 ARCAS `PrimitivePlane`은 SlabUnit을 뜻한다.
 
 내부 단계:
 
@@ -85,18 +89,24 @@ oriented_bulk = bulk.orient(
 
 OrientedBulk의 최소단위 생성은 legacy 기본 계보의 `inplane` 규칙으로 고정되어 있다.
 
-## 4. PrimitivePlane 만들기
+## 4. SlabUnit 만들기
 
 ```python
 result = oriented_bulk.build_terminations()
-primitive_planes = result.primitive_planes
+slab_units = result.slab_units
+slab_unit = slab_units[0]
 candidate_audit = result.candidates
 ```
 
-`primitive_planes`에는 실제 저장할 unique termination만 있다. `candidate_audit`에는 모든 원자의
-처리 결과가 있다.
+`slab_units`에는 실제 저장할 unique termination만 있다. `candidate_audit`에는
+절단별 저장/중복 생략 결과와 최상층 대표 원자의 rank가 있다. 모든 원자를 각각 감사 행으로
+저장하는 것은 아니다.
 
-기본 정렬:
+현재 기본 `scan: mid_gap`은 `scan_tolerance_A.mid_gap=0.01 Å`보다 큰 층간 틈의 중점에서
+자른다. 주기 경계를 넘는 틈도 포함한다. 절단 위치의 부모 fractional c가 `shift`이고,
+동등한 절단을 제거한 뒤 남은 것에 위치 오름차순으로 조밀한 `t_idx=1..n`을 붙인다.
+
+원자 rank/audit의 기본 정렬:
 
 ```text
 1. surface-normal Cartesian height 내림차순
@@ -105,24 +115,25 @@ candidate_audit = result.candidates
 4. atomic number 오름차순
 ```
 
-0.2 Å 안에 있는 후보는 top-down 대표 원자에 병합한다. 원자 순위 3, 4가 병합되면 대표는 `t3`,
-다음 후보는 `t5`다.
+최상층 원자군/audit에는 `height_tolerance_A=0.2 Å`를 사용한다. 이는 절단 간격 기준과 다르다.
+legacy `layer_top`은 `scan_tolerance_A.layer_top=0.2 Å`이며 원자층 위에서 자른다.
+과거 희소 rank 번호의 예 (`t3` 다음 `t5`)는 현행 조밀 `t_idx` 출력에 적용하지 않는다.
 
 ```python
 for audit in result.candidates:
     print(audit.candidate_rank, audit.status, audit.skip_reason)
 ```
 
-대표가 아닌 후보는 `merged_height`, 다른 shift가 같은 구조를 만들면
-`duplicate_structure:t<대표번호>`가 기록된다.
+다른 shift가 같은 구조를 만들면 `duplicate_structure:c<대표번호>`가 기록된다.
+`c`는 현재 `surface_id_token`이며 legacy의 `t`와 구분한다.
 
 `surface_id`를 만들 때는 `bulk_id`가 필수다.
 
 ## 5. Slab 만들기
 
 ```python
-adsorption_slab = primitive_plane.build_slab("adsorption")
-gamma_slab = primitive_plane.build_slab("gamma")
+adsorption_slab = slab_unit.build_slab("adsorption")
+gamma_slab = slab_unit.build_slab("gamma")
 ```
 
 반복 규칙:
@@ -153,7 +164,7 @@ orientation 과정의 space-group 판정에 동일하게 전달된다.
 수학적 왕복 시험처럼 tagging이 의도적으로 필요 없을 때만 다음 옵션을 쓴다.
 
 ```python
-slab = primitive_plane.build_slab("gamma", tag_surface=False)
+slab = slab_unit.build_slab("gamma", tag_surface=False)
 ```
 
 ## 6. VASP 저장

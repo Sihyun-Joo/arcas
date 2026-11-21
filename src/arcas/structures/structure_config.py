@@ -46,7 +46,7 @@ class StructureValidationConfig:
     canonical_frame_tolerance_A: float
     duplicate_atom_tolerance_A: float
     lattice_determinant_tolerance: float
-    #: PrimitivePlane 천장과 맨 위 원자 사이에 허용하는 빈 공간의 ``c_z`` 대비 비율.
+    #: SlabUnit 천장과 맨 위 원자 사이에 허용하는 빈 공간의 ``c_z`` 대비 비율.
     #: 중점 cut 은 틈의 절반만큼 비므로 상한이 0.5 다.
     max_top_gap_fraction: float
 
@@ -171,7 +171,7 @@ class IdentityConfig:
 
 @dataclass(frozen=True, slots=True)
 class SlabBuildConfig:
-    """PrimitivePlane을 Slab으로 만들 때 사용하는 길이 설정.
+    """SlabUnit을 Slab으로 만들 때 사용하는 길이 설정.
 
     입력값
     ------

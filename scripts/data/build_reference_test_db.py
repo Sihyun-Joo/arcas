@@ -1,11 +1,12 @@
 """respect_DB에서 부모 계보가 보존된 소형 test_DB를 만듭니다.
 
-이 스크립트는 PrimitivePlane 후보를 무작위로 고르되 서로 다른 ``bulk_id``만
-허용합니다. 따라서 Bulk, OrientedBulk, PrimitivePlane, adsorption Slab,
-gamma Slab이 모두 정확히 같은 개수이고, PrimitivePlane부터 두 Slab까지는
+이 스크립트는 SlabUnit 후보를 무작위로 고르되 서로 다른 ``bulk_id``만
+허용합니다. 따라서 Bulk, OrientedBulk, SlabUnit, adsorption Slab,
+gamma Slab이 모두 정확히 같은 개수이고, SlabUnit부터 두 Slab까지는
 동일한 ``surface_id``를 유지합니다.
 
-SQLite 구조는 ASE로 다시 직렬화하지 않고 원본 row를 그대로 복사합니다.
+SQLite 구조는 ASE로 다시 직렬화하지 않고 원본 물리 BLOB을 그대로 복사합니다.
+파생 표본의 metadata 필드 이름만 정규화하며 원본 파일은 읽기 전용입니다.
 따라서 원자 순서, cell, PBC, tag, 계산 결과와 원본 row ID가 바뀌지 않습니다.
 Parquet property도 선택된 동일 surface 50개만 복사합니다.
 """
@@ -25,6 +26,12 @@ from typing import Any
 
 import numpy as np
 
+from arcas.storage.legacy_structure_metadata import (
+    REFERENCE_DATABASE_INPUT_NAMES,
+    canonicalize_reference_metadata,
+    canonicalize_reference_table,
+    resolve_reference_database_path,
+)
 
 DEFAULT_SOURCE = Path(
     "/home/users/sihyun/03_GEN/18_ARCAS_WORKSPACE/respect_DB"
@@ -35,13 +42,8 @@ DEFAULT_OUTPUT = Path(
 DEFAULT_SEED = 20260806
 DEFAULT_COUNT = 50
 
-DATABASE_FILES = (
-    "bulk_lemat.db",
-    "oriented_bulk_lemat.db",
-    "primitive_plane_v4.db",
-    "slab_adsorption_v6.db",
-    "slab_gamma_v4.db",
-)
+DATABASE_FILES = tuple(REFERENCE_DATABASE_INPUT_NAMES)
+
 PARQUET_FILES = (
     "structure_metadata.parquet",
     "property_adsorption.parquet",
@@ -78,7 +80,7 @@ def _system_metadata(connection: sqlite3.Connection, row_id: int) -> dict[str, A
     ).fetchone()
     if row is None:
         raise KeyError(f"systems row {row_id} does not exist")
-    return json.loads(row[0])
+    return canonicalize_reference_metadata(json.loads(row[0]))
 
 
 def _choose_surface_rows(
@@ -87,7 +89,7 @@ def _choose_surface_rows(
     count: int,
     seed: int,
 ) -> list[dict[str, Any]]:
-    """서로 다른 bulk에서 무작위 PrimitivePlane row를 하나씩 고릅니다.
+    """서로 다른 bulk에서 무작위 SlabUnit row를 하나씩 고릅니다.
 
     입력
     ----
@@ -106,11 +108,11 @@ def _choose_surface_rows(
 
     if count < 1:
         raise ValueError("count must be positive")
-    primitive = _connect_read_only(source / "primitive_plane_v4.db")
+    slab_unit = _connect_read_only(resolve_reference_database_path(source, "slab_unit_v4.db"))
     adsorption = _connect_read_only(source / "slab_adsorption_v6.db")
     gamma = _connect_read_only(source / "slab_gamma_v4.db")
     try:
-        min_id, max_id, n_rows = primitive.execute(
+        min_id, max_id, n_rows = slab_unit.execute(
             "SELECT min(id), max(id), count(*) FROM systems"
         ).fetchone()
         if n_rows < count:
@@ -130,7 +132,7 @@ def _choose_surface_rows(
                 continue
             seen_row_ids.add(row_id)
             try:
-                primitive_metadata = _system_metadata(primitive, row_id)
+                slab_unit_metadata = _system_metadata(slab_unit, row_id)
                 adsorption_metadata = _system_metadata(adsorption, row_id)
                 gamma_metadata = _system_metadata(gamma, row_id)
             except KeyError:
@@ -138,9 +140,9 @@ def _choose_surface_rows(
                 # 다음 후보를 고를 수 있도록 처리합니다.
                 continue
 
-            bulk_id = str(primitive_metadata["bulk_id"])
-            surface_id = str(primitive_metadata["surface_id"])
-            miller = str(primitive_metadata["miller"])
+            bulk_id = str(slab_unit_metadata["bulk_id"])
+            surface_id = str(slab_unit_metadata["surface_id"])
+            miller = str(slab_unit_metadata["miller"])
             if bulk_id in seen_bulk_ids:
                 continue
             if str(adsorption_metadata.get("surface_id")) != surface_id:
@@ -156,7 +158,7 @@ def _choose_surface_rows(
                     "surface_id": surface_id,
                     "bulk_id": bulk_id,
                     "miller": miller,
-                    "primitive_plane_source_row_id": row_id,
+                    "slab_unit_source_row_id": row_id,
                     "slab_adsorption_source_row_id": row_id,
                     "slab_gamma_source_row_id": row_id,
                 }
@@ -168,7 +170,7 @@ def _choose_surface_rows(
             )
         return selected
     finally:
-        primitive.close()
+        slab_unit.close()
         adsorption.close()
         gamma.close()
 
@@ -191,7 +193,7 @@ def _filtered_parquet_table(path: Path, surface_ids: list[str]):
         )
     by_surface = {surface_id: index for index, surface_id in enumerate(observed)}
     indices = pa.array([by_surface[surface_id] for surface_id in surface_ids])
-    return table.take(indices)
+    return canonicalize_reference_table(table.take(indices))
 
 
 def _add_parent_row_ids(
@@ -204,10 +206,12 @@ def _add_parent_row_ids(
     metadata = _filtered_parquet_table(
         source / "structure_metadata.parquet", surface_ids
     ).to_pylist()
-    by_surface = {row["surface_id"]: row for row in metadata}
+    by_surface = {
+        row["surface_id"]: canonicalize_reference_metadata(row) for row in metadata
+    }
 
-    bulk_connection = _connect_read_only(source / "bulk_lemat.db")
-    oriented_connection = _connect_read_only(source / "oriented_bulk_lemat.db")
+    bulk_connection = _connect_read_only(resolve_reference_database_path(source, "bulk_lemat.db"))
+    oriented_connection = _connect_read_only(resolve_reference_database_path(source, "oriented_bulk_lemat.db"))
     try:
         placeholders = ",".join("?" for _ in selected)
         bulk_ids = [row["bulk_id"] for row in selected]
@@ -227,15 +231,15 @@ def _add_parent_row_ids(
 
         for row in selected:
             surface_metadata = by_surface[row["surface_id"]]
-            oriented_row_id = int(surface_metadata["source_prim_plane_row_id"])
-            primitive_row_id = int(
-                surface_metadata["source_prim_plane_terminated_row_id"]
+            oriented_row_id = int(surface_metadata["source_oriented_bulk_row_id"])
+            slab_unit_row_id = int(
+                surface_metadata["source_slab_unit_row_id"]
             )
-            adsorption_row_id = int(surface_metadata["source_slab_ads_row_id"])
-            gamma_row_id = int(surface_metadata["source_slab_gamma_row_id"])
-            if primitive_row_id != row["primitive_plane_source_row_id"]:
+            adsorption_row_id = int(surface_metadata["source_adsorption_slab_row_id"])
+            gamma_row_id = int(surface_metadata["source_gamma_slab_row_id"])
+            if slab_unit_row_id != row["slab_unit_source_row_id"]:
                 raise RuntimeError(
-                    f"PrimitivePlane source row mismatch for {row['surface_id']}"
+                    f"SlabUnit source row mismatch for {row['surface_id']}"
                 )
             if adsorption_row_id != row["slab_adsorption_source_row_id"]:
                 raise RuntimeError(
@@ -271,8 +275,8 @@ def _add_parent_row_ids(
 def _copy_sqlite_rows(source: Path, target: Path, row_ids: list[int]) -> None:
     """선택한 SQLite system row를 그대로 복사하고 ASE 조회 index를 재구성합니다.
 
-    ``systems``의 원자·cell·tag·계산 결과 BLOB과 JSON은 byte 단위로 그대로
-    복사합니다. 수백만 행인 원본 보조 테이블을 매번 전수 스캔하지 않도록
+    ``systems``의 원자·cell·tag·계산 결과 BLOB은 byte 단위로 그대로
+    복사하고 JSON 필드 이름만 정규화합니다. 수백만 행인 원본 보조 테이블을 매번 전수 스캔하지 않도록
     ``species``와 key-value 조회 index만 복사된 canonical row에서 재생성합니다.
     """
 
@@ -308,6 +312,15 @@ def _copy_sqlite_rows(source: Path, target: Path, row_ids: list[int]) -> None:
             raise RuntimeError(
                 f"{source.name} contains {len(system_rows)} of {len(row_ids)} requested rows"
             )
+        metadata_index = system_columns.index("key_value_pairs")
+        canonical_rows = []
+        for system_row in system_rows:
+            values = list(system_row)
+            values[metadata_index] = json.dumps(
+                canonicalize_reference_metadata(json.loads(values[metadata_index]))
+            )
+            canonical_rows.append(tuple(values))
+        system_rows = canonical_rows
         target_connection.executemany(
             f"INSERT INTO systems ({','.join(system_columns)}) "
             f"VALUES ({','.join('?' for _ in system_columns)})",
@@ -391,10 +404,10 @@ def _readme_text(seed: int, count: int) -> str:
 - 표본 수: 각 구조 계층과 각 property 파일당 **{count}개**
 - 난수 seed: `{seed}`
 - 추출 단위: 서로 다른 `bulk_id` {count}개에서 surface 하나씩
-- 계보: `Bulk → OrientedBulk → PrimitivePlane → adsorption/gamma Slab`
-- `PrimitivePlane`, `slab_adsorption`, `slab_gamma`는 행마다 같은 `surface_id`
-- SQLite row는 재직렬화하지 않았으므로 원본 row ID, 원자 순서, cell, PBC, tag,
-  energy가 그대로 보존됨
+- 계보: `Bulk → OrientedBulk → SlabUnit → adsorption/gamma Slab`
+- `SlabUnit`, `slab_adsorption`, `slab_gamma`는 행마다 같은 `surface_id`
+- SQLite 물리 BLOB은 재직렬화하지 않았으므로 원본 row ID, 원자 순서, cell, PBC,
+  tag, energy가 그대로 보존됨; metadata 필드 이름은 정식 용어로 정규화함
 - `sample_manifest.parquet`와 `sample_manifest.json`에 원본 row ID와 선택 순서 기록
 
 주의: `oriented_bulk_lemat.db`는 legacy `prim_plane`을 ARCAS 용어에 대응시킨
@@ -413,7 +426,8 @@ def build_reference_test_db(
 
     source = source.expanduser().resolve()
     output = output.expanduser().resolve()
-    required = [source / name for name in DATABASE_FILES + PARQUET_FILES]
+    required = [resolve_reference_database_path(source, name) for name in DATABASE_FILES]
+    required.extend(source / name for name in PARQUET_FILES)
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"missing reference files: {missing}")
@@ -439,8 +453,8 @@ def build_reference_test_db(
         "oriented_bulk_lemat.db": [
             row["oriented_bulk_source_row_id"] for row in selected
         ],
-        "primitive_plane_v4.db": [
-            row["primitive_plane_source_row_id"] for row in selected
+        "slab_unit_v4.db": [
+            row["slab_unit_source_row_id"] for row in selected
         ],
         "slab_adsorption_v6.db": [
             row["slab_adsorption_source_row_id"] for row in selected
@@ -452,7 +466,11 @@ def build_reference_test_db(
     try:
         for filename, row_ids in database_row_ids.items():
             print(f"[sqlite] {filename}: {len(row_ids)} rows", flush=True)
-            _copy_sqlite_rows(source / filename, staging / filename, row_ids)
+            _copy_sqlite_rows(
+                resolve_reference_database_path(source, filename),
+                staging / filename,
+                row_ids,
+            )
 
         parquet_tables = {}
         for filename in PARQUET_FILES:
@@ -474,7 +492,8 @@ def build_reference_test_db(
             "source": str(source),
             "count_per_layer": count,
             "seed": seed,
-            "strategy": "uniform random PrimitivePlane rows; one surface per distinct bulk_id",
+            "schema_version": 2,
+            "strategy": "uniform random SlabUnit rows; one surface per distinct bulk_id",
             "surface_ids": surface_ids,
             "files": {
                 **{name: count for name in DATABASE_FILES},

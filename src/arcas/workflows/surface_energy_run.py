@@ -7,7 +7,7 @@ Bulk
  → 대칭적으로 서로 다른 Miller 열거          (structures.millers)
  → Miller마다 OrientedBulk                   (Bulk.orient)
  → OrientedBulk마다 모든 termination         (structures.terminations)
- → termination마다 gamma Slab                (PrimitivePlane.build_slab, c_z 기준)
+ → termination마다 gamma Slab                (SlabUnit.build_slab, c_z 기준)
  → Bulk 1회 + Slab 전부 energy 계산          (simulations)
  → γ 계산                                    (analysis.gamma)
  → surface_energy stage 저장                 (storage.properties)
@@ -35,16 +35,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Sequence
 
+from arcas.calculations import (
+    CalculationExecutor,
+    RelaxationResult,
+    SinglePointResult,
+)
 from arcas.properties import (
     PropertyConfig,
     SurfaceEnergy,
     calculate_surface_energy,
     representative_order_key,
-)
-from arcas.calculations import (
-    CalculationExecutor,
-    RelaxationResult,
-    SinglePointResult,
 )
 from arcas.storage import CalculationRunRepository, PropertyRepository
 from arcas.structures import (
@@ -193,25 +193,25 @@ def enumerate_gamma_surfaces(
         except Exception as exc:
             failures.append((label, f"{type(exc).__name__}: {exc}"))
             continue
-        for primitive_plane in generated.primitive_planes:
+        for slab_unit in generated.slab_units:
             try:
-                slab = primitive_plane.build_slab(
+                slab = slab_unit.build_slab(
                     SlabPurpose.GAMMA,
                     resolved_config.slab,
                     resolved_config.surface_tagging,
                 )
             except Exception as exc:
                 failures.append(
-                    (str(primitive_plane.surface_id), f"{type(exc).__name__}: {exc}")
+                    (str(slab_unit.surface_id), f"{type(exc).__name__}: {exc}")
                 )
                 continue
             surfaces.append(
                 GammaSurface(
-                    surface_id=str(primitive_plane.surface_id),
+                    surface_id=str(slab_unit.surface_id),
                     bulk_id=str(bulk.bulk_id),
-                    miller=tuple(int(value) for value in primitive_plane.miller),
-                    t_idx=int(primitive_plane.t_idx),
-                    shift=float(primitive_plane.shift),
+                    miller=tuple(int(value) for value in slab_unit.miller),
+                    t_idx=int(slab_unit.t_idx),
+                    shift=float(slab_unit.shift),
                     slab=slab,
                 )
             )

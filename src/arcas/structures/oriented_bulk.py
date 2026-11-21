@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 from ase import Atoms
@@ -123,7 +123,7 @@ class OrientedBulk(AtomicStructure):
         self,
         config: "TerminationConfig | None" = None,
     ) -> "TerminationGenerationResult":
-        """현재 OrientedBulk에서 PrimitivePlane들을 생성한다 (t_idx는 조밀 순번 1..n)."""
+        """현재 OrientedBulk에서 SlabUnit들을 생성한다 (t_idx는 조밀 순번 1..n)."""
 
         from arcas.structures.terminations import build_terminations
 
@@ -132,5 +132,5 @@ class OrientedBulk(AtomicStructure):
 
 if TYPE_CHECKING:
     from arcas.structures.bulk import Bulk
-    from arcas.structures.terminations import TerminationGenerationResult
     from arcas.structures.structure_config import StructureConfig, TerminationConfig
+    from arcas.structures.terminations import TerminationGenerationResult

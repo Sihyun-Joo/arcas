@@ -1,23 +1,29 @@
 # ARCAS 구조 생성 결정 목록
 
-> 이 문서는 `Bulk → OrientedBulk → PrimitivePlane → Slab` 구현 전에 사용자와 합의한
+> 이 문서는 `Bulk → OrientedBulk → SlabUnit → Slab` 구현 전에 사용자와 합의한
 > 사항과 남은 선택을 구체화한다. `확정`으로 표시되지 않은 규칙은 AI가 임의로 구현하지 않는다.
 
 ## 1. 이미 확정된 사항
 
 - primitive cell과 conventional cell 입력을 모두 지원한다.
 - Miller index는 ID 문자열에서 파싱하지 않고 별도 metadata로 저장한다.
-- 구조 계보는 `Bulk → OrientedBulk → PrimitivePlane → Slab`이다.
-- `PrimitivePlane`부터 `surface_id`를 가진다.
+- 구조 계보는 `Bulk → OrientedBulk → SlabUnit → Slab`이다.
+- `SlabUnit`부터 `surface_id`를 가진다.
 - termination candidate의 **원자 순위**는 OrientedBulk의 모든 원자를 대상으로 계산한다.
-- 같은 높이로 판단되는 원자들은 legacy와 같이 하나의 termination 후보군으로 합친다.
+- 현재 절단 규칙은 `mid_gap`이며 0.01 Å보다 넓은 층간 틈의 중점에서 자른다.
+  `layer_top`의 0.2 Å legacy 높이 병합 및 최상층 원자군/audit용 0.2 Å와 구분한다.
 - `t_idx`는 저장된 termination의 **조밀한 순번 1..n**이다 (자른 위치 오름차순, T2).
   2026-08-08 이전의 희소 "원자 후보 순위"는 폐기했다.
 - `surface_id`의 termination 접두어는 `surface_id_token`(기본 `c`)이며 legacy `t`와 구분한다.
 - candidate는 표면 법선 방향 Cartesian 높이를 기준으로 위에서 아래로 검사한다.
 - `t_idx`는 1부터 시작한다.
-- `shift`는 부모 OrientedBulk에서 선택된 candidate 원자의 fractional c다.
-- PrimitivePlane은 x/y PBC만 켜고, vacuum은 가지지 않는다.
+- `shift`는 부모 OrientedBulk의 절단 위치 fractional c다 (현재 `mid_gap`에서는 층간 중점).
+- OrientedBulk는 termination 선택 전의 PBC `TTT` 구조다.
+- SlabUnit은 termination 선택 후의 PBC `TTF` slab 생성 단위이며 추가 vacuum을 넣지 않는다.
+  계산 목적별 반복·면내 tiling 전 단위이며 여러 원자층을 포함할 수 있다.
+- 현행 이름은 `OrientedBulk` / `oriented_bulk`, `SlabUnit` / `slab_unit`이다.
+  초기 legacy `prim_plane`은 OrientedBulk, `prim_plane_terminated` 및 구 ARCAS
+  `PrimitivePlane`은 SlabUnit이다 (2026-10-17 사용자 승인). 원본 데이터와 과거 기록은 보존한다.
 - adsorption Slab은 x/y/z tiling과 vacuum을 적용한다.
 - gamma Slab은 x/y tiling 없이 z tiling과 vacuum을 적용한다.
 - adsorption/gamma Slab 모두 최소 두께 반복 수를 surface-normal Cartesian height인 `c_z`로
@@ -332,8 +338,10 @@ OrientedBulk 원자는 다음 key로 위에서 아래까지 결정론적으로 �
 
 ### T2. 같은 높이 후보와 조밀 `t_idx` — 확정 (2026-08-08 변경)
 
-같은 높이로 판단된 원자들은 하나의 termination 후보군으로 묶는다. 구조가 같은 후보까지 묶은 뒤,
+현재 `scan: mid_gap`은 법선 높이 간격이 `scan_tolerance_A.mid_gap=0.01 Å`보다 큰
+틈의 중점을 절단 위치로 택한다 (주기 경계의 틈 포함). 절단 후 구조가 같은 후보를 묶은 뒤,
 **남은 것에 자른 위치 오름차순으로 1..n 조밀한 `t_idx`**를 붙인다.
+최상층 원자군/audit는 `height_tolerance_A=0.2 Å`로 묶으며 절단 간격 판정과 별개다.
 
 ```text
 자를 위치(오름차순):    p1  p2  p3  p4 ...
@@ -368,17 +376,18 @@ source_atom_uids: [...]        # 합쳐진 원자의 영구 lineage
 다른 supercell 또는 다른 원점으로 표현하면 순서가 바뀔 수 있기 때문이다. ARCAS에서의 의미는
 **동일한 canonical OrientedBulk와 동일한 scan 규칙 안에서 unique한 순번**이다.
 
-생략된 후보에는 `skip_reason=merged_height|duplicate_structure|generation_error|...`를 기록한다.
+현재 중복 절단에는 `skip_reason=duplicate_structure:c<대표번호>`를 기록한다.
+과거 후보 처리의 `merged_height` 등 상태 문자열과 혼동하지 않는다.
 
 legacy의 실제 구현은 fractional c를 정렬하고 `boundary_epsilon=0.2 Å`를 fractional 값으로 바꾼 뒤,
-직전 **대표 높이**와의 차이가 tolerance 이내면 greedy merge했다. ARCAS에서는 비교 물리량을
-surface-normal Cartesian height로 명확히 바꾼다. 현재 계승안은
-`termination_height_tolerance_A=0.2`이고, top-down 첫 원자의 높이를 후보군 대표로 삼는 방식이다.
+직전 **대표 높이**와의 차이가 tolerance 이내면 greedy merge했다. 이 설명은 보존된 과거 계보다.
+현재 `layer_top` 재현 규칙의 tolerance는 `scan_tolerance_A.layer_top=0.2 Å`이며,
+기본 `mid_gap` 규칙의 `scan_tolerance_A.mid_gap=0.01 Å`와 의미를 구분한다.
 
 ### T3. 생성 결과의 exact 중복 제거 — 필요
 
 T2는 같은 높이의 중복을 해결하지만, 서로 다른 높이의 shift가 translational symmetry 때문에 같은
-PrimitivePlane을 만들 가능성까지 없애지는 못한다. 따라서 생성 후 species, cell, periodic coordinates,
+SlabUnit을 만들 가능성까지 없애지는 못한다. 따라서 생성 후 species, cell, periodic coordinates,
 atom mapping을 이용한 exact-equivalence 검사는 별도로 수행한다. 중복이면 두 번째 구조를 저장하지
 않되 원래 `candidate_rank`는 후보 audit table에 남긴다.
 
@@ -399,34 +408,31 @@ atom mapping을 이용한 exact-equivalence 검사는 별도로 수행한다. �
 - 반대쪽 경계 원자는 `frac_c=0`에 존재할 수 있음
 - metadata에 `top_convention=frac_c_isclose_1_wrap_false` 기록
 
-**확정: 새 규칙은 후기 계보와 같다.**
+**현행 확정 계약:** shift는 `[0,1)`에 저장하고 SlabUnit은 `wrap=False`를 사용한다.
+후기 legacy 계보의 atom-at-top 표현은 위에 기록한 원형이며, 2026-08-08부터 사용하는
+`mid_gap` 절단에는 최상단의 `frac_c=1`을 일률적으로 요구하지 않는다.
 
-```text
-shift metadata: [0, 1)
-PrimitivePlane 좌표: 0 ≤ frac_c ≤ 1, wrap=False
-top candidate: frac_c = 1
-bottom boundary: frac_c = 0 허용
-```
-
-shift는 `[0,1)`에 저장하며, 생성된 PrimitivePlane의 top은 `frac_c=1`, bottom boundary는
-`frac_c=0` 표현을 허용한다. 높이 후보 병합은 wrapped fractional c의 단순 거리 비교가 아니라
-T2의 surface-normal Cartesian height 규칙으로만 수행한다.
+높이 후보 병합은 wrapped fractional c의 단순 거리 비교가 아니라 T2의 surface-normal
+Cartesian height 규칙으로만 수행한다. 현재 검증은 `assert_canonical_slab_unit`과
+`configs/structures/structure_validation.yaml`을 따른다.
 
 ### T5. shift를 적용하는 출력 계약 — 확정
 
 출력 불변조건:
 
 ```text
-선택된 candidate가 PrimitivePlane의 최상단에 위치
-최상단 Cartesian z = c_z
+천장 Cartesian z = c_z
+top_gap = c_z - max(atom_z)
+0 ≤ top_gap ≤ max_top_gap_fraction × c_z (수치 tolerance 포함)
 x/y PBC = True
 z PBC = False
-vacuum = 0
+추가 vacuum = 0
 ```
 
 부모 OrientedBulk 좌표에서 `shift`를 적용한 뒤 전체 구조를 `[0,1)`로 무조건 wrap하지 않는다.
-`wrap=False` 상태에서 선택된 top 후보군을 `frac_c=1`에 명시적으로 두고, primitive reduction으로
-존재하는 bottom boundary의 `frac_c=0`은 허용한다. 최종 Cartesian top은 `z=c_z`여야 한다.
+현재 `mid_gap` 절단에서는 최상단 원자가 천장보다 아래에 있을 수 있다.
+`max_top_gap_fraction` 기본값은 **0.5**이며 이번 명칭 전환으로 수치·좌표·절단 정책은 바꾸지 않는다.
+정확한 `z=c_z` 접촉은 과거 atom-at-top 표현의 계약이며 현행 validator의 필수 조건이 아니다.
 
 ### T7. source candidate provenance
 
@@ -553,7 +559,7 @@ gamma:      nz = ceil(min_thickness_A / c_z)
 final c   = (0, 0, z_spread + vacuum_A)        # 두 purpose 공통
 ```
 
-여기서 `c_z`는 OrientedBulk/PrimitivePlane의 c 벡터를 surface normal에 투영한 Cartesian 높이다.
+여기서 `c_z`는 OrientedBulk/SlabUnit의 c 벡터를 surface normal에 투영한 Cartesian 높이다.
 slab의 실제 두께가 바로 이 값이므로 물리적으로 옳은 기준이다.
 
 `|c|`에서 `c_z`로 바꾼 이유 (2026-08-06 결정)
