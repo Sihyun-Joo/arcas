@@ -37,3 +37,59 @@ reference_sets:
       source_method: VASP RPBE-D3(BJ)
       production_calculator: SevenNet omni OC20 + torch-dftd3
       note: C와 N reference는 아직 제공되지 않았으므로 추정하지 않습니다.
+
+  mpa_pbe_gas_molecule_refs_v1:
+    energy_model: element_sum
+    functional: pbe
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+    missing_element_policy: raise
+    element_energies_eV:
+      H: -3.365652
+      O: -7.496237
+      C: -10.570504
+    provenance:
+      convention: gas-molecule element reference (H2, H2O, CH4) computed with the same model
+      definition: "H = +0.5 H2; O = +1 H2O -1 H2; C = +1 CH4 -2 H2"
+      production_calculator: SevenNet omni (omni.pth) modal mpa, no dispersion
+      model_sha256: 076197d71e5ef49c03441f073b45e5763f78f71b093f95b13b83a3b9d60ebc04
+      gas_geometry_asset: assets/databases/gas_molecules/gas_molecules.db (ase g2)
+      created: 2026-10-30
+      created_by: 04_Thermocatalyst_project/01_Pretest/02_src/s00_prepare_references.py
+      molecule_energies_eV:
+        H2: -6.731304
+        H2O: -14.227541
+        CH4: -24.033112
+        CO: -14.783087
+        CO2: -23.004892
+        C2H4: -31.987722
+
+  oc20_rpbe_sevennet_gas_molecule_refs_v1:
+    energy_model: element_sum
+    functional: rpbe
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+    missing_element_policy: raise
+    element_energies_eV:
+      H: -3.476299
+      O: -7.197966
+      C: -10.064627
+    provenance:
+      convention: gas-molecule element reference (H2, H2O, CH4) computed with the same model
+      definition: "H = +0.5 H2; O = +1 H2O -1 H2; C = +1 CH4 -2 H2"
+      production_calculator: SevenNet omni (omni.pth) modal oc20, no dispersion
+      model_sha256: 076197d71e5ef49c03441f073b45e5763f78f71b093f95b13b83a3b9d60ebc04
+      gas_geometry_asset: assets/databases/gas_molecules/gas_molecules.db (ase g2)
+      created: 2026-10-30
+      created_by: 04_Thermocatalyst_project/01_Pretest/02_src/s00_prepare_references.py
+      molecule_energies_eV:
+        H2: -6.952598
+        H2O: -14.150563
+        CH4: -23.969822
+        CO: -14.391194
+        CO2: -22.351185
+        C2H4: -31.612278

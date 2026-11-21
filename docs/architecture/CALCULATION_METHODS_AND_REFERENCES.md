@@ -121,3 +121,23 @@ AdsorbateSlab 구조
 
 이 표는 차이를 설명하는 문서이며 프로그램이 읽는 데이터가 아니다. 프로그램의 유일한 숫자 출처는
 `assets/lookups/adsorbate_reference_energies.yaml`이다.
+
+## 6. 기체 분자 기준 set (2026-10-30 추가)
+
+`assets/lookups/adsorbate_reference_energies.yaml`에는 위 두 set 외에 기체 분자 기준 set 두 개가
+있다. Thermocatalyst 프로젝트(`04_Thermocatalyst_project/01_Pretest/02_src/s00_prepare_references.py`)가
+C를 포함한 흡착종(*CO₂, formate 등)을 계산하려고 만들었다.
+
+| set ID | functional | 계산기 | 원소 |
+|---|---|---|---|
+| `mpa_pbe_gas_molecule_refs_v1` | PBE | SevenNet omni, modal `mpa`, D3 없음 | H, O, C |
+| `oc20_rpbe_sevennet_gas_molecule_refs_v1` | RPBE | SevenNet omni, modal `oc20`, D3 없음 | H, O, C |
+
+- 정의: H = ½ H₂, O = H₂O − H₂, C = CH₄ − 2 H₂. 같은 modal로 완화한 분자 에너지를 set의
+  `provenance.molecule_energies_eV`에 함께 남기고, `tests/unit/resources`가 정의식과 대조한다.
+- 분자 구조는 `assets/databases/gas_molecules/gas_molecules.db`(ASE g2 6종)다. `*.db` 규칙에 따라 Git에는
+  없고, `resources/artifacts.yaml`의 `gas_molecules_g2`에 크기와 SHA-256을 기록한다.
+- **ARCAS 기본 method에는 연결하지 않았다.** `configs/methods/calculation_methods.yaml`의 `mpa`는 여전히
+  `adsorbate_reference_set_id: null`이다. 이 set을 쓰는 프로젝트는 자체 config root(`ARCAS_CONFIG_ROOT`)의
+  method YAML에서 set ID를 지정한다(Thermocatalyst의 `02_src/arcas_config_root/`가 그 예).
+- 원소 기준이 다르므로 위 §5의 OC20 원자 기준 값과 섞어 비교하지 않는다.

@@ -41,10 +41,21 @@ artifacts:
     role: adsorbate_structure_database
     packaged_path: assets/databases/adsorbates/adsorbates.pkl
     original_path: /home/users/sihyun/03_GEN/00_DB/01_OC20/adsorbates.pkl
-    size_bytes: 49910
-    sha256: a51ccd1c91776ac713548604b553468327beafe9d8ed52b651c777b1b38f7388
+    size_bytes: 53736
+    sha256: 5d4f0efbc0e5f9aa4766b0eb982d581a5d0eeecf70f4b63bc565c68f08d6294a
     format: trusted Python pickle
-    records: 86
+    records: 88
+    # id 0–85는 original_path의 OC20 목록 그대로다. 아래 두 항목은 OC20 밖에서 추가했다.
+    # 추가 전 원본(49910 bytes, sha256 a51ccd1c…7388)은 created_by 프로젝트의
+    # 99_archive/arcas_asset_backups/adsorbates.pkl.orig 에 보존되어 있다.
+    additions:
+      - id: 86
+        smiles: '*CO2'
+        added: 2026-10-30
+      - id: 87
+        smiles: '*OCH*O'   # 이중자리 formate. 기존 *OCHO(id 83)는 O 하나로 붙는 단자리다.
+        added: 2026-10-31
+    additions_created_by: 04_Thermocatalyst_project/01_Pretest/02_src/s00_prepare_references.py
     record_schema:
       - ase_atoms
       - smiles
@@ -75,11 +86,29 @@ artifacts:
     packaged_path: assets/lookups/adsorbate_reference_energies.yaml
     format: YAML
     schema_version: 3
-    size_bytes: 1193
-    sha256: 21b4313630bd01b4a7657c8e7815346650f8496043579865181b20503ee65697
+    size_bytes: 3186
+    sha256: 774e2261886e6d6e4ba8c4af77382970474e77e6e29e213b9ab6a67d5c42f745
     reference_set_ids:
       - oc20_no_d3_atom_refs_v1
       - rpbe_d3bj_rhe_refs_v1
+      # 아래 두 set은 gas_molecules_g2의 H2/H2O/CH4를 같은 SevenNet modal로 완화해 만든다.
+      - mpa_pbe_gas_molecule_refs_v1
+      - oc20_rpbe_sevennet_gas_molecule_refs_v1
+
+  gas_molecules_g2:
+    role: gas_molecule_structure_database
+    packaged_path: assets/databases/gas_molecules/gas_molecules.db
+    # 복사본이 아니라 생성물이다. ase.build.molecule의 g2 구조를 그대로 저장했으므로
+    # 같은 ASE g2 데이터로 다시 만들 수 있다. *.db 규칙에 따라 Git에는 올리지 않는다.
+    original_path: null
+    created_by: 04_Thermocatalyst_project/01_Pretest/02_src/s00_prepare_references.py
+    created: 2026-10-30
+    size_bytes: 69632
+    sha256: 1fdfbb7ea1fa25ae345540183ba7b66ff497831823c005aff97e7620aba3cc42
+    format: ASE SQLite database
+    records: 6
+    molecules: [H2, H2O, CH4, CO, CO2, C2H4]
+    structure_source: ase.build.molecule (g2 database)
 
   rtx6000ada_execution_batch_profiles:
     role: execution_batch_lookup

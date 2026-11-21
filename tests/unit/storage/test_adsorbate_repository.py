@@ -13,7 +13,10 @@ def test_default_repository_reads_4_tuple_without_reference_energy() -> None:
     repository = AdsorbateRepository()
     oxygen = repository.get(0)
 
-    assert len(repository) == 86
+    # OC20 86개(id 0–85) + *CO2(86), 이중자리 formate *OCH*O(87). resources/artifacts.yaml 참고.
+    assert len(repository) == 88
+    assert repository.get(86).smiles == "*CO2"
+    assert repository.get(87).smiles == "*OCH*O"
     assert oxygen.smiles == "*O"
     assert oxygen.binding_indices == (0,)
     assert not hasattr(oxygen, "E_ref")
