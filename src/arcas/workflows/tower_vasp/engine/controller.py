@@ -126,6 +126,64 @@ def _recovery_audit(
         _write_recovered_claim_failures(repository, config.campaign_id, (record,))
 
 
+def recover_expired_claims(
+    campaign: Path,
+    config: TowerVaspConfig,
+    queue: TowerVaspFileQueue,
+    repository: VaspValidationRepository,
+    scheduler: SchedulerAdapter,
+    runtime: Mapping[str, object],
+    *,
+    expired_claim_action: Literal["retry", "fail"] = "retry",
+) -> tuple[dict[str, object], ...]:
+    """controller 루프·resume·수동 worker 제출이 같은 규칙으로 만료 claim을 회수한다.
+
+    입력값
+    ------
+    campaign, config, queue, repository, scheduler, runtime
+        같은 campaign의 경로·설정·file queue·결과 저장소·scheduler adapter·runtime snapshot.
+    expired_claim_action
+        ``retry``는 인프라 재시도 예산 안에서 pending으로, ``fail``은 terminal failed로 옮긴다.
+
+    기능
+    ----
+    lease·인프라 재시도 한도는 HPC YAML(``worker.lease_s``,
+    ``worker.maximum_infrastructure_retries``)에서 읽는다. audit(``_recovery_audit``)은
+    queue 이동보다 먼저 기록되고, native(NEB) campaign이면 scheduler가 job 종료와 allocation
+    정리를 확인한 claim(``_claim_dead``)만 회수한다.
+
+    반환값
+    ------
+    회수한 claim의 recovery record tuple. 개수가 회수 건수다.
+
+    주의
+    ----
+    세 호출부가 인자를 각자 조립하면 한 곳만 바뀌어 회수 규칙이 갈라진다(대원칙 [4] 중복 금지).
+    그래서 인자 구성은 이 함수 한 곳에만 둔다.
+    """
+
+    native = getattr(config, "neb", None) is not None
+    return queue.recover_expired(
+        lease_s=int(config.hpc.worker["lease_s"]),
+        maximum_infrastructure_retries=int(
+            config.hpc.worker["maximum_infrastructure_retries"]
+        ),
+        expired_claim_action=expired_claim_action,
+        recovery_callback=lambda record: _recovery_audit(
+            campaign, config, repository, record
+        ),
+        **(
+            {
+                "job_dead": lambda record: _claim_dead(
+                    campaign, scheduler, runtime, record
+                )
+            }
+            if native
+            else {}
+        ),
+    )
+
+
 def _native_occupied(
     campaign: Path,
     scheduler: SchedulerAdapter,
@@ -321,6 +379,18 @@ def select_worker_queue(
     return None
 
 
+def _next_worker_id(campaign: Path) -> str:
+    """launchers/에 이미 있는 worker script 수로 다음 worker ID를 정한다.
+
+    실제 script 작성(``_write_next_worker_script``)과 dry-run 보고가 같은 번호 규칙을 쓰도록
+    한 곳에 둔다. script 확장자는 scheduler와 무관하게 기존 campaign과의 호환을 위해
+    ``.pbs``를 유지한다(번호 매기기가 이 glob에 의존한다).
+    """
+
+    existing = len(tuple((campaign / "launchers").glob("worker-*.pbs")))
+    return f"worker-{existing + 1:05d}"
+
+
 def _write_next_worker_script(
     campaign: Path,
     scheduler: SchedulerAdapter,
@@ -330,13 +400,12 @@ def _write_next_worker_script(
 ) -> tuple[Path, str]:
     """겹치지 않는 worker ID/script path를 찾아 job script 하나를 쓴다.
 
-    script 확장자는 scheduler와 무관하게 ``.job``이 아니라 기존 campaign과의 호환을 위해
-    ``.pbs``를 유지한다(launchers/ 아래 번호 매기기가 이 glob에 의존한다).
+    같은 번호의 script가 이미 있으면 adapter의 ``prepare_script_target``이 덮어쓰지 않고
+    ``FileExistsError``를 낸다.
     """
 
-    existing = len(tuple((campaign / "launchers").glob("worker-*.pbs")))
-    worker_id = f"worker-{existing + 1:05d}"
-    script = campaign / "launchers" / f"worker-{existing + 1:05d}.pbs"
+    worker_id = _next_worker_id(campaign)
+    script = campaign / "launchers" / f"{worker_id}.pbs"
     queue = config.hpc.queues[queue_name]
     scheduler.write_worker_script(
         script,
@@ -469,6 +538,36 @@ def resubmit_tower_vasp_controller_after_failure(
     return successor
 
 
+def _controller_heartbeat(claim: Path) -> tuple[float, object]:
+    """controller claim의 마지막 heartbeat 시각과 claim 기록을 읽는다.
+
+    heartbeat는 ``claim.yaml``의 ``heartbeat_epoch_s``이고, 기록이 없거나 mapping이 아니면
+    claim 디렉터리 mtime으로 대신한다. controller 시작(이전 owner의 lease 판정)과 수동 worker
+    제출(살아 있는 controller와의 충돌 방지)이 같은 규칙으로 판정하도록 한 곳에 둔다.
+
+    반환값
+    ------
+    ``(heartbeat epoch 초, claim.yaml 내용 또는 None)``.
+
+    오류
+    ----
+    읽는 도중 controller가 claim을 지우면 ``FileNotFoundError``.
+    """
+
+    metadata_path = claim / "claim.yaml"
+    metadata = None
+    if metadata_path.is_file():
+        metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+        heartbeat = float(
+            metadata.get("heartbeat_epoch_s", claim.stat().st_mtime)
+            if isinstance(metadata, dict)
+            else claim.stat().st_mtime
+        )
+    else:
+        heartbeat = float(claim.stat().st_mtime)
+    return heartbeat, metadata
+
+
 def run_tower_vasp_controller(
     campaign_directory: str | Path,
     tower_config: TowerVaspConfig,
@@ -497,16 +596,7 @@ def run_tower_vasp_controller(
         claim.mkdir()
     except FileExistsError:
         metadata_path = claim / "claim.yaml"
-        metadata = None
-        if metadata_path.is_file():
-            metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
-            heartbeat = float(
-                metadata.get("heartbeat_epoch_s", claim.stat().st_mtime)
-                if isinstance(metadata, dict)
-                else claim.stat().st_mtime
-            )
-        else:
-            heartbeat = float(claim.stat().st_mtime)
+        heartbeat, metadata = _controller_heartbeat(claim)
         if time.time() - heartbeat <= int(tower_config.hpc.controller["lease_s"]):
             raise RuntimeError("another Tower VASP controller owns this campaign")
         if native:
@@ -564,23 +654,8 @@ def run_tower_vasp_controller(
                 },
                 replace_existing=True,
             )
-            queue.recover_expired(
-                lease_s=int(tower_config.hpc.worker["lease_s"]),
-                maximum_infrastructure_retries=int(
-                    tower_config.hpc.worker["maximum_infrastructure_retries"]
-                ),
-                recovery_callback=lambda record: _recovery_audit(
-                    campaign, tower_config, repository, record
-                ),
-                **(
-                    {
-                        "job_dead": lambda record: _claim_dead(
-                            campaign, scheduler, runtime, record
-                        )
-                    }
-                    if native
-                    else {}
-                ),
+            recover_expired_claims(
+                campaign, tower_config, queue, repository, scheduler, runtime
             )
             ready = queue.ready_count() if native else None
             counts = queue.counts()
@@ -669,6 +744,7 @@ def run_tower_vasp_controller(
 
 __all__ = [
     "make_tower_vasp_job_name",
+    "recover_expired_claims",
     "run_tower_vasp_controller",
     "resubmit_tower_vasp_controller_after_failure",
     "select_controller_queue",

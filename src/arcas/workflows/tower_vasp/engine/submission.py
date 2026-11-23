@@ -670,11 +670,10 @@ def resume_tower_vasp_campaign(
     """
 
     from arcas.workflows.tower_vasp.engine.controller import (
-        _claim_dead,
         _native_occupied,
-        _recovery_audit,
         _submit_next_controller,
         make_tower_vasp_job_name,
+        recover_expired_claims,
         select_controller_queue,
     )
     from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
@@ -746,24 +745,14 @@ def resume_tower_vasp_campaign(
         )
         result_repository = VaspValidationRepository.open_existing(campaign)
         native = getattr(config, "neb", None) is not None
-        recovered = queue.recover_expired(
-            lease_s=int(config.hpc.worker["lease_s"]),
-            maximum_infrastructure_retries=int(
-                config.hpc.worker["maximum_infrastructure_retries"]
-            ),
+        recovered = recover_expired_claims(
+            campaign,
+            config,
+            queue,
+            result_repository,
+            scheduler,
+            runtime,
             expired_claim_action=expired_claim_action,
-            recovery_callback=lambda record: _recovery_audit(
-                campaign, config, result_repository, record
-            ),
-            **(
-                {
-                    "job_dead": lambda record: _claim_dead(
-                        campaign, scheduler, runtime, record
-                    )
-                }
-                if native
-                else {}
-            ),
         )
         if native:
             worker_name = make_tower_vasp_job_name(
