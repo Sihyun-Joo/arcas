@@ -1,33 +1,40 @@
-# Native NEB 전용 runtime. 기본 static 누리온 정책은 변경하지 않습니다.
+# 누리온 native NEB 전용 runtime — schema 8 (2026-11-03, schema 7 + worker.progress_stall_timeout_s).
 # 10 total images -> 8 moving images -> 64 ranks / 8 = 8 ranks per image.
+# neb_runtime.resources_by_queue 는 enabled queue마다 NCORE/KPAR를 둔다 (queue별 rank 수가 다르므로).
 # capability_manifest는 실제 설치에서 검증한 std/gam VTST 증거로 고정해야 합니다.
-schema_version: 6
+schema_version: 8
+site: nurion
 policy_snapshot_date: 2026-08-14
+scheduler:
+  kind: pbs
+  controller_job_name_prefix: arcas_tv_ctrl
+  worker_job_name_prefix: arcas_tv_worker
+  job_name_maximum_length: 15
+  core_dump_limit_blocks: 0
+  pbs:
+    account: vasp
 runtime:
-  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
-  module_loads:
-  - intel/19.1.2
-  - impi/19.1.2
-  vasp_binary_environment_variables:
-    standard: VASP_BIN
-    gamma: VASP_GAM_BIN
   potcar_root_environment_variable: PP_PBE
+  python_executable: /scratch/r935a05/.conda/envs/multi/bin/python
   mpi_launcher: /apps/compiler/intel/19.1.2/impi/2019.8.254/bin64/mpirun
   mpi_arguments:
   - -np
   - '{mpi_ranks}'
   - '{vasp_binary}'
-pbs:
-  account: vasp
-  core_dump_limit_blocks: 0
-  controller_job_name_prefix: arcas_tv_ctrl
-  worker_job_name_prefix: arcas_tv_worker
-  job_name_maximum_length: 15
+  vasp_binary_environment_variables:
+    standard: VASP_BIN
+    gamma: VASP_GAM_BIN
+  shell_prelude:
+  - module load intel/19.1.2
+  - module load impi/19.1.2
 controller:
-  select: 1
-  ncpus: 1
-  mpiprocs: 1
-  ompthreads: 1
+  nodes: 1
+  cpus_per_node: 1
+  ranks_per_node: 1
+  cpus_per_rank: 1
+  threads_per_rank: 1
+  gres: null
+  exclusive: false
   placement: scatter
   queue_priority:
   - flat
@@ -51,6 +58,7 @@ worker:
   minimum_remaining_walltime_s: 7200
   worker_walltime_reserve_s: 900
   task_timeout_s: 21600
+  progress_stall_timeout_s: 1800        # 계산 directory 출력이 30 min 멈추면 교착으로 보고 infrastructure 재시도
   process_polling_interval_s: 10
   process_termination_grace_s: 10
   queue_state_shard_count: 64
@@ -58,58 +66,78 @@ queues:
   norm_skl:
     enabled: false
     architecture: skl
-    select: 1
-    ncpus: 40
-    mpiprocs: 40
-    ompthreads: 1
+    nodes: 1
+    cpus_per_node: 40
+    ranks_per_node: 40
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
     walltime: '24:00:00'
     maximum_queued_jobs_per_user: 6
     maximum_running_jobs_per_user: 3
-    placement: scatter
   debug:
     enabled: false
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter:shared
+    submit_host: null
     walltime: '12:00:00'
     maximum_queued_jobs_per_user: 2
     maximum_running_jobs_per_user: 2
-    placement: scatter:shared
   flat:
     enabled: true
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
     walltime: '24:00:00'
     maximum_queued_jobs_per_user: 50
     maximum_running_jobs_per_user: 40
-    placement: scatter
   normal:
     enabled: false
     architecture: knl
-    select: 2
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
+    nodes: 2
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
     walltime: '24:00:00'
     maximum_queued_jobs_per_user: 1000
     maximum_running_jobs_per_user: 700
-    placement: scatter
   long:
     enabled: false
     architecture: knl
-    select: 1
-    ncpus: 68
-    mpiprocs: 64
-    ompthreads: 1
+    nodes: 1
+    cpus_per_node: 68
+    ranks_per_node: 64
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: false
+    placement: scatter
+    submit_host: null
     walltime: '72:00:00'
     maximum_queued_jobs_per_user: 30
     maximum_running_jobs_per_user: 30
-    placement: scatter
 artifacts:
   keep_successful_inputs: true
   keep_successful_light_outputs: true
@@ -137,7 +165,8 @@ neb_runtime:
   maximum_same_failure_retries_without_diagnosis: 0
   retain_committed_bands: true
   remove_successful_work_directory: false
-  resources:
-    NCORE: 4
-    KPAR: 1
   capability_manifest: null
+  resources_by_queue:
+    flat:
+      NCORE: 4
+      KPAR: 1

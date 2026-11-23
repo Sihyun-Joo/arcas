@@ -99,23 +99,21 @@ def _axis_limit_variants(
     return variants
 
 
-def pbs_walltime_seconds(value: str) -> int:
-    """PBS ``HH:MM:SS``를 관계 검사용 초로 바꾼다."""
+def walltime_seconds(value: str) -> int:
+    """scheduler walltime ``HH:MM:SS``를 관계 검사용 초로 바꾼다 (PBS·Slurm 공통 표기)."""
 
     parts = str(value).split(":")
     if len(parts) != 3:
-        raise ValueError(f"PBS walltime must use HH:MM:SS: {value!r}")
+        raise ValueError(f"walltime must use HH:MM:SS: {value!r}")
     try:
         hours, minutes, seconds = (int(part) for part in parts)
     except ValueError as exc:
-        raise ValueError(
-            f"PBS walltime contains non-integer fields: {value!r}"
-        ) from exc
+        raise ValueError(f"walltime contains non-integer fields: {value!r}") from exc
     if hours < 0 or minutes not in range(60) or seconds not in range(60):
-        raise ValueError(f"invalid PBS walltime: {value!r}")
+        raise ValueError(f"invalid walltime: {value!r}")
     total = hours * 3600 + minutes * 60 + seconds
     if total <= 0:
-        raise ValueError("PBS walltime must be positive")
+        raise ValueError("walltime must be positive")
     return total
 
 
@@ -891,20 +889,221 @@ class EnergyForceVaspBundleConfig:
 # vasp_std/vasp_gam에 대응한다. 순서는 YAML·snapshot 직렬화 순서다.
 VASP_BINARY_VARIANTS: tuple[str, ...] = ("standard", "gamma")
 # provenance/runtime_snapshot.yaml의 schema. preflight(submission)가 쓰고 worker가 읽는다.
-RUNTIME_SNAPSHOT_SCHEMA_VERSION = 2
+# schema 3 (2026-11-03): queue별 runtime(python/launcher/VASP sha256)을 ``queues:`` 아래 둔다.
+RUNTIME_SNAPSHOT_SCHEMA_VERSION = 3
+
+
+def runtime_for_queue(
+    snapshot: Mapping[str, Any], queue_name: str | None
+) -> dict[str, Any]:
+    """campaign runtime snapshot에서 해당 queue의 실행 환경을 top-level에 합친 view를 만든다.
+
+    worker/NEB 실행부는 ``vasp_binaries``·``mpi_launcher``·``mpi_arguments``·``python_executable``을
+    top-level 키로 읽으므로, ``queues.<name>``의 값을 그 위에 얹어 돌려준다. queue 항목이 없으면
+    (단위시험의 축약 snapshot) snapshot을 그대로 복사한다.
+    """
+
+    merged = dict(snapshot)
+    queues = snapshot.get("queues")
+    if isinstance(queues, Mapping) and queue_name is not None:
+        if queue_name not in queues:
+            raise ValueError(f"runtime snapshot has no queue {queue_name!r}")
+        merged.update(dict(queues[queue_name]))
+    merged["queue_name"] = queue_name
+    return merged
+
+
+#: queue 자원 키 (schema 7). PBS는 ``select/ncpus/mpiprocs/ompthreads/place``로,
+#: Slurm은 ``--nodes/--ntasks-per-node/--cpus-per-task/--gres/--exclusive``로 각 adapter가 옮긴다.
+QUEUE_RESOURCE_KEYS: tuple[str, ...] = (
+    "nodes",
+    "cpus_per_node",
+    "ranks_per_node",
+    "cpus_per_rank",
+    "threads_per_rank",
+)
+
+#: queue 절의 필수 키. 값이 없는 선택 항목(``gres``·``submit_host``·``placement``)도 명시적으로
+#: ``null``을 적어야 한다 — 빠진 키와 "없음"을 구분하기 위해서다.
+QUEUE_REQUIRED_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "architecture",
+        *QUEUE_RESOURCE_KEYS,
+        "gres",
+        "exclusive",
+        "submit_host",
+        "placement",
+        "walltime",
+        "maximum_queued_jobs_per_user",
+        "maximum_running_jobs_per_user",
+    }
+)
+
+#: queue별로 override할 수 있는 runtime 키. ``runtime:`` 절의 같은 키가 기본값이다.
+QUEUE_RUNTIME_KEYS: tuple[str, ...] = (
+    "python_executable",
+    "mpi_launcher",
+    "mpi_arguments",
+    "vasp_binary_environment_variables",
+    "shell_prelude",
+)
+
+#: scheduler 절의 공통 키. ``kind``별 전용 값은 같은 이름의 하위 mapping(``pbs:``/``slurm:``)에 둔다.
+SCHEDULER_COMMON_KEYS: frozenset[str] = frozenset(
+    {
+        "kind",
+        "controller_job_name_prefix",
+        "worker_job_name_prefix",
+        "job_name_maximum_length",
+        "core_dump_limit_blocks",
+    }
+)
+
+#: 지원하는 scheduler 종류와 ``scheduler.<kind>`` 하위 mapping의 필수 키.
+SCHEDULER_KIND_KEYS: Mapping[str, frozenset[str]] = {
+    "pbs": frozenset({"account"}),
+    "slurm": frozenset({"comment", "submit_directory_roots", "proctrack_type"}),
+}
+
+HPC_CONFIG_SCHEMA_VERSION = 8
+# neb_runtime.resources_by_queue.<queue> 안의 선택 키. endpoint 완화·force validation처럼 구조 하나가
+# allocation 전체 rank를 쓰는 task에만 덮어쓰는 NCORE/KPAR. (한강 GPU 빌드는 8 rank·KPAR=1로 구조 하나를
+# band 분산하면 CUDA illegal address로 죽지만 band 단계는 image당 1 rank라 KPAR=1이어야 한다, 2026-11-03.)
+SINGLE_STRUCTURE_RESOURCES_KEY = "single_structure"
+
+
+def _split_single_structure_resources(
+    queue_name: str, resources: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """queue 자원을 band용 기본값과 단일 구조용(기본값 위에 override를 덮은 완성본)으로 나눈다."""
+
+    band = {
+        key: value
+        for key, value in resources.items()
+        if key != SINGLE_STRUCTURE_RESOURCES_KEY
+    }
+    override = resources.get(SINGLE_STRUCTURE_RESOURCES_KEY)
+    if override is None:
+        return band, dict(band)
+    if not isinstance(override, Mapping):
+        raise TypeError(
+            f"neb_runtime.resources_by_queue.{queue_name}."
+            f"{SINGLE_STRUCTURE_RESOURCES_KEY} must be a mapping"
+        )
+    return band, {**band, **override}
+
+
+def _resolve_queue_runtime(
+    defaults: Mapping[str, Any], override: Mapping[str, Any] | None, name: str
+) -> dict[str, Any]:
+    """``runtime:`` 기본값 위에 queue의 ``runtime:`` override를 얹어 검증한다."""
+
+    if override is not None and not isinstance(override, Mapping):
+        raise TypeError(f"queue {name!r} runtime override must be a mapping")
+    unknown = set(override or {}) - set(QUEUE_RUNTIME_KEYS)
+    if unknown:
+        raise ValueError(f"queue {name!r} runtime has unknown keys {sorted(unknown)}")
+    resolved = {key: defaults[key] for key in QUEUE_RUNTIME_KEYS if key in defaults}
+    resolved.update(dict(override or {}))
+    missing = [key for key in QUEUE_RUNTIME_KEYS if key not in resolved]
+    if missing:
+        raise ValueError(f"queue {name!r} runtime is missing {missing}")
+    python = Path(str(resolved["python_executable"]))
+    launcher = Path(str(resolved["mpi_launcher"]))
+    if not python.is_absolute() or not launcher.is_absolute():
+        raise ValueError(
+            f"queue {name!r} Python and MPI launcher must be absolute paths"
+        )
+    # VASP 실행파일은 variant별로 하나씩이다: standard(vasp_std)와 gamma(vasp_gam).
+    # 어느 쪽을 쓸지는 task 입력이 Γ-only인지로 worker가 정하므로 둘 다 미리 고정한다.
+    binaries = resolved["vasp_binary_environment_variables"]
+    if not isinstance(binaries, Mapping) or set(binaries) != set(VASP_BINARY_VARIANTS):
+        raise ValueError(
+            f"queue {name!r} vasp_binary_environment_variables must map exactly "
+            f"{list(VASP_BINARY_VARIANTS)} to environment variable names"
+        )
+    names = [str(binaries[variant]) for variant in VASP_BINARY_VARIANTS]
+    if any(not value.isidentifier() for value in names) or len(set(names)) != len(
+        names
+    ):
+        raise ValueError(
+            f"queue {name!r} vasp_binary_environment_variables must be distinct "
+            "environment variable names"
+        )
+    resolved["vasp_binary_environment_variables"] = {
+        variant: str(binaries[variant]) for variant in VASP_BINARY_VARIANTS
+    }
+    mpi_arguments = resolved["mpi_arguments"]
+    if not isinstance(mpi_arguments, (list, tuple)) or not mpi_arguments:
+        raise ValueError(f"queue {name!r} mpi_arguments must be a non-empty token list")
+    if "{mpi_ranks}" not in mpi_arguments or "{vasp_binary}" not in mpi_arguments:
+        raise ValueError(
+            f"queue {name!r} mpi_arguments require {{mpi_ranks}} and {{vasp_binary}} tokens"
+        )
+    resolved["mpi_arguments"] = [str(token) for token in mpi_arguments]
+    prelude = resolved["shell_prelude"]
+    if not isinstance(prelude, (list, tuple)) or any(
+        not isinstance(line, str) or "\n" in line for line in prelude
+    ):
+        raise ValueError(f"queue {name!r} shell_prelude must be a list of shell lines")
+    resolved["shell_prelude"] = [str(line) for line in prelude]
+    return resolved
+
+
+def _check_resource_block(values: Mapping[str, Any], label: str) -> None:
+    """queue/controller 공통 자원 키의 형식과 관계를 검사한다."""
+
+    integers = {key: values.get(key) for key in QUEUE_RESOURCE_KEYS}
+    if any(type(value) is not int for value in integers.values()):
+        raise TypeError(
+            f"{label} resource fields {list(QUEUE_RESOURCE_KEYS)} must be integers"
+        )
+    if min(integers.values()) < 1:
+        raise ValueError(f"{label} resource fields must be positive")
+    if (
+        integers["ranks_per_node"] * integers["cpus_per_rank"]
+        > integers["cpus_per_node"]
+    ):
+        raise ValueError(
+            f"{label} ranks_per_node x cpus_per_rank exceeds cpus_per_node"
+        )
+    if not isinstance(values.get("exclusive"), bool):
+        raise TypeError(f"{label} exclusive must be boolean")
+    gres = values.get("gres")
+    if gres is not None and (not isinstance(gres, str) or not gres.strip()):
+        raise ValueError(f"{label} gres must be null or a nonempty string")
+    placement = values.get("placement")
+    if placement is not None and (
+        not isinstance(placement, str) or not placement.strip() or "\n" in placement
+    ):
+        raise ValueError(f"{label} placement must be null or a nonempty string")
 
 
 @dataclass(frozen=True, slots=True)
-class NurionConfig:
-    """누리온 runtime, PBS, lease와 artifact 정책의 immutable 설정.
+class HpcConfig:
+    """HPC site의 runtime, scheduler, lease와 artifact 정책의 immutable 설정 (schema 8).
 
     현재 서버에서는 경로 문법과 값 관계만 검사합니다. Python/VASP/POTCAR의 실제 존재와
-    version은 누리온 preflight에서 확인해야 합니다.
+    version은 제출 preflight에서 확인해야 합니다.
+
+    구조
+    ----
+    ```text
+    site            scheduler adapter 패키지 이름 (for_<site>)
+    scheduler       kind(pbs|slurm), job name 규칙, kind별 전용 값(pbs.account / slurm.comment …)
+    runtime         potcar_root_environment_variable + queue runtime 기본값
+    queues.<name>   자원(nodes, cpus_per_node, ranks_per_node, cpus_per_rank, threads_per_rank,
+                    gres, exclusive, placement), submit_host, 사용자 한도, runtime override
+    controller      controller job 자원 + queue_priority/self_reserve/lease/polling
+    worker          queue_plan(queue별 campaign 상한) + lease/timeout/정체 감지/retry
+    neb_runtime     native NEB 전용. resources_by_queue가 queue별 NCORE/KPAR
+    ```
     """
 
     policy_snapshot_date: str
     runtime: Mapping[str, Any]
-    pbs: Mapping[str, Any]
+    scheduler: Mapping[str, Any]
     controller: Mapping[str, Any]
     worker: Mapping[str, Any]
     queues: Mapping[str, Any]
@@ -912,28 +1111,30 @@ class NurionConfig:
     bundle_validation: Mapping[str, Any]
     source_path: Path
     source_sha256: str
+    site: str
     neb: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        """누리온 runtime/PBS/lease/resource 값을 immutable하게 고정하고 검증한다."""
+        """HPC runtime/scheduler/lease/resource 값을 immutable하게 고정하고 검증한다."""
 
+        if not isinstance(self.site, str) or not self.site.isidentifier():
+            raise ValueError(
+                "HPC site must be a Python identifier (for_<site> package)"
+            )
         runtime = dict(self.runtime)
-        pbs = dict(self.pbs)
+        scheduler = dict(self.scheduler)
         controller = dict(self.controller)
         worker = dict(self.worker)
         queues = {str(name): dict(values) for name, values in self.queues.items()}
         artifacts = dict(self.artifacts)
         bundle = dict(self.bundle_validation)
         if self.neb is not None:
-            # schema 5의 옛 coercion은 유지하되 신규 native runtime은 bool/NaN을 자원 수로 받지 않는다.
+            # 신규 native runtime은 bool/NaN을 자원 수로 받지 않는다.
             integer_sections = {
                 "controller": (
                     controller,
                     (
-                        "select",
-                        "ncpus",
-                        "mpiprocs",
-                        "ompthreads",
+                        *QUEUE_RESOURCE_KEYS,
                         "self_reserve",
                         "polling_interval_s",
                         "lease_s",
@@ -954,6 +1155,7 @@ class NurionConfig:
                         "minimum_remaining_walltime_s",
                         "worker_walltime_reserve_s",
                         "task_timeout_s",
+                        "progress_stall_timeout_s",
                         "process_polling_interval_s",
                         "process_termination_grace_s",
                         "queue_state_shard_count",
@@ -969,10 +1171,7 @@ class NurionConfig:
                 if any(
                     type(queue.get(key)) is not int
                     for key in (
-                        "select",
-                        "ncpus",
-                        "mpiprocs",
-                        "ompthreads",
+                        *QUEUE_RESOURCE_KEYS,
                         "maximum_queued_jobs_per_user",
                         "maximum_running_jobs_per_user",
                     )
@@ -980,68 +1179,69 @@ class NurionConfig:
                     raise TypeError(
                         f"native queue {name} resource fields must be integers"
                     )
-        python = Path(str(runtime.get("python_executable", "")))
-        launcher = Path(str(runtime.get("mpi_launcher", "")))
-        if not python.is_absolute() or not launcher.is_absolute():
-            raise ValueError("Nurion Python and MPI launcher must be absolute paths")
+
+        # --- scheduler ---------------------------------------------------------
+        kind = scheduler.get("kind")
+        if kind not in SCHEDULER_KIND_KEYS:
+            raise ValueError(
+                f"scheduler.kind must be one of {sorted(SCHEDULER_KIND_KEYS)}: {kind!r}"
+            )
+        allowed_scheduler = SCHEDULER_COMMON_KEYS | {kind}
+        if set(scheduler) != allowed_scheduler:
+            raise ValueError(
+                "scheduler keys differ from the supported contract: "
+                f"missing={sorted(allowed_scheduler - set(scheduler))}, "
+                f"unexpected={sorted(set(scheduler) - allowed_scheduler)}"
+            )
+        kind_values = scheduler.get(kind)
+        if not isinstance(kind_values, Mapping) or set(kind_values) != set(
+            SCHEDULER_KIND_KEYS[kind]
+        ):
+            raise ValueError(
+                f"scheduler.{kind} must hold exactly {sorted(SCHEDULER_KIND_KEYS[kind])}"
+            )
+        for key in ("controller_job_name_prefix", "worker_job_name_prefix"):
+            if not str(scheduler.get(key, "")).strip():
+                raise ValueError(f"scheduler.{key} cannot be empty")
+        if int(scheduler.get("job_name_maximum_length", 0)) < 1:
+            raise ValueError("scheduler job-name maximum length must be positive")
+        if int(scheduler.get("core_dump_limit_blocks", -1)) < 0:
+            raise ValueError("scheduler core-dump limit must be zero or positive")
+        if kind == "pbs" and not str(kind_values.get("account", "")).strip():
+            raise ValueError("PBS account cannot be empty")
+        if kind == "slurm":
+            if not str(kind_values.get("comment", "")).strip():
+                raise ValueError("Slurm comment cannot be empty")
+            roots = kind_values.get("submit_directory_roots")
+            if not isinstance(roots, (list, tuple)) or not roots:
+                raise ValueError("Slurm submit_directory_roots must be a nonempty list")
+            if not str(kind_values.get("proctrack_type", "")).strip():
+                raise ValueError("Slurm proctrack_type cannot be empty")
+        scheduler[kind] = dict(kind_values)
+
+        # --- runtime 기본값 -----------------------------------------------------
         if not str(runtime.get("potcar_root_environment_variable", "")).isidentifier():
             raise ValueError(
                 "runtime potcar_root_environment_variable must be an environment variable name"
             )
-        # VASP 실행파일은 variant별로 하나씩이다: standard(vasp_std)와 gamma(vasp_gam).
-        # 어느 쪽을 쓸지는 task 입력이 Γ-only인지로 worker가 정하므로 둘 다 미리 고정한다.
-        binaries = runtime.get("vasp_binary_environment_variables")
-        if not isinstance(binaries, Mapping) or set(binaries) != set(
-            VASP_BINARY_VARIANTS
-        ):
-            raise ValueError(
-                "runtime.vasp_binary_environment_variables must map exactly "
-                f"{list(VASP_BINARY_VARIANTS)} to environment variable names"
-            )
-        names = [str(binaries[variant]) for variant in VASP_BINARY_VARIANTS]
-        if any(not name.isidentifier() for name in names) or len(set(names)) != len(
-            names
-        ):
-            raise ValueError(
-                "vasp_binary_environment_variables must be distinct environment variable names"
-            )
-        runtime["vasp_binary_environment_variables"] = {
-            variant: str(binaries[variant]) for variant in VASP_BINARY_VARIANTS
+        unknown_runtime = set(runtime) - {
+            "potcar_root_environment_variable",
+            *QUEUE_RUNTIME_KEYS,
         }
-        mpi_arguments = runtime.get("mpi_arguments")
-        if not isinstance(mpi_arguments, (list, tuple)) or not mpi_arguments:
-            raise ValueError("runtime.mpi_arguments must be a non-empty token list")
-        if "{mpi_ranks}" not in mpi_arguments or "{vasp_binary}" not in mpi_arguments:
-            raise ValueError(
-                "MPI arguments require {mpi_ranks} and {vasp_binary} tokens"
-            )
-        if not str(pbs.get("account", "")).strip():
-            raise ValueError("PBS account cannot be empty")
-        if int(pbs.get("job_name_maximum_length", 0)) < 1:
-            raise ValueError("PBS job-name maximum length must be positive")
-        if int(pbs.get("core_dump_limit_blocks", -1)) < 0:
-            raise ValueError("PBS core-dump limit must be zero or positive")
+        if unknown_runtime:
+            raise ValueError(f"runtime has unknown keys {sorted(unknown_runtime)}")
 
-        controller_walltime = pbs_walltime_seconds(str(controller["walltime"]))
-        controller_resources = (
-            int(controller["select"]),
-            int(controller["ncpus"]),
-            int(controller["mpiprocs"]),
-            int(controller["ompthreads"]),
-        )
-        if (
-            min(controller_resources) < 1
-            or controller_resources[2] > controller_resources[1]
-        ):
-            raise ValueError("controller CPU/rank resources are invalid")
-        if not str(controller.get("placement", "")).strip():
-            raise ValueError("controller placement cannot be empty")
+        # --- controller ----------------------------------------------------------
+        controller_walltime = walltime_seconds(str(controller["walltime"]))
+        _check_resource_block(controller, "controller")
         if int(controller["resubmit_margin_s"]) >= controller_walltime:
             raise ValueError("controller resubmit margin must be shorter than walltime")
         if int(controller["lease_s"]) <= int(controller["polling_interval_s"]):
             raise ValueError("controller lease must exceed its polling interval")
         if int(controller.get("maximum_automatic_restarts", -1)) < 0:
             raise ValueError("controller automatic restart limit cannot be negative")
+
+        # --- worker ----------------------------------------------------------------
         if int(worker["lease_s"]) <= int(worker["heartbeat_s"]):
             raise ValueError("worker lease must exceed heartbeat interval")
         positive_worker = (
@@ -1051,12 +1251,23 @@ class NurionConfig:
             "minimum_remaining_walltime_s",
             "worker_walltime_reserve_s",
             "task_timeout_s",
+            "progress_stall_timeout_s",
             "process_polling_interval_s",
             "process_termination_grace_s",
             "queue_state_shard_count",
         )
         if any(int(worker[name]) < 1 for name in positive_worker):
             raise ValueError("worker limits and time values must be positive")
+        # 정체 감지는 polling마다 확인하므로 polling보다 길고, 전체 제한보다는 짧아야 뜻이 있다.
+        if not (
+            int(worker["process_polling_interval_s"])
+            < int(worker["progress_stall_timeout_s"])
+            < int(worker["task_timeout_s"])
+        ):
+            raise ValueError(
+                "worker progress stall timeout must lie between the process polling "
+                "interval and task_timeout_s"
+            )
         if int(worker["worker_walltime_reserve_s"]) >= int(
             worker["minimum_remaining_walltime_s"]
         ):
@@ -1064,56 +1275,58 @@ class NurionConfig:
                 "worker walltime reserve must be shorter than minimum remaining time"
             )
 
+        # --- queues ----------------------------------------------------------------
         controller_queues = tuple(controller.get("queue_priority", ()))
         if not controller_queues:
             raise ValueError("controller requires queue_priority")
+        queue_runtimes: dict[str, dict[str, Any]] = {}
         for name, queue in queues.items():
-            required = {
-                "enabled",
-                "architecture",
-                "select",
-                "ncpus",
-                "mpiprocs",
-                "ompthreads",
-                "walltime",
-                "maximum_queued_jobs_per_user",
-                "maximum_running_jobs_per_user",
-                "placement",
-            }
-            missing = sorted(required.difference(queue))
+            allowed = QUEUE_REQUIRED_KEYS | {"runtime"}
+            missing = sorted(QUEUE_REQUIRED_KEYS.difference(queue))
             if missing:
-                raise ValueError(f"Nurion queue {name!r} is missing {missing}")
+                raise ValueError(f"queue {name!r} is missing {missing}")
+            unexpected = sorted(set(queue) - allowed)
+            if unexpected:
+                raise ValueError(f"queue {name!r} has unknown keys {unexpected}")
             if not isinstance(queue["enabled"], bool):
-                raise TypeError(f"Nurion queue {name!r} enabled must be boolean")
-            integers = (
-                int(queue["select"]),
-                int(queue["ncpus"]),
-                int(queue["mpiprocs"]),
-                int(queue["ompthreads"]),
+                raise TypeError(f"queue {name!r} enabled must be boolean")
+            if not str(queue["architecture"]).strip():
+                raise ValueError(f"queue {name!r} architecture cannot be empty")
+            _check_resource_block(queue, f"queue {name!r}")
+            limits = (
                 int(queue["maximum_queued_jobs_per_user"]),
                 int(queue["maximum_running_jobs_per_user"]),
             )
-            if min(integers) < 1 or int(queue["mpiprocs"]) > int(queue["ncpus"]):
-                raise ValueError(f"Nurion queue {name!r} has invalid CPU/rank limits")
-            walltime_s = pbs_walltime_seconds(str(queue["walltime"]))
-            if int(worker["minimum_remaining_walltime_s"]) >= walltime_s:
+            if min(limits) < 1:
+                raise ValueError(f"queue {name!r} user limits must be positive")
+            if limits[1] > limits[0]:
+                raise ValueError(f"queue {name!r} running limit exceeds queued limit")
+            host = queue["submit_host"]
+            if host is not None and (not isinstance(host, str) or not host.strip()):
+                raise ValueError(
+                    f"queue {name!r} submit_host must be null or a hostname"
+                )
+            if kind == "pbs" and host is not None:
+                raise ValueError(f"PBS queue {name!r} cannot set submit_host")
+            if kind == "slurm" and int(queue["nodes"]) > 1 and not queue["exclusive"]:
+                raise ValueError(
+                    f"Slurm queue {name!r} needs exclusive for multi-node jobs"
+                )
+            queue_walltime = walltime_seconds(str(queue["walltime"]))
+            if int(worker["minimum_remaining_walltime_s"]) >= queue_walltime:
                 raise ValueError(
                     f"worker minimum remaining time must be below queue {name!r} walltime"
                 )
-            if int(queue["maximum_running_jobs_per_user"]) > int(
-                queue["maximum_queued_jobs_per_user"]
-            ):
-                raise ValueError(
-                    f"Nurion queue {name!r} running limit exceeds queued limit"
-                )
+            queue_runtimes[name] = _resolve_queue_runtime(
+                runtime, queue.get("runtime"), name
+            )
+            queue["runtime"] = queue_runtimes[name]
         for name in controller_queues:
             if name not in queues or not bool(queues[name]["enabled"]):
                 raise ValueError(
                     f"controller candidate queue is missing or disabled: {name}"
                 )
-            if controller_walltime > pbs_walltime_seconds(
-                str(queues[name]["walltime"])
-            ):
+            if controller_walltime > walltime_seconds(str(queues[name]["walltime"])):
                 raise ValueError(
                     f"controller walltime exceeds queue {name!r} maximum walltime"
                 )
@@ -1135,11 +1348,13 @@ class NurionConfig:
                 queues[name]["maximum_queued_jobs_per_user"]
             ):
                 raise ValueError(
-                    f"worker queue {name!r} campaign limit is outside PBS queued limit"
+                    f"worker queue {name!r} campaign limit is outside the user queued limit"
                 )
             planned_names.append(name)
         if len(planned_names) != len(set(planned_names)):
             raise ValueError("worker.queue_plan contains duplicate queues")
+
+        # --- bundle / artifacts -------------------------------------------------------
         if (
             int(bundle.get("maximum_archive_members", 0)) < 1
             or int(bundle.get("maximum_uncompressed_bytes", 0)) < 1
@@ -1163,7 +1378,7 @@ class NurionConfig:
         }
         if set(artifacts) != artifact_names:
             raise ValueError(
-                "Nurion artifacts keys differ from the supported contract: "
+                "artifacts keys differ from the supported contract: "
                 f"missing={sorted(artifact_names.difference(artifacts))}, "
                 f"unexpected={sorted(set(artifacts).difference(artifact_names))}"
             )
@@ -1201,12 +1416,14 @@ class NurionConfig:
                 "retained stdout head+tail must fit below the configured maximum"
             )
         object.__setattr__(self, "runtime", _immutable_mapping(runtime))
-        object.__setattr__(self, "pbs", _immutable_mapping(pbs))
+        object.__setattr__(self, "scheduler", _immutable_mapping(scheduler))
         object.__setattr__(self, "controller", _immutable_mapping(controller))
         object.__setattr__(self, "worker", _immutable_mapping(worker))
         object.__setattr__(self, "queues", _immutable_mapping(queues))
         object.__setattr__(self, "artifacts", _immutable_mapping(artifacts))
         object.__setattr__(self, "bundle_validation", _immutable_mapping(bundle))
+
+        # --- neb_runtime ---------------------------------------------------------------
         if self.neb is not None:
             values = dict(self.neb)
             allowed = {
@@ -1218,7 +1435,7 @@ class NurionConfig:
                 "maximum_same_failure_retries_without_diagnosis",
                 "retain_committed_bands",
                 "remove_successful_work_directory",
-                "resources",
+                "resources_by_queue",
                 "capability_manifest",
             }
             if set(values) != allowed:
@@ -1257,16 +1474,27 @@ class NurionConfig:
                 or values["maximum_same_failure_retries_without_diagnosis"] != 0
             ):
                 raise ValueError("unchanged scientific failures cannot be retried")
-            resources = values["resources"]
-            if not isinstance(resources, Mapping):
-                raise TypeError("neb_runtime.resources must be a mapping")
+            by_queue = values["resources_by_queue"]
+            if not isinstance(by_queue, Mapping):
+                raise TypeError("neb_runtime.resources_by_queue must be a mapping")
+            enabled_names = {name for name, queue in queues.items() if queue["enabled"]}
+            if set(by_queue) != enabled_names:
+                raise ValueError(
+                    "neb_runtime.resources_by_queue must name exactly the enabled queues: "
+                    f"expected={sorted(enabled_names)}, got={sorted(by_queue)}"
+                )
             from arcas.calculations.vasp.neb_config import rank_layout
 
-            for queue in queues.values():
-                if queue["enabled"]:
-                    rank_layout(
-                        int(queue["select"]) * int(queue["mpiprocs"]), None, resources
+            for name, resources in by_queue.items():
+                if not isinstance(resources, Mapping):
+                    raise TypeError(
+                        f"neb_runtime.resources_by_queue.{name} must be a mapping"
                     )
+                queue = queues[name]
+                total_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
+                band, single = _split_single_structure_resources(name, resources)
+                rank_layout(total_ranks, None, band)
+                rank_layout(total_ranks, None, single)
             capability = values["capability_manifest"]
             if capability is not None and (
                 not isinstance(capability, str) or not capability.strip()
@@ -1289,9 +1517,45 @@ class NurionConfig:
                 )
             object.__setattr__(self, "neb", _immutable_mapping(values))
 
+    @property
+    def kind(self) -> str:
+        """``scheduler.kind`` (``pbs`` / ``slurm``). adapter의 ``kind``와 같아야 한다."""
+
+        return str(self.scheduler["kind"])
+
+    def queue_runtime(self, queue_name: str) -> Mapping[str, Any]:
+        """``runtime:`` 기본값과 queue override를 합친 해당 queue의 실행 환경을 반환한다."""
+
+        return self.queues[queue_name]["runtime"]
+
+    def neb_resources(
+        self, queue_name: str, *, single_structure: bool = False
+    ) -> Mapping[str, Any]:
+        """native NEB의 queue별 ``NCORE``/``KPAR``를 반환한다. 비활성 queue는 오류다.
+
+        ``single_structure=True``면 ``single_structure`` override를 덮은 값(endpoint 완화·force
+        validation용)이고, 기본은 band 단계용이다."""
+
+        if self.neb is None:
+            raise ValueError("neb_runtime is not configured")
+        try:
+            resources = self.neb["resources_by_queue"][queue_name]
+        except KeyError as exc:
+            raise ValueError(
+                f"neb_runtime.resources_by_queue has no entry for queue {queue_name!r}"
+            ) from exc
+        band, single = _split_single_structure_resources(queue_name, resources)
+        return single if single_structure else band
+
     @classmethod
-    def from_yaml(cls, path: str | Path | None = None) -> "NurionConfig":
-        """기본 또는 사용자 Nurion YAML을 한 번 읽고 관계까지 검사한다."""
+    def from_yaml(cls, path: str | Path | None = None) -> "HpcConfig":
+        """기본 또는 사용자 HPC YAML을 한 번 읽고 관계까지 검사한다.
+
+        schema 7 (2026-11-03): ``site``/``scheduler`` 절과 queue별 runtime. schema 8 (2026-11-03):
+        ``worker.progress_stall_timeout_s`` 추가(출력 정체 감지). 옛 schema(5·6·7)는 자동 변환하지
+        않고 거부한다 — 같은 YAML이 코드 버전에 따라 다르게 읽히면 안 되고, 옛 campaign은 그 시점
+        commit으로만 복구하기 때문이다.
+        """
 
         source = (
             default_config_path("workflows/tower_vasp/nurion.yaml")
@@ -1299,38 +1563,40 @@ class NurionConfig:
             else Path(path).expanduser().resolve()
         )
         document = load_yaml_mapping(source)
-        # schema 5 (2026-08-26): runtime이 standard/gamma VASP 실행파일 환경변수를 둘 다
-        # 선언한다. 옛 schema(3·4)는 자동 변환하지 않고 거부한다 — 옛 campaign은 그 시점
-        # commit으로만 복구하며, 같은 YAML이 코드 버전에 따라 다르게 읽히면 안 되기 때문이다.
-        if type(document.get("schema_version")) is not int or document.get(
-            "schema_version"
-        ) not in (5, 6):
-            raise ValueError("unsupported Nurion config schema_version")
-        if document["schema_version"] == 5 and "neb_runtime" in document:
-            raise ValueError("neb_runtime requires schema 6")
-        if document["schema_version"] == 6:
-            expected = {
-                "schema_version",
-                "policy_snapshot_date",
-                "runtime",
-                "pbs",
-                "controller",
-                "worker",
-                "queues",
-                "artifacts",
-                "bundle_validation",
-                "neb_runtime",
-                "source_path",
-                "source_sha256",
-            }
-            if set(document) - expected:
-                raise ValueError("unknown Nurion schema 6 keys")
-            if not isinstance(document.get("neb_runtime"), dict):
-                raise ValueError("schema 6 requires neb_runtime")
+        if (
+            type(document.get("schema_version")) is not int
+            or document["schema_version"] != HPC_CONFIG_SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "unsupported HPC config schema_version "
+                f"(expected {HPC_CONFIG_SCHEMA_VERSION})"
+            )
+        expected = {
+            "schema_version",
+            "site",
+            "policy_snapshot_date",
+            "runtime",
+            "scheduler",
+            "controller",
+            "worker",
+            "queues",
+            "artifacts",
+            "bundle_validation",
+            "neb_runtime",
+            "source_path",
+            "source_sha256",
+        }
+        if set(document) - expected:
+            raise ValueError(
+                f"unknown HPC schema {HPC_CONFIG_SCHEMA_VERSION} keys: "
+                f"{sorted(set(document) - expected)}"
+            )
+        if "neb_runtime" in document and not isinstance(document["neb_runtime"], dict):
+            raise ValueError("neb_runtime must be a mapping")
         sections = {}
         for name in (
             "runtime",
-            "pbs",
+            "scheduler",
             "controller",
             "worker",
             "queues",
@@ -1339,13 +1605,16 @@ class NurionConfig:
         ):
             value = document.get(name)
             if not isinstance(value, dict):
-                raise ValueError(f"Nurion YAML requires mapping section {name!r}")
+                raise ValueError(f"HPC YAML requires mapping section {name!r}")
             sections[name] = value
+        if "site" not in document:
+            raise ValueError("HPC YAML requires site")
         return cls(
             policy_snapshot_date=str(document["policy_snapshot_date"]),
             source_path=source,
             source_sha256=file_sha256(source),
             neb=document.get("neb_runtime"),
+            site=str(document["site"]),
             **sections,
         )
 
@@ -1353,11 +1622,12 @@ class NurionConfig:
         """bundle에 저장할 plain dictionary snapshot을 반환한다."""
 
         return {
-            "schema_version": 6 if self.neb is not None else 5,
+            "schema_version": HPC_CONFIG_SCHEMA_VERSION,
+            "site": self.site,
             **({"neb_runtime": _plain_value(self.neb)} if self.neb is not None else {}),
             "policy_snapshot_date": self.policy_snapshot_date,
             "runtime": _plain_value(self.runtime),
-            "pbs": _plain_value(self.pbs),
+            "scheduler": _plain_value(self.scheduler),
             "controller": _plain_value(self.controller),
             "worker": _plain_value(self.worker),
             "queues": _plain_value(self.queues),
@@ -1534,7 +1804,7 @@ class TowerVaspConfig:
     """
 
     campaign: TowerVaspCampaignConfig
-    nurion: NurionConfig
+    hpc: HpcConfig
     vasp_protocol: VaspProtocolConfig
     method_registry: CalculationMethodRegistry
     energy_force_workflow: EnergyForceWorkflowConfig | None
@@ -1589,23 +1859,23 @@ class TowerVaspConfig:
         if self.neb is not None:
             from arcas.calculations.vasp.neb_config import rank_layout
 
-            if self.nurion.neb is None:
+            if self.hpc.neb is None:
                 raise ValueError("native NEB requires neb_runtime")
-            for queue in self.nurion.queues.values():
+            for name, queue in self.hpc.queues.items():
                 if queue["enabled"]:
                     rank_layout(
-                        int(queue["select"]) * int(queue["mpiprocs"]),
+                        int(queue["nodes"]) * int(queue["ranks_per_node"]),
                         self.neb.band.n_images_total,
-                        self.nurion.neb["resources"],
+                        self.hpc.neb_resources(name),
                     )
             return
         ncore = int(self.vasp_protocol.incar["NCORE"])
         # KPAR가 없는 protocol은 k-point pool이 1개인 것과 같으므로 기존 검증과 동일하다.
         kpar = int(self.vasp_protocol.incar.get("KPAR", 1))
-        for name, queue in self.nurion.queues.items():
+        for name, queue in self.hpc.queues.items():
             if not queue["enabled"]:
                 continue
-            mpi_ranks = int(queue["select"]) * int(queue["mpiprocs"])
+            mpi_ranks = int(queue["nodes"]) * int(queue["ranks_per_node"])
             if mpi_ranks % kpar != 0:
                 raise ValueError(
                     f"enabled queue {name!r} MPI ranks={mpi_ranks} is not divisible by KPAR={kpar}"
@@ -1689,7 +1959,7 @@ class TowerVaspConfig:
         *,
         campaign_config_path: str | Path | None = None,
         energy_force_config_path: str | Path | None = None,
-        nurion_config_path: str | Path | None = None,
+        hpc_config_path: str | Path | None = None,
         vasp_protocol_config_path: str | Path | None = None,
         calculation_config_path: str | Path | None = None,
         anomaly_config_path: str | Path | None = None,
@@ -1720,7 +1990,7 @@ class TowerVaspConfig:
                     )
                 return _load_neb(
                     campaign_config_path,
-                    nurion_path=nurion_config_path,
+                    hpc_path=hpc_config_path,
                     protocol_path=vasp_protocol_config_path,
                     methods_path=method_registry_path,
                 )
@@ -1783,7 +2053,7 @@ class TowerVaspConfig:
             )
         return cls(
             campaign=campaign,
-            nurion=NurionConfig.from_yaml(nurion_config_path),
+            hpc=HpcConfig.from_yaml(hpc_config_path),
             vasp_protocol=VaspProtocolConfig.from_yaml(vasp_protocol_source),
             method_registry=CalculationMethodRegistry.from_yaml(method_registry_path),
             energy_force_workflow=workflow,
@@ -1793,26 +2063,26 @@ class TowerVaspConfig:
 def load_campaign_tower_vasp_config(
     campaign_directory: str | Path,
     *,
-    nurion_config_path: str | Path | None = None,
+    hpc_config_path: str | Path | None = None,
 ) -> TowerVaspConfig:
     """campaign에 고정된 계산 설정과 지정 runtime 정책을 한 번 읽는다.
 
     PBS generation은 환경변수로 자기 누리온 YAML을 명시합니다. 수동 복구 준비 단계는
-    ``nurion_config_path``를 직접 넘겨 live shell 환경과 무관하게 같은 loader를 재사용합니다.
+    ``hpc_config_path``를 직접 넘겨 live shell 환경과 무관하게 같은 loader를 재사용합니다.
     """
 
     campaign = Path(campaign_directory).expanduser().resolve()
     configured = (
-        os.environ.get("ARCAS_TOWER_VASP_NURION_CONFIG")
-        if nurion_config_path is None
-        else str(nurion_config_path)
+        os.environ.get("ARCAS_TOWER_VASP_HPC_CONFIG")
+        if hpc_config_path is None
+        else str(hpc_config_path)
     )
-    nurion_path = (
-        campaign / "runtime/nurion.yaml"
+    hpc_path = (
+        campaign / "runtime/hpc.yaml"
         if configured is None
         else Path(configured).expanduser().resolve()
     )
-    if not nurion_path.is_relative_to(campaign):
+    if not hpc_path.is_relative_to(campaign):
         raise ValueError(
             "campaign Nurion config must stay inside the campaign directory"
         )
@@ -1822,7 +2092,7 @@ def load_campaign_tower_vasp_config(
     if manifest_schema == 3 and manifest.get("calculation_type") == "vasp_neb":
         return _load_neb(
             config_directory / "campaign.yaml",
-            nurion_path=nurion_path,
+            hpc_path=hpc_path,
             protocol_path=config_directory / "vasp_protocol.yaml",
             methods_path=config_directory / "calculation_methods.yaml",
         )
@@ -1843,7 +2113,7 @@ def load_campaign_tower_vasp_config(
         energy_force_config_path=(
             energy_force_snapshot if energy_force_snapshot.is_file() else None
         ),
-        nurion_config_path=nurion_path,
+        hpc_config_path=hpc_path,
         vasp_protocol_config_path=protocol_snapshot,
         calculation_config_path=(
             config_directory / "execution.yaml" if manifest_schema == 1 else None
@@ -1864,7 +2134,7 @@ def load_campaign_runtime_snapshot(
     campaign_directory: str | Path,
     *,
     runtime_snapshot_path: str | Path | None = None,
-    nurion_config_path: str | Path | None = None,
+    hpc_config_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """현재 PBS generation이 명시한 runtime snapshot을 campaign 안에서 읽는다."""
 
@@ -1887,11 +2157,11 @@ def load_campaign_runtime_snapshot(
         raise ValueError(f"invalid Tower VASP runtime snapshot: {path}")
     configured_nurion_value = (
         os.environ.get(
-            "ARCAS_TOWER_VASP_NURION_CONFIG",
-            str(campaign / "runtime/nurion.yaml"),
+            "ARCAS_TOWER_VASP_HPC_CONFIG",
+            str(campaign / "runtime/hpc.yaml"),
         )
-        if nurion_config_path is None
-        else str(nurion_config_path)
+        if hpc_config_path is None
+        else str(hpc_config_path)
     )
     configured_nurion = Path(configured_nurion_value).expanduser().resolve()
     if not configured_nurion.is_relative_to(campaign):
@@ -1901,7 +2171,7 @@ def load_campaign_runtime_snapshot(
     return {
         **document,
         "runtime_snapshot_path": str(path),
-        "nurion_config_path": str(configured_nurion),
+        "hpc_config_path": str(configured_nurion),
     }
 
 
@@ -2254,7 +2524,7 @@ class NebCampaign:
         )
 
 
-def _load_neb(path, *, nurion_path=None, protocol_path=None, methods_path=None):
+def _load_neb(path, *, hpc_path=None, protocol_path=None, methods_path=None):
     """기존 Tower root를 재사용하여 NEB가 두 번째 scheduler를 만들지 않게 한다."""
     neb = NebCampaign.from_yaml(path)
     protocol = VaspProtocolConfig.from_yaml(protocol_path or neb.protocol_path())
@@ -2277,14 +2547,14 @@ def _load_neb(path, *, nurion_path=None, protocol_path=None, methods_path=None):
         source_path=neb.source_path,
         source_sha256=neb.source_sha256,
     )
-    nurion = NurionConfig.from_yaml(
-        nurion_path or default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    hpc = HpcConfig.from_yaml(
+        hpc_path or default_config_path("workflows/tower_vasp/nurion_neb.yaml")
     )
-    if nurion.neb is None:
+    if hpc.neb is None:
         raise ValueError("native NEB requires a dedicated neb_runtime section")
     return TowerVaspConfig(
         campaign,
-        nurion,
+        hpc,
         protocol,
         CalculationMethodRegistry.from_yaml(methods_path),
         None,

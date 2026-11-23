@@ -8,7 +8,7 @@ import yaml
 
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -45,8 +45,8 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
     first = queue.claim(
         "worker-1",
         execution_provenance={
-            "pbs_job_id": "1.server",
-            "pbs_queue": "flat",
+            "scheduler_job_id": "1.server",
+            "queue_name": "flat",
         },
     )
     assert first in {_task("a"), _task("b")}
@@ -54,7 +54,7 @@ def test_queue_claim_retry_and_done_state_are_replayable(tmp_path) -> None:
         (queue._claim_directory(first.task_id) / "state.yaml").read_text()
     )
     assert claimed_state["heartbeat_epoch_s"] == claimed_state["claimed_epoch_s"]
-    assert claimed_state["execution_provenance"]["pbs_job_id"] == "1.server"
+    assert claimed_state["execution_provenance"]["scheduler_job_id"] == "1.server"
     assert queue.counts() == {
         "pending": 1,
         "claimed": 1,
@@ -517,7 +517,7 @@ def _band_task(name, *, stage="ordinary", parents=(), required=()):
 
 
 def _band_claim(queue, worker="worker"):
-    return queue.claim(worker, execution_provenance={"pbs_job_id": "1.server"})
+    return queue.claim(worker, execution_provenance={"scheduler_job_id": "1.server"})
 
 
 def _receipt(reference, *, checkpoint=False):
@@ -594,7 +594,7 @@ def test_native_lease_alone_cannot_take_over_live_or_unknown_mpi(tmp_path):
             **policy,
             job_dead=lambda doc: {
                 "verified_dead": True,
-                "pbs_job_id": "another.server",
+                "scheduler_job_id": "another.server",
             },
         )
         == ()
@@ -606,7 +606,7 @@ def test_native_lease_alone_cannot_take_over_live_or_unknown_mpi(tmp_path):
                 **policy,
                 job_dead=lambda doc: {
                     "verified_dead": True,
-                    "pbs_job_id": "1.server",
+                    "scheduler_job_id": "1.server",
                     "ranks_gone": True,
                 },
             )
@@ -804,6 +804,55 @@ def test_public_task_state_exposes_blocked_parent_without_accepting_barrier(tmp_
     assert queue.task_state(child.task_id)["status"] == "failed"
     assert queue.task_state(child.task_id)["reason"] == "blocked_parent"
     assert queue.receipt(child.task_id) is None
+
+
+def test_ready_count_excludes_tasks_of_a_band_with_an_active_owner(tmp_path):
+    """band owner가 활성인 동안 같은 band의 ready task는 claim할 수 없으므로 ready로 세지 않는다."""
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    initial = _band_task("initial", stage="endpoint_initial")
+    final = _band_task("final", stage="endpoint_final")
+    queue.register([initial, final])
+    # 같은 band의 endpoint 2개는 worker 하나가 차례로 처리하므로 1로 센다.
+    assert queue.ready_count() == 1
+    claimed = _band_claim(queue)
+    assert claimed is not None
+    # 다른 endpoint는 pending이지만 band owner가 활성이라 claim()도 거부한다.
+    assert _band_claim(queue, worker="second") is None
+    assert queue.ready_count() == 0
+    queue.accept(claimed, "worker", _receipt(claimed))
+    assert queue.ready_count() == 1
+    assert _band_claim(queue, worker="second") is not None
+
+
+def test_ready_count_counts_one_worker_per_unowned_band(tmp_path):
+    """owner 없는 band의 ready task가 둘(IS·FS endpoint)이어도 worker는 band당 하나만 필요하다."""
+    from dataclasses import replace
+
+    campaign = tmp_path / "native"
+    VaspValidationRepository.create_new(
+        campaign, structure_source="generic", calculation_type="vasp_neb"
+    )
+    queue = _queue(campaign)
+    first = [
+        _band_task("a-initial", stage="endpoint_initial"),
+        _band_task("a-final", stage="endpoint_final"),
+    ]
+    second = [
+        replace(_band_task("b-initial", stage="endpoint_initial"), band_id="band-two"),
+        replace(_band_task("b-final", stage="endpoint_final"), band_id="band-two"),
+    ]
+    queue.register(first + second)
+    assert queue.ready_count() == 2
+    claimed = _band_claim(queue)
+    assert claimed is not None
+    # 한 band가 잡히면 남은 band 하나만 센다.
+    assert queue.ready_count() == 1
+    assert _band_claim(queue, worker="second") is not None
+    assert queue.ready_count() == 0
 
 
 def test_public_task_state_prioritizes_forward_overlap_and_rejects_wrong_task(tmp_path):

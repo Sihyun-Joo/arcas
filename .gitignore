@@ -19,3 +19,5 @@ dist/
 # ARCAS가 공식 Adsorbate 목록으로 사용하는 소형 데이터입니다.
 # 다른 pickle 파일은 계속 제외하고 이 파일만 Git으로 배포합니다.
 !assets/databases/adsorbates/adsorbates.pkl
+# hull reference 폴더 링크 (-> ~/04_DATABASE/03_Reference/01_hull_lemat). 데이터는 저장소 밖에 둔다.
+assets/databases/bulk/hull_reference_lemat

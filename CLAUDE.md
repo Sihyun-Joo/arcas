@@ -336,6 +336,48 @@ Nurion schema 5(`vasp_binary_environment_variables {standard, gamma}`), snapshot
 worker가 Γ-only 입력만 vasp_gam으로 보낸다. 근거·거부한 대안은
 `docs/decisions/HEC_ENERGY_FORCE_EXTENSION.md`의 2026-08-26 절.
 
+### 2026-11-02 hull reference CSV 폴더 지원 후 (한강)
+
+```text
+tests/  798 tests 통과 + 2 skipped (두 multi 환경: x86_64 clogin, aarch64 glogin)
+```
+
+`HullReferenceRepository`가 reference 폴더(`reference.csv` + `provenance.json`, 515만 행,
+`reference_id` `lemat_pbe17_filtered_20261026`)를 기본으로 읽고 legacy parquet도 경로를 주면 읽는다.
+결과 `hull_reference_id`는 폴더면 `provenance.json`의 `reference_id`, parquet이면 파일 이름(기존과 동일).
+hull 공식·property schema·`PROPERTY_SCHEMA_VERSION`은 바꾸지 않았다. 근거는
+`docs/decisions/HULL_REFERENCE_CSV_UPDATE_PLAN.md`, 구현 기록은 `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §11.
+한강의 `multi` 환경은 ASE 3.27.0이다(2026-11-02 다운그레이드).
+
+### 2026-11-03 Tower VASP 한강 Slurm 지원 후 (한강)
+
+```text
+tests/  837 tests 통과 + 2 skipped (두 multi 환경: x86_64 clogin, aarch64 glogin)
+```
+
+`for_nurion/`의 공통 로직을 `tower_vasp/engine/`(task_queue·controller·worker·submission·scheduler 계약)로
+옮기고, `for_nurion/pbs.py`(PbsScheduler)와 `for_hangang/slurm.py`(SlurmScheduler)를 YAML `site:`로
+바꿔 끼운다. HPC YAML schema 8(`scheduler:`, queue별 `runtime` override, `resources_by_queue`, `worker.progress_stall_timeout_s`),
+runtime snapshot schema 3(queue별 pin), VTST manifest schema 2, provenance 열 중립화(결과 v4·실패 v5,
+`scheduler_job_id` 등). `NurionConfig`→`HpcConfig`, `--nurion-config`→`--hpc-config`,
+`configs/nurion_template.yaml`→`hpc_template.yaml`. 근거·결정: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`,
+구조: `docs/architecture/TOWER_VASP_NEB.md`의 "HPC site와 scheduler adapter" 절.
+
+### 2026-11-23 Tower VASP worker-only 운용 추가 후 (WSL에서 구현, 한강 두 env 확인 전)
+
+```text
+tests/  858 passed + 2 skipped + 34 failed (WSL multi, x86_64, ASE 3.26.0)
+        34 failed는 기준선 6f1d825와 같은 목록(ASE 3.27 guard·SevenNet 모델 파일 부재)
+        전체 6회 중 2회는 수정하지 않은 시간·동시성 테스트 1건씩 간헐 실패(§13.5)
+        새 테스트 14개: test_controller 8 · test_submission 3 · test_entrypoint 3
+```
+
+controller job 없이 native campaign을 운용하는 CLI 세 가지(`submit-bundle --no-controller`,
+`submit-worker`, `resume-campaign --no-controller`)와 공개 함수 `prepare_tower_vasp_campaign`,
+`submit_tower_vasp_worker`, `recover_expired_claims`(controller 루프·resume·submit-worker 공용 회수 helper).
+worker·scheduler adapter·물리·queue 계약은 바꾸지 않았다. 근거·운용 규칙:
+`docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §13.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |
@@ -476,8 +518,8 @@ structures/orientation.py:30            ReductionResult
 properties/stability.py:36              ReferencePhase
 calculations/batch_profiles.py:18       default_execution_profile_path
 calculations/sevennet.py:18             default_artifact_manifest_path
-workflows/tower_vasp/for_nurion/pbs.py         cancel_nurion_job
-workflows/tower_vasp/for_nurion/worker.py      TowerVaspWorkerError
+workflows/tower_vasp/for_nurion/pbs.py         cancel_pbs_job
+workflows/tower_vasp/engine/worker.py          TowerVaspWorkerError
 ```
 
 `equivalence.py`(959줄)의 3개는 legacy 로직을 옮기며 딸려온 헬퍼일 가능성이 높다.
@@ -509,7 +551,8 @@ resources/schemas  resources/templates
 
 ```text
 workflows/tower_vasp/energy_force/         선택·준비·ReferencePool·결과 정리
-workflows/tower_vasp/for_nurion/           제출·controller·worker·queue·PBS (구 runtime/, 2026-08-18 개명)
+workflows/tower_vasp/engine/               제출·controller·worker·queue·scheduler 계약 (2026-11-03, 구 for_nurion/)
+workflows/tower_vasp/for_nurion/           PBS adapter (누리온)      for_hangang/  Slurm adapter (한강)
 ```
 
 Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.py` 검토는 이 작업 범위에
@@ -518,7 +561,7 @@ Tower VASP는 현재 책임 기준으로 분리했다. `structures/equivalence.p
 #### Tower VASP v4 runtime 계약 — 2026-08-14
 
 - bundle config와 누리온 runtime config를 분리한다. 제출 공개 API는 외부
-  `tower_vasp_nurion.yaml` 경로를 필수로 받고 campaign `runtime/nurion.yaml`에 원문 그대로
+  `tower_vasp_nurion.yaml` 경로를 필수로 받고 campaign `runtime/hpc.yaml`에 원문 그대로
   고정한다.
 - 계산 실패 횟수와 인프라 복구 횟수를 합치지 않는다. walltime/worker kill은 계산 실패 예산을
   소비하지 않는다.

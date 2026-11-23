@@ -17,7 +17,9 @@ from arcas.storage.vasp_neb_repository import BandRepository
 from arcas.workflows.tower_vasp.configuration import load_campaign_tower_vasp_config
 
 
-def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
+def _setup(
+    tmp_path, monkeypatch, *, ci=True, surface=False, interval=1, validation=None
+):
     atoms = Atoms(
         "PtPtPtOOH",
         positions=[
@@ -81,6 +83,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
                     },
                 },
                 "outputs": {"trajectory_interval_steps": interval},
+                **({"validation": validation} if validation else {}),
             }
         )
     )
@@ -115,7 +118,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
     (root / "runtime").mkdir(exist_ok=True)
     import shutil
 
-    shutil.copyfile(root / "configs/nurion_template.yaml", root / "runtime/nurion.yaml")
+    shutil.copyfile(root / "configs/hpc_template.yaml", root / "runtime/hpc.yaml")
     loaded = load_campaign_tower_vasp_config(root)
     potcar = tmp_path / "potcar"
     for symbol in ["Pt", "O", "H"]:
@@ -132,11 +135,18 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
         kind: {"path": "/fake/" + kind, "sha256": "b" * 64}
         for kind in ["standard", "gamma"]
     }
+    # snapshot schema 3: queue별 runtime. 기본 nurion_neb.yaml의 enabled queue는 flat 하나다.
     runtime = {
-        "schema_version": 2,
-        "mpi_launcher": "/fake/mpirun",
-        "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
-        "vasp_binaries": binaries,
+        "schema_version": 3,
+        "queues": {
+            "flat": {
+                "python_executable": "/fake/python",
+                "mpi_launcher": "/fake/mpirun",
+                "mpi_arguments": ["-np", "{mpi_ranks}", "{vasp_binary}"],
+                "shell_prelude": [],
+                "vasp_binaries": binaries,
+            }
+        },
         "potcar_root": str(potcar),
     }
     write_atomic_yaml(
@@ -145,10 +155,12 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
     write_atomic_yaml(
         root / "provenance/neb_capabilities.yaml",
         {
-            "schema_version": 1,
-            "binaries": {
-                key: {**value, "raw_force_verified": False}
-                for key, value in binaries.items()
+            "schema_version": 2,
+            "binaries_by_queue": {
+                "flat": {
+                    key: {**value, "raw_force_verified": False}
+                    for key, value in binaries.items()
+                }
             },
         },
         replace_existing=False,
@@ -157,7 +169,7 @@ def _setup(tmp_path, monkeypatch, *, ci=True, surface=False, interval=1):
     return root, loaded
 
 
-def _outcar(atoms, energies, *, climber=None):
+def _outcar(atoms, energies):
     text = " vasp.6.4.3 CPU-fixture\n"
     for step, energy in enumerate(energies, 1):
         text += f"Iteration {step}( 1)\n direct lattice vectors reciprocal lattice vectors\n"
@@ -167,9 +179,7 @@ def _outcar(atoms, energies, *, climber=None):
         for position in atoms.positions:
             text += " ".join(map(str, [*position, 0, 0, 0])) + "\n"
         text += f"free energy TOTEN = {energy} eV\n energy without entropy= {energy} energy(sigma->0) = {energy + 0.01}\n"
-        text += "NEB: forces: max, RMS 0.01 0.005\n"
-    if climber is not None:
-        text += f"NEB: climbing image = {climber}\n"
+        text += " FORCES: max atom, RMS     0.010000    0.005000\n"
     return (
         text
         + "reached required accuracy - stopping structural energy minimisation\nGeneral timing and accounting informations for this job:\n"
@@ -193,19 +203,14 @@ def _runner(command, directory, **kwargs):
         )
         (directory / "OUTCAR").write_text(_outcar(atoms, [energy]))
     else:
-        climb = "LCLIMB = .TRUE." in (directory / "INCAR").read_text()
         for path in directory.glob("[0-9][0-9]/POSCAR"):
             index = int(path.parent.name)
             if index in {0, 2}:
                 continue
             (path.parent / "OUTCAR").write_text(
-                _outcar(
-                    read(path), [0.8, 0.9, 1.0, 1.1, 1.2], climber=1 if climb else None
-                )
+                _outcar(read(path), [0.8, 0.9, 1.0, 1.1, 1.2])
             )
-        (directory / "vasp.stdout").write_text(
-            "Iteration 5( 1)\nNEB: climbing image = 1\n" if climb else ""
-        )
+        (directory / "vasp.stdout").write_text("")
     kwargs["progress_callback"]()
     return VaspProcessResult(
         0,
@@ -224,7 +229,11 @@ def test_cpu_ordinary_to_ci_and_matched_force_pipeline(tmp_path, monkeypatch):
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome == {"completed": 5, "failed": 0, "cleanup_unproven": 0}
     status = neb.finalize_neb(root)
@@ -257,7 +266,11 @@ def test_ordinary_only_never_labels_ci_activation_barrier(tmp_path, monkeypatch)
             "cpu",
             config,
             runner=_runner,
-            execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+            execution_provenance={
+                "scheduler_job_id": "cpu-job",
+                "queue_name": "flat",
+                "mpi_ranks": 64,
+            },
         )["completed"]
         == 3
     )
@@ -274,6 +287,34 @@ def test_ordinary_only_never_labels_ci_activation_barrier(tmp_path, monkeypatch)
     ) == [1, 3, 5]
 
 
+def test_prepare_records_endpoint_displacement_without_warning(tmp_path, monkeypatch):
+    # fixture의 FS는 O_b 1.7 Å, H 1.8 Å 이동: 기본 문턱 2.5 Å 아래라 경고 없이 기록만 남는다.
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        root, _ = _setup(tmp_path, monkeypatch)
+    case = yaml.safe_load((root / "inputs/neb_cases.yaml").read_text())["cases"][0]
+    record = case["endpoint_displacement"]
+    assert record["exceeds_threshold"] is False
+    assert record["warning_threshold_A"] == pytest.approx(2.5)
+    assert record["atom_uid"] == "h"
+    assert record["maximum_A"] == pytest.approx(np.hypot(3.6 - 1.8, 3.7 - 3.8))
+
+
+def test_prepare_warns_when_fs_adsorbate_migrates_far(tmp_path, monkeypatch):
+    # 문턱을 1.0 Å로 낮추면 같은 FS가 "표면 이동이 섞인 경로"로 경고된다. 준비는 거부되지 않는다.
+    with pytest.warns(UserWarning, match="exceeds 1.00 Å"):
+        root, _ = _setup(
+            tmp_path,
+            monkeypatch,
+            validation={"maximum_endpoint_mobile_displacement_A": 1.0},
+        )
+    case = yaml.safe_load((root / "inputs/neb_cases.yaml").read_text())["cases"][0]
+    assert case["endpoint_displacement"]["exceeds_threshold"] is True
+    assert case["endpoint_displacement"]["warning_threshold_A"] == pytest.approx(1.0)
+
+
 def test_surface_relaxation_pins_explicit_mask(tmp_path, monkeypatch):
     root, config = _setup(tmp_path, monkeypatch, surface=True)
     case = neb._cases(root)[0]
@@ -285,7 +326,7 @@ def test_binary_hash_mismatch_stops_before_runner(tmp_path, monkeypatch):
     root, config = _setup(tmp_path, monkeypatch)
     path = root / "provenance/neb_capabilities.yaml"
     values = yaml.safe_load(path.read_text())
-    values["binaries"]["gamma"]["sha256"] = "c" * 64
+    values["binaries_by_queue"]["flat"]["gamma"]["sha256"] = "c" * 64
     path.write_text(yaml.safe_dump(values))
     with pytest.raises(ValueError, match="binary differs"):
         neb.run_neb_worker(
@@ -293,7 +334,11 @@ def test_binary_hash_mismatch_stops_before_runner(tmp_path, monkeypatch):
             "cpu",
             config,
             runner=lambda *a, **kw: pytest.fail("must not launch"),
-            execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+            execution_provenance={
+                "scheduler_job_id": "cpu-job",
+                "queue_name": "flat",
+                "mpi_ranks": 64,
+            },
         )
 
 
@@ -308,7 +353,11 @@ def test_forced_stop_without_allocation_proof_retains_claim(tmp_path, monkeypatc
         "cpu",
         config,
         runner=stopped,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert result["cleanup_unproven"] == 1
     assert neb.TowerVaspFileQueue(root, shard_count=64).counts()["claimed"] == 1
@@ -329,7 +378,11 @@ def test_ordinary_only_reports_reaction_energy_and_energy_convention(
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     row = neb.finalize_neb(root)["candidates"][0]
     assert row["reaction_energy_eV"] == pytest.approx(0.2)
@@ -357,7 +410,11 @@ def test_normal_process_invalid_endpoint_is_terminal_not_cleanup_unknown(
         "cpu",
         config,
         runner=wrong_endpoint,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome == {"completed": 0, "failed": 1, "cleanup_unproven": 0}
     queue = neb.TowerVaspFileQueue(root, shard_count=64)
@@ -384,7 +441,11 @@ def test_endpoint_interruption_reuses_checkpoint_without_resetting_nsw(
         "cpu",
         config,
         runner=interrupted,
-        execution_provenance={"pbs_job_id": "old-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "old-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome["cleanup_unproven"] == 1
     queue = neb.TowerVaspFileQueue(root, shard_count=64)
@@ -392,7 +453,7 @@ def test_endpoint_interruption_reuses_checkpoint_without_resetting_nsw(
         lease_s=1,
         maximum_infrastructure_retries=3,
         now_epoch_s=time.time() + 1000,
-        job_dead=lambda record: {"verified_dead": True, "pbs_job_id": "old-job"},
+        job_dead=lambda record: {"verified_dead": True, "scheduler_job_id": "old-job"},
         recovery_callback=lambda record: neb.recover_neb(root, config, record),
     )
     assert len(recovered) == 1
@@ -401,7 +462,11 @@ def test_endpoint_interruption_reuses_checkpoint_without_resetting_nsw(
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "new-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "new-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome["completed"] == 5
     maximum = config.neb.band.endpoint_max_steps
@@ -425,7 +490,11 @@ def test_deferred_ci_uses_captured_parent_after_original_repository_moves(
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "old-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "old-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     queue = neb.TowerVaspFileQueue(original, shard_count=64)
     receipt = queue.receipt("pt_ooh--ordinary")
@@ -442,7 +511,7 @@ def test_deferred_ci_uses_captured_parent_after_original_repository_moves(
     path.write_text(yaml.safe_dump(values))
     root = neb.prepare_neb(path, tmp_path / "deferred")
     (root / "runtime").mkdir(exist_ok=True)
-    shutil.copyfile(root / "configs/nurion_template.yaml", root / "runtime/nurion.yaml")
+    shutil.copyfile(root / "configs/hpc_template.yaml", root / "runtime/hpc.yaml")
     for name in (
         "runtime_snapshot.yaml",
         "potcar_snapshot.yaml",
@@ -453,9 +522,12 @@ def test_deferred_ci_uses_captured_parent_after_original_repository_moves(
     for name in ("runtime_snapshot.yaml", "neb_capabilities.yaml"):
         target = root / "provenance" / name
         data = yaml.safe_load(target.read_text())
-        for record in data[
-            "vasp_binaries" if name == "runtime_snapshot.yaml" else "binaries"
-        ].values():
+        records = (
+            data["queues"]["flat"]["vasp_binaries"]
+            if name == "runtime_snapshot.yaml"
+            else data["binaries_by_queue"]["flat"]
+        )
+        for record in records.values():
             record["path"] = "/new/site/" + Path(record["path"]).name
         target.write_text(yaml.safe_dump(data))
     original.rename(tmp_path / "retained_original")
@@ -466,7 +538,11 @@ def test_deferred_ci_uses_captured_parent_after_original_repository_moves(
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "new-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "new-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome == {"completed": 3, "failed": 0, "cleanup_unproven": 0}
     status = neb.finalize_neb(root)
@@ -494,30 +570,40 @@ def test_endpoint_warm_start_rejects_changed_binary_bytes(tmp_path, monkeypatch)
         "cpu",
         config,
         runner=interrupted,
-        execution_provenance={"pbs_job_id": "old-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "old-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     queue = neb.TowerVaspFileQueue(root, shard_count=64)
     queue.recover_expired(
         lease_s=1,
         maximum_infrastructure_retries=3,
         now_epoch_s=time.time() + 1000,
-        job_dead=lambda record: {"verified_dead": True, "pbs_job_id": "old-job"},
+        job_dead=lambda record: {"verified_dead": True, "scheduler_job_id": "old-job"},
         recovery_callback=lambda record: neb.recover_neb(root, config, record),
     )
-    for name, key in (
-        ("runtime_snapshot.yaml", "vasp_binaries"),
-        ("neb_capabilities.yaml", "binaries"),
-    ):
+    for name in ("runtime_snapshot.yaml", "neb_capabilities.yaml"):
         path = root / "provenance" / name
         data = yaml.safe_load(path.read_text())
-        data[key]["gamma"]["sha256"] = "f" * 64
+        records = (
+            data["queues"]["flat"]["vasp_binaries"]
+            if name == "runtime_snapshot.yaml"
+            else data["binaries_by_queue"]["flat"]
+        )
+        records["gamma"]["sha256"] = "f" * 64
         path.write_text(yaml.safe_dump(data))
     outcome = neb.run_neb_worker(
         root,
         "cpu",
         config,
         runner=lambda *a, **kw: pytest.fail("must not launch"),
-        execution_provenance={"pbs_job_id": "new-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "new-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome["failed"] == 1 and outcome["cleanup_unproven"] == 0
     assert "binary/source changed" in neb.finalize_neb(root)["candidates"][0]["reason"]
@@ -544,7 +630,11 @@ def test_ase_band_trajectories_preserve_evaluations_and_uids(tmp_path, monkeypat
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     paths = list(root.glob("work/*/*/trajectory/band_final.traj"))
     assert len(paths) == 2
@@ -566,17 +656,17 @@ def test_ase_band_trajectories_preserve_evaluations_and_uids(tmp_path, monkeypat
 
 def test_native_bundle_round_trip_has_full_source_provenance(tmp_path, monkeypatch):
     from arcas.workflows.tower_vasp.bundle import (
-        create_nurion_bundle,
-        extract_nurion_bundle,
-        verify_nurion_bundle,
+        create_tower_vasp_bundle,
+        extract_tower_vasp_bundle,
+        verify_tower_vasp_bundle,
     )
 
     root, config = _setup(tmp_path, monkeypatch)
-    bundle = create_nurion_bundle(root, tmp_path / "native.tgz", config)
+    bundle = create_tower_vasp_bundle(root, tmp_path / "native.tgz", config)
     destination = tmp_path / "extract"
     destination.mkdir()
-    extracted = extract_nurion_bundle(bundle, destination)
-    verify_nurion_bundle(extracted)
+    extracted = extract_tower_vasp_bundle(bundle, destination)
+    verify_tower_vasp_bundle(extracted)
     manifest = yaml.safe_load((extracted / "manifest.yaml").read_text())
     assert manifest["arcas_source"]["source_tree_sha256"] == "f" * 64
     assert manifest["arcas_source"]["worktree_clean"] is True
@@ -599,7 +689,11 @@ def test_plot_failure_keeps_accepted_band_and_collect_repairs_outputs(
         "cpu",
         config,
         runner=_runner,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome == {"completed": 5, "failed": 0, "cleanup_unproven": 0}
     assert neb.finalize_neb(root)["valid_ci_candidates"] == 1
@@ -628,9 +722,13 @@ def test_short_worker_walltime_does_not_claim_or_launch(tmp_path, monkeypatch):
         config,
         runner=lambda *a, **kw: pytest.fail("insufficient walltime must not launch"),
         worker_deadline_epoch_s=time.time()
-        + config.nurion.worker["minimum_remaining_walltime_s"]
+        + config.hpc.worker["minimum_remaining_walltime_s"]
         - 1,
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome == {"completed": 0, "failed": 0, "cleanup_unproven": 0}
     assert neb.TowerVaspFileQueue(root, shard_count=64).counts()["claimed"] == 0
@@ -650,7 +748,11 @@ def test_prelaunch_deadline_is_retryable_infrastructure_not_scientific_failure(
         "cpu",
         config,
         runner=lambda *a, **kw: pytest.fail("must not launch"),
-        execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "cpu-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     queue = neb.TowerVaspFileQueue(root, shard_count=64)
     assert queue.counts()["failed"] == 0 and queue.counts()["pending"] == 5
@@ -678,7 +780,11 @@ def test_direct_worker_rechecks_source_snapshot_before_claim(tmp_path, monkeypat
             "cpu",
             config,
             runner=lambda *a, **kw: pytest.fail("must not launch"),
-            execution_provenance={"pbs_job_id": "cpu-job", "mpi_ranks": 64},
+            execution_provenance={
+                "scheduler_job_id": "cpu-job",
+                "queue_name": "flat",
+                "mpi_ranks": 64,
+            },
         )
     assert neb.TowerVaspFileQueue(root, shard_count=64).counts()["claimed"] == 0
 
@@ -725,6 +831,51 @@ def test_printed_fixed_coordinates_keep_original_raw_positions_and_exact_constra
         )
 
 
+def test_band_stalled_before_any_step_is_retryable_with_zero_consumption(
+    tmp_path, monkeypatch
+):
+    """worker가 직접 끊은 정체(출력 없음)는 소비 0으로 확정되어 재시도가 막히지 않는다."""
+    from arcas.calculations.vasp.vasp_runner import VaspProgressStalled
+
+    root, config = _setup(tmp_path, monkeypatch)
+    launched = []
+
+    def stalled(command, directory, **kwargs):
+        directory = Path(directory)
+        if (directory / "POSCAR").is_file():
+            return _runner(command, directory, **kwargs)
+        launched.append(directory)
+        (directory / "vasp.stdout").write_text("")
+        raise VaspProgressStalled("VASP wrote no output for progress_stall_timeout_s=1")
+
+    outcome = neb.run_neb_worker(
+        root,
+        "w1",
+        config,
+        runner=stalled,
+        execution_provenance={
+            "scheduler_job_id": "job-1",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
+        cleanup_check=lambda execution: {
+            "scheduler_job_id": execution["scheduler_job_id"],
+            "ranks_gone": True,
+            "scope": neb.scheduler_for(config).mpi_cleanup_scope(),
+        },
+    )
+    assert launched and outcome["completed"] == 2
+    budget = BandRepository(root).budget("pt_ooh", "ordinary", maximum=20)
+    assert budget["blocked"] is False and budget["consumed"] == 0
+    attempt = next(iter(budget["attempts"].values()))
+    assert attempt["evidence"]["consumption_source"] == "observed_native_steps"
+    queue = neb.TowerVaspFileQueue(root, shard_count=64)
+    assert queue.counts()["failed"] == 0
+    state = queue.task_state("pt_ooh--ordinary")
+    assert state["status"] == "pending"
+    assert state["reference"]["infrastructure_retry_count"] == 1
+
+
 def test_whole_band_restart_keeps_checkpoint_coordinates_and_total_nsw(
     tmp_path, monkeypatch
 ):
@@ -753,7 +904,11 @@ def test_whole_band_restart_keeps_checkpoint_coordinates_and_total_nsw(
         "old",
         config,
         runner=interrupted,
-        execution_provenance={"pbs_job_id": "old-job", "mpi_ranks": 64},
+        execution_provenance={
+            "scheduler_job_id": "old-job",
+            "queue_name": "flat",
+            "mpi_ranks": 64,
+        },
     )
     assert outcome["completed"] == 2 and outcome["cleanup_unproven"] == 1
     queue = neb.TowerVaspFileQueue(root, shard_count=64)
@@ -761,7 +916,7 @@ def test_whole_band_restart_keeps_checkpoint_coordinates_and_total_nsw(
         lease_s=1,
         maximum_infrastructure_retries=3,
         now_epoch_s=time.time() + 1000,
-        job_dead=lambda row: {"verified_dead": True, "pbs_job_id": "old-job"},
+        job_dead=lambda row: {"verified_dead": True, "scheduler_job_id": "old-job"},
         recovery_callback=lambda row: neb.recover_neb(root, config, row),
     )
     assert len(recovered) == 1
@@ -784,7 +939,11 @@ def test_whole_band_restart_keeps_checkpoint_coordinates_and_total_nsw(
             "new",
             config,
             runner=resumed,
-            execution_provenance={"pbs_job_id": "new-job", "mpi_ranks": 64},
+            execution_provenance={
+                "scheduler_job_id": "new-job",
+                "queue_name": "flat",
+                "mpi_ranks": 64,
+            },
         )["completed"]
         == 3
     )

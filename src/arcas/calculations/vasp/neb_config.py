@@ -138,6 +138,10 @@ class BandConfig:
     raw_force_source: str
     matched_energy_tolerance_eV: float
     native_output_position_tolerance_A: float
+    native_unwrap_maximum_displacement_A: float
+    # IS→FS mobile 원자 변위가 이 값을 넘으면 준비 단계에서 경고만 한다(장벽 밴드에 표면 이동이 섞이는 신호).
+    # None은 키가 없는 옛 campaign(2026-11-08 이전 pin)으로, 경고를 끄되 기록은 남긴다.
+    endpoint_displacement_warning_A: float | None
 
     def __post_init__(self) -> None:
         """모호하거나 무한한 campaign을 실행 전에 거부한다."""
@@ -165,6 +169,14 @@ class BandConfig:
             self.native_output_position_tolerance_A,
             "native_output_position_tolerance_A",
         )
+        _positive(
+            self.native_unwrap_maximum_displacement_A,
+            "native_unwrap_maximum_displacement_A",
+        )
+        if self.endpoint_displacement_warning_A is not None:
+            _positive(
+                self.endpoint_displacement_warning_A, "endpoint_displacement_warning_A"
+            )
         if self.raw_force_source != "raw_or_matched_static":
             raise ValueError("final_force_evidence must be raw_or_matched_static")
 
@@ -200,6 +212,13 @@ class BandConfig:
                 "native_output_position_tolerance_A": validation[
                     "native_output_position_tolerance_A"
                 ],
+                "native_unwrap_maximum_displacement_A": validation[
+                    "native_unwrap_maximum_displacement_A"
+                ],
+                # 옛 campaign의 pin된 YAML에는 이 키가 없다. 재개 호환을 위해 없으면 None(경고 끔).
+                "endpoint_displacement_warning_A": validation.get(
+                    "maximum_endpoint_mobile_displacement_A"
+                ),
             }
         names = set(cls.__dataclass_fields__)
         _keys(data, names, "band")

@@ -40,7 +40,7 @@ def _data():
         5,
         0.03,
         1,
-        ("native_climber",),
+        ("inferred_energy_rule",),
         (),
     )
     stage = StageConfig(True, 0.05, 20, "quick_min", 0.1, 0.2)
@@ -60,6 +60,8 @@ def _data():
         "raw_or_matched_static",
         1e-4,
         1e-5,
+        3.0,
+        2.5,
     )
     geometry = GeometryConfig(3, 1e-8, 1e-8, 1e-8, 1e-8, "explicit")
     kwargs = dict(
@@ -118,12 +120,24 @@ def test_ordinary_does_not_require_ci_peak_or_raw_ts():
         ({"climber_index": None}, "native_climber"),
         ({"numerical_converged": False}, "not_converged"),
         ({"residual_eV_A": 0.2}, "residual"),
+        ({"residual_eV_A": None}, "neb_residual_not_converged"),
     ],
 )
 def test_ci_numerical_or_climber_failure_is_rejected(changes, reason):
     images, result, config, kwargs = _data()
     check = check_band(replace(result, **changes), images, config, "climbing", **kwargs)
     assert not check.valid and any(reason in value for value in check.reasons)
+
+
+@pytest.mark.parametrize("endpoint_index", [0, -1])
+def test_climber_rejected_when_endpoint_is_highest(endpoint_index):
+    images, result, config, kwargs = _data()
+    values = list(result.frame.images)
+    values[endpoint_index] = replace(values[endpoint_index], free_energy_eV=2.0)
+    result = replace(result, frame=replace(result.frame, images=tuple(values)))
+    check = check_band(result, images, config, "climbing", **kwargs)
+    assert not check.valid
+    assert check.reasons == ("internal_maximum_is_not_native_climber",)
 
 
 def test_raw_ts_force_threshold_is_a_separate_gate():

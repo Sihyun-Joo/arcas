@@ -1,4 +1,4 @@
-"""누리온 다중 worker가 공유하는 sharded file task queue."""
+"""다중 worker가 공유하는 sharded file task queue (scheduler 무관)."""
 
 from __future__ import annotations
 
@@ -427,7 +427,18 @@ class TowerVaspFileQueue:
         return "ready"
 
     def ready_count(self) -> int:
-        """failed parent를 끝까지 전파한 뒤 실제 실행 가능한 pending 수만 센다."""
+        """failed parent를 끝까지 전파한 뒤 실제로 claim할 수 있는 pending 수만 센다.
+
+        같은 band의 다른 task가 아직 활성 owner(``band_owners``)이면 ``claim()``이 그 band의
+        ready task를 거부하므로 여기서도 세지 않는다. 세어 버리면 controller가 잡을 수 없는
+        task를 위해 매 polling마다 worker를 추가 제출하고 그 worker는 즉시 빈손으로 끝난다
+        (한강 pilot v4, 2026-11-03: GPU worker 4개가 그렇게 낭비됐다).
+
+        band는 worker 하나가 lock을 잡고 stage를 차례로 처리하므로, owner가 없는 band의 ready
+        task가 여럿(endpoint_initial·endpoint_final)이어도 worker는 하나만 필요하다. 반환값은
+        "worker가 필요한 band 수 + band 없는 ready task 수"다(한강 운영 v3b, 2026-11-03: band 2개에
+        worker 4개가 제출돼 GPU 사용자 한도를 낭비했다).
+        """
         changed = True
         while changed:
             changed = False
@@ -454,13 +465,35 @@ class TowerVaspFileQueue:
                         os.replace(path, self._state_file("failed", reference.task_id))
                         changed = True
         count = 0
+        bands: set[str] = set()
         for path in self._iter_state_entries("pending"):
             try:
                 reference = self._reference(self._read_document(path))
             except FileNotFoundError:
                 continue
-            count += self.readiness(reference) == "ready"
-        return count
+            if self.readiness(reference) != "ready":
+                continue
+            if not reference.band_id:
+                count += 1
+                continue
+            if self._band_owner_active(reference.band_id):
+                continue
+            bands.add(reference.band_id)
+        return count + len(bands)
+
+    def _band_owner_active(self, band_id: str) -> bool:
+        """band owner가 활성이고 그 task가 아직 terminal이 아니면 True (``claim()``과 같은 규칙)."""
+
+        path = self._owner_path(band_id)
+        if not path.exists():
+            return False
+        owner = self._read_document(path)
+        if not owner.get("active", False):
+            return False
+        previous = str(owner["task_id"])
+        return not any(
+            self._state_file(name, previous).exists() for name in ("done", "failed")
+        )
 
     def _claim_path(
         self, pending_path: Path, worker_id: str, provenance: dict[str, Any]
@@ -494,7 +527,7 @@ class TowerVaspFileQueue:
                 return None
             owner = None
             if reference.band_id:
-                if not provenance.get("pbs_job_id"):
+                if not provenance.get("scheduler_job_id"):
                     raise ValueError("native band claim requires a PBS job identity")
                 path = self._owner_path(reference.band_id)
                 owner = self._read_document(path) if path.exists() else None
@@ -531,7 +564,7 @@ class TowerVaspFileQueue:
                     "task_id": reference.task_id,
                     "generation": reference.generation,
                     "attempt_id": reference.attempt_id,
-                    "pbs_job_id": provenance["pbs_job_id"],
+                    "scheduler_job_id": provenance["scheduler_job_id"],
                     "active": True,
                     "claim_phase": "preparing",
                 }
@@ -709,7 +742,7 @@ class TowerVaspFileQueue:
                 **receipt,
                 "eligible": bool(eligible),
                 "task_id": reference.task_id,
-                "pbs_job_id": state["execution_provenance"]["pbs_job_id"],
+                "scheduler_job_id": state["execution_provenance"]["scheduler_job_id"],
             }
             self._move_claim_state(
                 reference,
@@ -978,8 +1011,10 @@ class TowerVaspFileQueue:
                     verified = evidence is True or (
                         isinstance(evidence, dict)
                         and evidence.get("verified_dead") is True
-                        and evidence.get("pbs_job_id")
-                        == document.get("execution_provenance", {}).get("pbs_job_id")
+                        and evidence.get("scheduler_job_id")
+                        == document.get("execution_provenance", {}).get(
+                            "scheduler_job_id"
+                        )
                     )
                     if not verified:
                         continue

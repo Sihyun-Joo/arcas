@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import shutil
 
-import numpy as np
 import yaml
 
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
+from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -41,7 +40,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     )
     for name, source in {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion_template.yaml": config.nurion.source_path,
+        "hpc_template.yaml": config.hpc.source_path,
         "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -164,12 +163,12 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
         "frame_id": frame_id,
         "attempt": 1,
         "worker_id": "worker",
-        "pbs_job_id": "pbs",
-        "pbs_queue": "flat",
+        "scheduler_job_id": "pbs",
+        "queue_name": "flat",
         "compute_architecture": "knl",
-        "pbs_select": 1,
-        "mpiprocs_per_node": 64,
-        "ompthreads": 1,
+        "node_count": 1,
+        "ranks_per_node": 64,
+        "threads_per_rank": 1,
         "mpi_ranks": 64,
         "compute_node_names": ["node-1"],
         "status": "success",
@@ -211,7 +210,7 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     (artifact / "artifact_metadata.yaml").write_text("schema_version: 1\n")
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     reference = TowerVaspTaskReference(
         task_id=task_id,
@@ -233,7 +232,11 @@ def test_finalize_joins_metrics_plots_and_is_idempotent(tmp_path) -> None:
     assert pair["vasp_e0_per_atom_eV"] == -5.0
     assert pair["energy_per_atom_error_sevennet_minus_vasp_e0_eV"] == 0.5
     metrics = repository.read_energy_force_metrics().to_pylist()
-    per_atom_mae = next(row for row in metrics if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all")
+    per_atom_mae = next(
+        row
+        for row in metrics
+        if row["metric_name"] == "energy_per_atom_mae_eV" and row["group_key"] == "all"
+    )
     assert per_atom_mae["value"] == 0.5
     assert per_atom_mae["unit"] == "eV/atom"
     force_component_mae = next(

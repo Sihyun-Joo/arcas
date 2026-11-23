@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
+
+import yaml
 
 from arcas.config.loader import load_yaml_mapping
 from arcas.storage import write_atomic_yaml
@@ -16,23 +17,25 @@ from arcas.workflows.tower_vasp.energy_force.preparation import (
 from arcas.workflows.tower_vasp.energy_force.validation_results import (
     finalize_energy_force_validation,
 )
-from arcas.workflows.tower_vasp.for_nurion.controller import (
+from arcas.workflows.tower_vasp.engine.controller import (
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
+    submit_tower_vasp_worker,
 )
-from arcas.workflows.tower_vasp.for_nurion.submission import (
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
+from arcas.workflows.tower_vasp.engine.submission import (
     resume_tower_vasp_campaign,
     run_tower_vasp_campaign,
     submit_tower_vasp_campaign,
 )
-from arcas.workflows.tower_vasp.for_nurion.worker import run_tower_vasp_worker
+from arcas.workflows.tower_vasp.engine.worker import run_tower_vasp_worker
 from arcas.workflows.tower_vasp.single_point import (
     finalize_tower_vasp_single_point_campaign,
 )
 
 
 def main(argv: list[str] | None = None) -> int:
-    """사용자 명령과 PBS 내부 명령을 해당 workflow 함수로만 전달한다."""
+    """사용자 명령과 scheduler 내부 명령을 해당 workflow 함수로만 전달한다."""
 
     arguments_list = list(sys.argv[1:] if argv is None else argv)
     is_internal = bool(arguments_list and arguments_list[0].startswith("_"))
@@ -58,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         create.add_argument("--config", required=True)
         create.add_argument("--campaign", help="native NEB prepared campaign directory")
-        create.add_argument("--nurion-config", help="native NEB runtime template")
+        create.add_argument("--hpc-config", help="native NEB runtime template")
         create.add_argument("--output", help="native NEB bundle tgz path")
         submit_bundle = subparsers.add_parser(
             "submit-bundle",
@@ -66,18 +69,44 @@ def main(argv: list[str] | None = None) -> int:
         )
         submit_bundle.add_argument("--bundle", required=True)
         submit_bundle.add_argument("--campaign-parent", required=True)
-        submit_bundle.add_argument("--nurion-config", required=True)
+        submit_bundle.add_argument("--hpc-config", required=True)
+        submit_bundle.add_argument(
+            "--no-controller",
+            action="store_true",
+            help="controller job 없이 검증·task 등록까지만 합니다(worker는 submit-worker로).",
+        )
+        submit_worker = subparsers.add_parser(
+            "submit-worker",
+            help="controller 없이 운용하는 NEB campaign에 worker job 하나를 제출합니다.",
+        )
+        submit_worker.add_argument("--campaign", required=True)
+        submit_worker.add_argument("--queue", required=True)
+        submit_worker.add_argument(
+            "--recover",
+            action="store_true",
+            help="제출 판단 전에 만료된 worker claim을 controller와 같은 규칙으로 회수합니다.",
+        )
+        submit_worker.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="판단 결과와 다음 worker ID만 출력하고 script·receipt·job을 만들지 않습니다.",
+        )
         resume = subparsers.add_parser(
             "resume-campaign",
             help="정지한 campaign을 새 runtime generation으로 재개합니다.",
         )
         resume.add_argument("--campaign", required=True)
-        resume.add_argument("--nurion-config", required=True)
+        resume.add_argument("--hpc-config", required=True)
         resume.add_argument(
             "--expired-claim-action",
             required=True,
             choices=("retry", "fail"),
             help="만료된 worker claim을 재시도하거나 실패 확정합니다.",
+        )
+        resume.add_argument(
+            "--no-controller",
+            action="store_true",
+            help="새 generation 고정과 claim 회수까지만 하고 controller를 제출하지 않습니다.",
         )
     arguments = parser.parse_args(arguments_list)
     if arguments.command == "create-bundle":
@@ -88,16 +117,16 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if arguments.campaign is None:
                 raise ValueError("native NEB create-bundle requires --campaign")
-            from arcas.workflows.tower_vasp.bundle import create_nurion_bundle
+            from arcas.workflows.tower_vasp.bundle import create_tower_vasp_bundle
             from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
             from arcas.workflows.tower_vasp.neb import prepare_neb
 
             campaign = prepare_neb(
-                source, arguments.campaign, nurion_config_path=arguments.nurion_config
+                source, arguments.campaign, hpc_config_path=arguments.hpc_config
             )
             config = TowerVaspConfig.from_yaml_paths(
                 campaign_config_path=campaign / "configs/campaign.yaml",
-                nurion_config_path=campaign / "configs/nurion_template.yaml",
+                hpc_config_path=campaign / "configs/hpc_template.yaml",
                 vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
                 method_registry_path=campaign / "configs/calculation_methods.yaml",
             )
@@ -106,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                 if arguments.output
                 else campaign.with_suffix(".tgz")
             )
-            print(create_nurion_bundle(campaign, output, config))
+            print(create_tower_vasp_bundle(campaign, output, config))
         else:
-            if arguments.campaign or arguments.nurion_config or arguments.output:
+            if arguments.campaign or arguments.hpc_config or arguments.output:
                 raise ValueError("native-only options require calculation_type=neb")
             print(create_energy_force_vasp_bundle(config_path=arguments.config))
         return 0
@@ -117,16 +146,28 @@ def main(argv: list[str] | None = None) -> int:
             run_tower_vasp_campaign(
                 arguments.bundle,
                 arguments.campaign_parent,
-                arguments.nurion_config,
+                arguments.hpc_config,
+                controller=not arguments.no_controller,
             )
         )
         return 0
+    if arguments.command == "submit-worker":
+        result = submit_tower_vasp_worker(
+            arguments.campaign,
+            arguments.queue,
+            recover=arguments.recover,
+            dry_run=arguments.dry_run,
+        )
+        print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True), end="")
+        # 제출하지 않은 경우(reason 있음)는 non-zero로 끝내 shell에서 구분되게 한다.
+        return 0 if result["reason"] is None else 1
     if arguments.command == "resume-campaign":
         print(
             resume_tower_vasp_campaign(
                 arguments.campaign,
-                arguments.nurion_config,
+                arguments.hpc_config,
                 expired_claim_action=arguments.expired_claim_action,
+                controller=not arguments.no_controller,
             )
         )
         return 0
@@ -148,13 +189,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             finalize_energy_force_validation(campaign, config)
         return 0
-    controller_job_id = str(os.environ.get("PBS_JOBID", "unknown"))
+    controller_job_id = scheduler_for(config).current_job_id() or "unknown"
     receipt_path = campaign / "provenance/controller_receipt.yaml"
     write_atomic_yaml(
         receipt_path,
         {
             "schema_version": 1,
-            "pbs_job_id": controller_job_id,
+            "scheduler_job_id": controller_job_id,
             "status": "started",
         },
         replace_existing=True,
@@ -174,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt_path,
             {
                 "schema_version": 1,
-                "pbs_job_id": controller_job_id,
+                "scheduler_job_id": controller_job_id,
                 "status": status,
             },
             replace_existing=True,
@@ -189,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt_path,
             {
                 "schema_version": 1,
-                "pbs_job_id": controller_job_id,
+                "scheduler_job_id": controller_job_id,
                 "status": "failed",
                 "exception_type": type(exc).__name__,
                 "message": str(exc),

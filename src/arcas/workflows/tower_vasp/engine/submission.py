@@ -1,4 +1,4 @@
-"""누리온에서 Tower VASP bundle을 검증하고 PBS campaign을 제출한다."""
+"""HPC 로그인 노드에서 Tower VASP bundle을 검증하고 campaign의 첫 controller를 제출한다."""
 
 from __future__ import annotations
 
@@ -19,28 +19,30 @@ from arcas.storage import copy_atomic_file, write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.workflows.tower_vasp.bundle import (
     copy_arcas_source_snapshot,
-    extract_nurion_bundle,
+    extract_tower_vasp_bundle,
     find_arcas_git_repository,
     git_remote_repository_name,
     read_clean_arcas_git_identity,
 )
 from arcas.workflows.tower_vasp.configuration import (
+    HPC_CONFIG_SCHEMA_VERSION,
     RUNTIME_SNAPSHOT_SCHEMA_VERSION,
-    NurionConfig,
+    HpcConfig,
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
     load_campaign_tower_vasp_config,
-    pbs_walltime_seconds,
+    walltime_seconds,
 )
+from arcas.workflows.tower_vasp.engine.scheduler import ACTIVE_STATES, scheduler_for
 
 
-def _snapshot_nurion_config(
+def _snapshot_hpc_config(
     campaign: Path,
-    source_config: NurionConfig,
-) -> NurionConfig:
+    source_config: HpcConfig,
+) -> HpcConfig:
     """사용자가 지정한 누리온 YAML을 검증한 뒤 campaign에 byte-exact하게 고정한다."""
 
-    target = campaign / "runtime/nurion.yaml"
+    target = campaign / "runtime/hpc.yaml"
     if target.is_file():
         if file_sha256(target) != source_config.source_sha256:
             raise RuntimeError(
@@ -48,10 +50,10 @@ def _snapshot_nurion_config(
             )
     else:
         copy_atomic_file(source_config.source_path, target, replace_existing=False)
-    snapshot_config = NurionConfig.from_yaml(target)
+    snapshot_config = HpcConfig.from_yaml(target)
     if snapshot_config.source_sha256 != source_config.source_sha256:
         raise RuntimeError("Nurion runtime configuration changed while snapshotting")
-    provenance_path = campaign / "provenance/nurion_config_snapshot.yaml"
+    provenance_path = campaign / "provenance/hpc_config_snapshot.yaml"
     document = {
         "schema_version": 1,
         "source_path_at_submission": str(source_config.source_path),
@@ -81,18 +83,21 @@ def _required_executable(value: str | Path, name: str) -> Path:
     return path
 
 
-def _resolved_vasp_binaries(nurion: NurionConfig) -> dict[str, dict[str, str]]:
-    """runtime YAML이 지정한 환경변수에서 variant별 VASP 실행파일을 해석해 신원을 만든다.
+def _resolved_vasp_binaries(
+    environment_names: Mapping[str, str],
+) -> dict[str, dict[str, str]]:
+    """queue runtime이 지정한 환경변수에서 variant별 VASP 실행파일을 해석해 신원을 만든다.
 
     두 variant가 같은 파일을 가리키면 설정 실수(예: 둘 다 vasp_std)이므로 거부한다 —
     Γ-only task가 조용히 느린 실행파일로 돌거나 그 반대가 되는 것을 막기 위해서다.
+    다른 아키텍처의 실행파일도 공유 파일시스템에 있으면 경로·sha256을 고정할 수 있다
+    (실행하지 않고 내용만 hash한다).
     """
 
-    environment_names = nurion.runtime["vasp_binary_environment_variables"]
     missing = [name for name in environment_names.values() if name not in os.environ]
     if missing:
         raise RuntimeError(
-            f"Nurion preflight requires VASP environment variables {sorted(missing)}"
+            f"preflight requires VASP environment variables {sorted(missing)}"
         )
     resolved = {
         variant: _required_executable(os.environ[name], f"VASP {variant}")
@@ -108,6 +113,61 @@ def _resolved_vasp_binaries(nurion: NurionConfig) -> dict[str, dict[str, str]]:
         variant: {"path": str(path), "sha256": file_sha256(path)}
         for variant, path in resolved.items()
     }
+
+
+def _resolved_queue_runtime(hpc: HpcConfig, queue_name: str) -> dict[str, Any]:
+    """queue runtime의 Python/MPI launcher/VASP 실행파일을 해석·hash해 snapshot 항목을 만든다."""
+
+    runtime = hpc.queue_runtime(queue_name)
+    python = _required_executable(
+        str(runtime["python_executable"]), f"queue {queue_name!r} Python"
+    )
+    launcher = _required_executable(
+        str(runtime["mpi_launcher"]), f"queue {queue_name!r} MPI launcher"
+    )
+    return {
+        "python_executable": str(python),
+        "python_executable_sha256": file_sha256(python),
+        "mpi_launcher": str(launcher),
+        "mpi_launcher_sha256": file_sha256(launcher),
+        "mpi_arguments": list(runtime["mpi_arguments"]),
+        "shell_prelude": list(runtime["shell_prelude"]),
+        # {cpus_per_rank} token 값 (Slurm srun -c). queue 자원 키에서 가져와 snapshot에 고정한다.
+        "cpus_per_rank": int(hpc.queues[queue_name]["cpus_per_rank"]),
+        # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
+        "vasp_binaries": _resolved_vasp_binaries(
+            runtime["vasp_binary_environment_variables"]
+        ),
+    }
+
+
+def _resolved_enabled_queue_runtimes(hpc: HpcConfig) -> dict[str, dict[str, Any]]:
+    """enabled queue 전부의 runtime 신원을 queue 이름별로 만든다."""
+
+    return {
+        name: _resolved_queue_runtime(hpc, name)
+        for name, queue in hpc.queues.items()
+        if queue["enabled"]
+    }
+
+
+def _require_submission_python(
+    hpc: HpcConfig, resolved: Mapping[str, Mapping[str, Any]]
+):
+    """이 process의 Python이 controller 후보 queue의 Python과 같은지 검사한다.
+
+    controller script는 queue runtime의 Python을 실행하므로, 제출하는 쪽이 다른 환경이면
+    controller가 import하는 ARCAS/의존성 버전이 preflight와 달라질 수 있다.
+    """
+
+    current = Path(sys.executable).resolve()
+    for name in hpc.controller["queue_priority"]:
+        configured = Path(str(resolved[str(name)]["python_executable"])).resolve()
+        if current != configured:
+            raise RuntimeError(
+                "submission process is not running with the controller queue Python: "
+                f"runtime={current}, queue {name!r} configured={configured}"
+            )
 
 
 def _require_unchanged_vasp_binaries(
@@ -218,7 +278,7 @@ def _next_runtime_generation(campaign: Path) -> int:
 
 def _create_recovery_runtime_generation(
     campaign: Path,
-    source_config: NurionConfig,
+    source_config: HpcConfig,
     repository: Path,
     git_identity: dict[str, object],
 ) -> tuple[int, TowerVaspConfig, dict[str, Any]]:
@@ -227,37 +287,48 @@ def _create_recovery_runtime_generation(
     source_document = yaml.safe_load(
         source_config.source_path.read_text(encoding="utf-8")
     )
-    if not isinstance(source_document, dict) or source_document.get(
-        "schema_version"
-    ) not in {5, 6}:
-        raise ValueError("resume-campaign requires a Nurion schema_version 5 or 6 YAML")
+    if (
+        not isinstance(source_document, dict)
+        or source_document.get("schema_version") != HPC_CONFIG_SCHEMA_VERSION
+    ):
+        raise ValueError(
+            f"resume-campaign requires an HPC schema_version {HPC_CONFIG_SCHEMA_VERSION} YAML"
+        )
     original_path = campaign / "provenance/runtime_snapshot.yaml"
     original = yaml.safe_load(original_path.read_text(encoding="utf-8"))
     if (
         not isinstance(original, dict)
         or original.get("schema_version") != RUNTIME_SNAPSHOT_SCHEMA_VERSION
+        or not isinstance(original.get("queues"), dict)
     ):
         raise ValueError("campaign original runtime snapshot is invalid")
-    configured_python = Path(str(source_config.runtime["python_executable"])).resolve()
-    if not _same_resolved_runtime_path(
-        configured_python,
-        str(original["python_executable"]),
-    ):
-        raise RuntimeError("recovery cannot change the campaign Python executable")
-    if Path(sys.executable).resolve() != configured_python:
-        raise RuntimeError(
-            "resume-campaign is not running with configured Nurion Python"
+    resolved_queues = _resolved_enabled_queue_runtimes(source_config)
+    _require_submission_python(source_config, resolved_queues)
+    # 원 campaign에 pin된 queue는 Python/launcher/명령 template/VASP 실행파일을 바꿀 수 없다.
+    # 원 snapshot에 없던 queue(예: 나중에 enabled로 바꾼 queue)는 이 generation에서 새로 pin된다.
+    for name, resolved in resolved_queues.items():
+        recorded = original["queues"].get(name)
+        if recorded is None:
+            continue
+        if not _same_resolved_runtime_path(
+            resolved["python_executable"], str(recorded["python_executable"])
+        ):
+            raise RuntimeError(
+                f"recovery cannot change the campaign Python executable of queue {name!r}"
+            )
+        if not _same_resolved_runtime_path(
+            resolved["mpi_launcher"], str(recorded["mpi_launcher"])
+        ):
+            raise RuntimeError(
+                f"recovery cannot change the campaign MPI launcher of queue {name!r}"
+            )
+        if list(resolved["mpi_arguments"]) != list(recorded["mpi_arguments"]):
+            raise RuntimeError(
+                f"recovery cannot change the campaign MPI command template of queue {name!r}"
+            )
+        _require_unchanged_vasp_binaries(
+            resolved["vasp_binaries"], recorded.get("vasp_binaries")
         )
-    if not _same_resolved_runtime_path(
-        str(source_config.runtime["mpi_launcher"]),
-        str(original["mpi_launcher"]),
-    ):
-        raise RuntimeError("recovery cannot change the campaign MPI launcher")
-    if list(source_config.runtime["mpi_arguments"]) != list(original["mpi_arguments"]):
-        raise RuntimeError("recovery cannot change the campaign MPI command template")
-    _require_unchanged_vasp_binaries(
-        _resolved_vasp_binaries(source_config), original.get("vasp_binaries")
-    )
 
     generation = _next_runtime_generation(campaign)
     name = f"generation-{generation:04d}"
@@ -271,13 +342,13 @@ def _create_recovery_runtime_generation(
             source_root / "arcas_source",
             expected_commit=str(git_identity["commit"]),
         )
-        config_root = campaign / "runtime/nurion_config_generations"
+        config_root = campaign / "runtime/hpc_config_generations"
         config_root.mkdir(parents=True, exist_ok=True)
         config_path = config_root / f"{name}.yaml"
         copy_atomic_file(source_config.source_path, config_path, replace_existing=False)
         generation_config = load_campaign_tower_vasp_config(
             campaign,
-            nurion_config_path=config_path,
+            hpc_config_path=config_path,
         )
 
         runtime = {
@@ -306,12 +377,12 @@ def _create_recovery_runtime_generation(
         {
             **runtime,
             "runtime_snapshot_path": str(runtime_path),
-            "nurion_config_path": str(config_path),
+            "hpc_config_path": str(config_path),
         },
     )
 
 
-def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
+def _hpc_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]:
     """실제 누리온 runtime/POTCAR/PBS 신원을 검사하고 snapshot을 원자적으로 고정한다."""
 
     import shutil as system_shutil
@@ -324,32 +395,24 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         campaign / "runtime/arcas_source",
         expected_commit=str(arcas_git["commit"]),
     )
-    configured_python = _required_executable(
-        str(config.nurion.runtime["python_executable"]), "Python"
-    )
-    if Path(sys.executable).resolve() != configured_python:
-        raise RuntimeError(
-            "Nurion submission child is not running with configured Python: "
-            f"runtime={Path(sys.executable).resolve()}, configured={configured_python}"
-        )
-    mpi_launcher = _required_executable(
-        str(config.nurion.runtime["mpi_launcher"]), "MPI launcher"
-    )
-    vasp_binaries = _resolved_vasp_binaries(config.nurion)
-    potcar_environment = str(config.nurion.runtime["potcar_root_environment_variable"])
+    queue_runtimes = _resolved_enabled_queue_runtimes(config.hpc)
+    _require_submission_python(config.hpc, queue_runtimes)
+    potcar_environment = str(config.hpc.runtime["potcar_root_environment_variable"])
     if potcar_environment not in os.environ:
         raise RuntimeError(
-            f"Nurion preflight requires environment variable {potcar_environment!r}"
+            f"preflight requires environment variable {potcar_environment!r}"
         )
     potcar_root = Path(os.environ[potcar_environment]).expanduser().resolve()
     if not potcar_root.is_dir():
-        raise FileNotFoundError(f"Nurion POTCAR root is missing: {potcar_root}")
+        raise FileNotFoundError(f"POTCAR root is missing: {potcar_root}")
+    scheduler = scheduler_for(config)
     scheduler_paths = {}
-    for command in ("qsub", "qstat", "qdel"):
+    for command in scheduler.required_commands():
         found = system_shutil.which(command)
         if found is None:
-            raise FileNotFoundError(f"Nurion scheduler command is missing: {command}")
+            raise FileNotFoundError(f"scheduler command is missing: {command}")
         scheduler_paths[command] = str(_required_executable(found, command))
+    scheduler_facts = scheduler.preflight_snapshot(config.hpc, scheduler_paths)
     try:
         import matplotlib  # noqa: F401
     except ImportError as exc:
@@ -363,7 +426,14 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         from arcas.workflows.tower_vasp.neb import check_capabilities, neb_symbols
 
         symbols = list(neb_symbols(campaign))
-        check_capabilities(campaign, config, vasp_binaries)
+        check_capabilities(
+            campaign,
+            config,
+            {
+                name: runtime["vasp_binaries"]
+                for name, runtime in queue_runtimes.items()
+            },
+        )
         capability_sha256 = file_sha256(campaign / "provenance/neb_capabilities.yaml")
     else:
         atomic_numbers = sorted(
@@ -388,27 +458,27 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
         write_atomic_yaml(potcar_path, potcar_snapshot, replace_existing=False)
     runtime_snapshot = {
         "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
-        "python_executable": str(configured_python),
-        "python_executable_sha256": file_sha256(configured_python),
+        "site": str(config.hpc.site),
+        "scheduler_kind": str(config.hpc.kind),
+        # preflight를 실행한 Python(= controller 후보 queue의 Python). queue별 Python·launcher·
+        # VASP 실행파일 신원은 queues.<name> 아래에 있고 worker는 자기 queue 항목을 읽는다.
+        "submission_python_executable": str(Path(sys.executable).resolve()),
         "python_version": sys.version.split()[0],
         "python_prefix": sys.prefix,
         "arcas_version": importlib.metadata.version("arcas"),
         "arcas_repository_directory": str(arcas_repository),
         "arcas_source_directory": str(source_snapshot),
         "arcas_git": arcas_git,
-        # variant별 실행파일 신원. worker는 task 입력이 Γ-only이면 gamma를 고른다.
-        "vasp_binaries": vasp_binaries,
+        "queues": queue_runtimes,
+        **scheduler_facts,
         "vasp_version_source": "each_worker_OUTCAR",
         "potcar_root": str(potcar_root),
-        "mpi_launcher": str(mpi_launcher),
-        "mpi_launcher_sha256": file_sha256(mpi_launcher),
-        "mpi_arguments": list(config.nurion.runtime["mpi_arguments"]),
-        "qsub_executable": scheduler_paths["qsub"],
-        "qsub_executable_sha256": file_sha256(scheduler_paths["qsub"]),
-        "qstat_executable": scheduler_paths["qstat"],
-        "qstat_executable_sha256": file_sha256(scheduler_paths["qstat"]),
-        "qdel_executable": scheduler_paths["qdel"],
-        "qdel_executable_sha256": file_sha256(scheduler_paths["qdel"]),
+        # scheduler 명령 경로와 sha256. adapter는 자기 명령 이름(qstat, squeue …)으로 찾는다.
+        **{f"{command}_executable": path for command, path in scheduler_paths.items()},
+        **{
+            f"{command}_executable_sha256": file_sha256(path)
+            for command, path in scheduler_paths.items()
+        },
         "user": getpass.getuser(),
         "dependency_versions": {
             name: importlib.metadata.version(name)
@@ -428,20 +498,20 @@ def _nurion_preflight(campaign: Path, config: TowerVaspConfig) -> dict[str, Any]
     if runtime_path.exists():
         existing = yaml.safe_load(runtime_path.read_text(encoding="utf-8"))
         if existing != runtime_snapshot:
-            raise RuntimeError("Nurion runtime identity changed after preflight")
+            raise RuntimeError("runtime identity changed after preflight")
     else:
         write_atomic_yaml(runtime_path, runtime_snapshot, replace_existing=False)
     return {
         **runtime_snapshot,
         "runtime_snapshot_path": str(runtime_path),
-        "nurion_config_path": str(campaign / "runtime/nurion.yaml"),
+        "hpc_config_path": str(campaign / "runtime/hpc.yaml"),
     }
 
 
 def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     """입력 task table을 file queue에 정확히 한 번 등록한다."""
 
-    from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+    from arcas.workflows.tower_vasp.engine.task_queue import (
         TowerVaspFileQueue,
         TowerVaspTaskReference,
     )
@@ -453,7 +523,7 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
         return
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     repository = VaspValidationRepository.open_existing(campaign)
     references = [
@@ -469,27 +539,93 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     queue.register(references)
 
 
-def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
-    """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다."""
+def prepare_tower_vasp_campaign(campaign_directory: str | Path) -> dict[str, Any]:
+    """controller 유무와 무관한 제출 준비(preflight와 task 등록)만 한다.
 
-    from arcas.workflows.tower_vasp.for_nurion.controller import (
+    입력값
+    ------
+    campaign_directory
+        bundle을 풀고 HPC YAML snapshot을 고정한 campaign.
+
+    기능
+    ----
+    runtime·POTCAR·scheduler 신원을 검사해 snapshot으로 고정하고(``_hpc_preflight``), 입력
+    task를 file queue에 등록한다(``_register_bundle_tasks``). 두 단계 모두 기존 snapshot·등록과
+    같으면 그대로 통과하므로 여러 번 불러도 결과가 같다.
+
+    반환값
+    ------
+    preflight가 고정한 runtime snapshot mapping(``runtime_snapshot_path``·``hpc_config_path``
+    포함).
+
+    주의
+    ----
+    controller 제출과 분리한 이유는 controller job 없이 worker만 수동으로 내는 운용
+    (worker-only)도 같은 검사·등록을 거쳐야 하기 때문이다.
+    """
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    config = load_campaign_tower_vasp_config(campaign)
+    runtime = _hpc_preflight(campaign, config)
+    _register_bundle_tasks(campaign, config)
+    return runtime
+
+
+def submit_tower_vasp_campaign(
+    campaign_directory: str | Path,
+    *,
+    controller: bool = True,
+) -> Path:
+    """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다.
+
+    ``controller=False``이면 preflight와 task 등록까지만 하고 ``submission.yaml``을
+    ``status: worker_only``(``controller_job_id: null``)로 남긴다. worker는
+    ``submit-worker``로 하나씩 수동 제출한다. 다시 불러도 결과가 같다.
+
+    오류
+    ----
+    이미 controller로 제출한 campaign을 worker-only로, worker-only campaign을 controller로
+    다시 제출하면 ``RuntimeError``다. 운용 방식 전환은 ``resume-campaign``이 새 runtime
+    generation과 함께 기록한다.
+    """
+
+    from arcas.workflows.tower_vasp.engine.controller import (
         make_tower_vasp_job_name,
-        select_nurion_controller_queue,
-    )
-    from arcas.workflows.tower_vasp.for_nurion.pbs import (
-        query_nurion_jobs,
-        submit_nurion_job,
-        write_controller_pbs_script,
+        select_controller_queue,
     )
 
     campaign = Path(campaign_directory).expanduser().resolve()
     config = load_campaign_tower_vasp_config(campaign)
-    runtime = _nurion_preflight(campaign, config)
-    _register_bundle_tasks(campaign, config)
+    scheduler = scheduler_for(config)
+    runtime = prepare_tower_vasp_campaign(campaign)
     submission_path = campaign / "submission.yaml"
-    maximum_name = int(config.nurion.pbs["job_name_maximum_length"])
+    if not controller:
+        if submission_path.is_file():
+            state = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                raise ValueError("invalid Tower VASP submission state")
+            if state.get("status") == "worker_only":
+                return campaign
+            raise RuntimeError(
+                "campaign was already submitted with a controller "
+                f"(status={state.get('status')}); use resume-campaign --no-controller"
+            )
+        # resume·수동 worker 제출이 이 파일을 읽으므로 controller가 없어도 남긴다.
+        write_atomic_yaml(
+            submission_path,
+            {
+                "schema_version": 1,
+                "status": "worker_only",
+                "campaign_id": config.campaign_id,
+                "controller_queue": None,
+                "controller_job_id": None,
+            },
+            replace_existing=False,
+        )
+        return campaign
+    maximum_name = int(config.hpc.scheduler["job_name_maximum_length"])
     job_name = make_tower_vasp_job_name(
-        str(config.nurion.pbs["controller_job_name_prefix"]),
+        str(config.hpc.scheduler["controller_job_name_prefix"]),
         config.campaign_id,
         maximum_name,
     )
@@ -500,14 +636,12 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
         if state.get("status") == "submitted" and state.get("controller_job_id"):
             return campaign
         if state.get("status") == "submitting":
-            grace = int(config.nurion.controller["submission_recovery_grace_s"])
-            interval = int(config.nurion.controller["submission_recovery_polling_s"])
+            grace = int(config.hpc.controller["submission_recovery_grace_s"])
+            interval = int(config.hpc.controller["submission_recovery_polling_s"])
             deadline = time.time() + grace
             while True:
-                jobs = query_nurion_jobs(
-                    str(runtime["qstat_executable"]), user=getpass.getuser()
-                )
-                matches = [job for job in jobs if job.get("Job_Name") == job_name]
+                jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
+                matches = [job for job in jobs if job["name"] == job_name]
                 if len(matches) == 1:
                     write_atomic_yaml(
                         submission_path,
@@ -531,43 +665,36 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
                         replace_existing=True,
                     )
                     raise RuntimeError(
-                        "controller submission remains ambiguous; refusing duplicate qsub"
+                        "controller submission remains ambiguous; "
+                        "refusing duplicate submission"
                     )
                 time.sleep(interval)
+        if state.get("status") == "worker_only":
+            raise RuntimeError(
+                "worker-only campaign has no controller; "
+                "use resume-campaign to attach one"
+            )
         raise RuntimeError(
             f"Tower VASP submission is not resumable: {state.get('status')}"
         )
 
-    jobs = query_nurion_jobs(str(runtime["qstat_executable"]), user=getpass.getuser())
-    selected_queue = select_nurion_controller_queue(jobs, config)
+    jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
+    selected_queue = select_controller_queue(jobs, config)
     if selected_queue is None:
-        raise RuntimeError("no configured Nurion queue has room for the controller")
+        raise RuntimeError("no configured queue has room for the controller")
     launch_claim = campaign / "queue/submission_claim"
     launch_claim.mkdir()
     try:
         script = campaign / "launchers/controller-00001.pbs"
-        controller_resources = {
-            **dict(config.nurion.controller),
-            "walltime": str(config.nurion.controller["walltime"]),
-        }
-        write_controller_pbs_script(
+        scheduler.write_controller_script(
             script,
             job_name=job_name,
             queue_name=selected_queue,
-            account=str(config.nurion.pbs["account"]),
-            core_dump_limit_blocks=int(config.nurion.pbs["core_dump_limit_blocks"]),
-            queue=config.nurion.queues[selected_queue],
-            controller_resources=controller_resources,
-            module_loads=config.nurion.runtime["module_loads"],
-            python_executable=str(runtime["python_executable"]),
-            arcas_source_directory=runtime["arcas_source_directory"],
-            runtime_snapshot_path=runtime["runtime_snapshot_path"],
-            nurion_config_path=runtime["nurion_config_path"],
+            hpc=config.hpc,
+            runtime=runtime,
             config_root=campaign / "configs",
             campaign_directory=campaign,
-            walltime_seconds=pbs_walltime_seconds(
-                str(config.nurion.controller["walltime"])
-            ),
+            walltime_seconds=walltime_seconds(str(config.hpc.controller["walltime"])),
             automatic_restart_count=0,
         )
         write_atomic_yaml(
@@ -582,7 +709,11 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
             },
             replace_existing=False,
         )
-        job_id = submit_nurion_job(str(runtime["qsub_executable"]), script)
+        job_id = scheduler.submit(
+            runtime,
+            script,
+            submit_host=config.hpc.queues[selected_queue].get("submit_host"),
+        )
         write_atomic_yaml(
             submission_path,
             {
@@ -603,73 +734,74 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
 
 def resume_tower_vasp_campaign(
     campaign_directory: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
     *,
     expired_claim_action: Literal["retry", "fail"],
+    controller: bool = True,
 ) -> Path:
     """멈춘 campaign을 새 runtime generation으로 안전하게 재개한다.
 
     ``retry``는 만료 claim을 새 attempt로 되돌리고, ``fail``은 사용자가 포기한 인프라
     실패로 확정합니다. 기존 source/config/runtime snapshot은 수정하지 않습니다.
+
+    ``controller=False``이면 새 generation 고정과 만료 claim 회수까지만 하고 controller를
+    제출하지 않습니다. receipt의 ``controller_queue``·``controller_job_id``는 null이고
+    ``submission.yaml``의 status는 ``worker_only``가 됩니다. 이후 worker는 ``submit-worker``가
+    이 generation(``latest_resume_receipt``)으로 냅니다. worker-only campaign을 기본값
+    (controller 있음)으로 resume해 controller 운용으로 되돌릴 수도 있습니다.
     """
 
-    from arcas.workflows.tower_vasp.for_nurion.controller import (
-        _claim_dead,
+    from arcas.workflows.tower_vasp.engine.controller import (
         _native_occupied,
-        _recovery_audit,
         _submit_next_controller,
         make_tower_vasp_job_name,
-        select_nurion_controller_queue,
+        recover_expired_claims,
+        select_controller_queue,
     )
-    from arcas.workflows.tower_vasp.for_nurion.pbs import query_nurion_jobs
-    from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+    from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
     if expired_claim_action not in {"retry", "fail"}:
         raise ValueError("expired_claim_action must be 'retry' or 'fail'")
     campaign = Path(campaign_directory).expanduser().resolve()
     if not campaign.is_dir():
         raise FileNotFoundError(campaign)
-    source_config = NurionConfig.from_yaml(nurion_config_path)
+    source_config = HpcConfig.from_yaml(hpc_config_path)
     repository_root, git_identity = _verified_recovery_checkout(campaign)
     original_config = load_campaign_tower_vasp_config(
         campaign,
-        nurion_config_path=campaign / "runtime/nurion.yaml",
+        hpc_config_path=campaign / "runtime/hpc.yaml",
     )
     original_runtime = load_campaign_runtime_snapshot(
         campaign,
         runtime_snapshot_path=campaign / "provenance/runtime_snapshot.yaml",
-        nurion_config_path=campaign / "runtime/nurion.yaml",
+        hpc_config_path=campaign / "runtime/hpc.yaml",
     )
-    jobs = query_nurion_jobs(
-        str(original_runtime["qstat_executable"]),
-        user=getpass.getuser(),
-    )
-    maximum_name = int(source_config.pbs["job_name_maximum_length"])
+    scheduler = scheduler_for(original_config)
+    jobs = scheduler.query_jobs(original_runtime, user=getpass.getuser())
+    maximum_name = int(source_config.scheduler["job_name_maximum_length"])
     expected_names = {
         make_tower_vasp_job_name(
-            str(original_config.nurion.pbs[key]),
+            str(original_config.hpc.scheduler[key]),
             original_config.campaign_id,
-            int(original_config.nurion.pbs["job_name_maximum_length"]),
+            int(original_config.hpc.scheduler["job_name_maximum_length"]),
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
     }
     expected_names.update(
         make_tower_vasp_job_name(
-            str(source_config.pbs[key]),
+            str(source_config.scheduler[key]),
             original_config.campaign_id,
             maximum_name,
         )
         for key in ("controller_job_name_prefix", "worker_job_name_prefix")
     )
-    active_states = {"Q", "R", "H", "W", "T"}
     active_campaign_jobs = [
         job
         for job in jobs
-        if job.get("Job_Name") in expected_names
-        and job.get("job_state") in active_states
+        if job["name"] in expected_names and job["state"] in ACTIVE_STATES
     ]
     if active_campaign_jobs:
-        identifiers = [str(job.get("job_id")) for job in active_campaign_jobs]
+        identifiers = [str(job["job_id"]) for job in active_campaign_jobs]
         raise RuntimeError(
             "cannot resume while Tower VASP controller/worker jobs are active: "
             f"{identifiers}"
@@ -691,46 +823,43 @@ def resume_tower_vasp_campaign(
         )
         queue = TowerVaspFileQueue(
             campaign,
-            shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+            shard_count=int(config.hpc.worker["queue_state_shard_count"]),
         )
         result_repository = VaspValidationRepository.open_existing(campaign)
         native = getattr(config, "neb", None) is not None
-        recovered = queue.recover_expired(
-            lease_s=int(config.nurion.worker["lease_s"]),
-            maximum_infrastructure_retries=int(
-                config.nurion.worker["maximum_infrastructure_retries"]
-            ),
+        recovered = recover_expired_claims(
+            campaign,
+            config,
+            queue,
+            result_repository,
+            scheduler,
+            runtime,
             expired_claim_action=expired_claim_action,
-            recovery_callback=lambda record: _recovery_audit(
-                campaign, config, result_repository, record
-            ),
-            **(
-                {"job_dead": lambda record: _claim_dead(campaign, runtime, record)}
-                if native
-                else {}
-            ),
         )
         if native:
             worker_name = make_tower_vasp_job_name(
-                str(config.nurion.pbs["worker_job_name_prefix"]),
+                str(config.hpc.scheduler["worker_job_name_prefix"]),
                 config.campaign_id,
                 maximum_name,
             )
-            if _native_occupied(campaign, config, runtime, jobs, queue, worker_name):
+            if _native_occupied(campaign, scheduler, runtime, jobs, queue, worker_name):
                 raise RuntimeError(
-                    "native worker allocation or submission remains active/unknown; refusing duplicate resume"
+                    "native worker allocation or submission remains active/unknown; "
+                    "refusing duplicate resume"
                 )
-        selected_queue = select_nurion_controller_queue(jobs, config)
-        if selected_queue is None:
-            raise RuntimeError(
-                "no configured Nurion queue has room for resumed controller"
-            )
+        selected_queue = None
+        if controller:
+            selected_queue = select_controller_queue(jobs, config)
+            if selected_queue is None:
+                raise RuntimeError(
+                    "no configured queue has room for resumed controller"
+                )
         receipt_root = campaign / "provenance/resume_submissions"
         receipt_root.mkdir(parents=True, exist_ok=True)
         receipt_path = receipt_root / f"generation-{generation:04d}.yaml"
         receipt = {
             "schema_version": 1,
-            "status": "submitting",
+            "status": "submitting" if controller else "worker_only",
             "runtime_generation": generation,
             "expired_claim_action": expired_claim_action,
             "recovered_claim_count": len(recovered),
@@ -738,34 +867,42 @@ def resume_tower_vasp_campaign(
             "runtime_snapshot": Path(str(runtime["runtime_snapshot_path"]))
             .relative_to(campaign)
             .as_posix(),
-            "nurion_config": Path(str(runtime["nurion_config_path"]))
+            "hpc_config": Path(str(runtime["hpc_config_path"]))
             .relative_to(campaign)
             .as_posix(),
             "controller_queue": selected_queue,
         }
-        write_atomic_yaml(receipt_path, receipt, replace_existing=False)
-        job_id = _submit_next_controller(
-            campaign,
-            selected_queue,
-            config,
-            runtime,
-            automatic_restart_count=0,
+        # controller 모드 receipt는 기존 형식 그대로 두고, worker-only만 null을 명시한다.
+        write_atomic_yaml(
+            receipt_path,
+            receipt if controller else {**receipt, "controller_job_id": None},
+            replace_existing=False,
         )
-        completed_receipt = {
-            **receipt,
-            "status": "submitted",
-            "controller_job_id": job_id,
-        }
-        write_atomic_yaml(receipt_path, completed_receipt, replace_existing=True)
+        job_id = None
+        if controller:
+            job_id = _submit_next_controller(
+                campaign,
+                selected_queue,
+                config,
+                runtime,
+                automatic_restart_count=0,
+            )
+            completed_receipt = {
+                **receipt,
+                "status": "submitted",
+                "controller_job_id": job_id,
+            }
+            write_atomic_yaml(receipt_path, completed_receipt, replace_existing=True)
         submission_path = campaign / "submission.yaml"
         previous = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
         if not isinstance(previous, dict):
             raise ValueError("invalid Tower VASP submission state")
+        # submit-worker는 latest_resume_receipt로 이 generation의 source·YAML을 찾는다.
         write_atomic_yaml(
             submission_path,
             {
                 **previous,
-                "status": "resumed",
+                "status": "resumed" if controller else "worker_only",
                 "latest_runtime_generation": generation,
                 "controller_job_id": job_id,
                 "controller_queue": selected_queue,
@@ -781,23 +918,28 @@ def resume_tower_vasp_campaign(
 def run_tower_vasp_campaign(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
+    *,
+    controller: bool = True,
 ) -> Path:
-    """누리온에서 bundle·외부 runtime YAML·Git을 검증하고 controller를 제출한다.
+    """HPC 로그인 노드에서 bundle·외부 runtime YAML·Git을 검증하고 controller를 제출한다.
 
-    반환 시점은 비동기 PBS controller가 제출된 시점입니다. 최종 result tgz는 controller가
-    모든 task를 terminal로 확인한 뒤 별도로 생성합니다.
+    반환 시점은 비동기 controller가 제출된 시점입니다. 최종 결과 정리는 controller가 모든
+    task를 terminal로 확인한 뒤 별도로 합니다. ``controller=False``이면 task 등록까지만 하고
+    (``submit_tower_vasp_campaign`` 참고) 결과 정리(``_finalize``)도 사용자가 직접 실행합니다.
     """
 
-    source_config = NurionConfig.from_yaml(nurion_config_path)
-    campaign = extract_nurion_bundle(
+    source_config = HpcConfig.from_yaml(hpc_config_path)
+    campaign = extract_tower_vasp_bundle(
         bundle_path,
         campaign_parent_directory,
         bundle_validation=source_config.bundle_validation,
     )
     _verified_arcas_checkout(campaign)
-    _snapshot_nurion_config(campaign, source_config)
-    return submit_tower_vasp_campaign(campaign)
+    _snapshot_hpc_config(campaign, source_config)
+    if controller:
+        return submit_tower_vasp_campaign(campaign)
+    return submit_tower_vasp_campaign(campaign, controller=False)
 
 
 def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
@@ -812,7 +954,7 @@ def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> P
 
 def resume_energy_force_validation_campaign(
     campaign_directory: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
     *,
     expired_claim_action: Literal["retry", "fail"],
 ) -> Path:
@@ -820,7 +962,7 @@ def resume_energy_force_validation_campaign(
 
     return resume_tower_vasp_campaign(
         campaign_directory,
-        nurion_config_path,
+        hpc_config_path,
         expired_claim_action=expired_claim_action,
     )
 
@@ -828,20 +970,21 @@ def resume_energy_force_validation_campaign(
 def run_energy_force_validation(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
-    nurion_config_path: str | Path,
+    hpc_config_path: str | Path,
 ) -> Path:
     """기존 energy-force 호출자를 공통 Tower VASP 실행 함수로 전달한다."""
 
     return run_tower_vasp_campaign(
         bundle_path,
         campaign_parent_directory,
-        nurion_config_path,
+        hpc_config_path,
     )
 
 
 __all__ = [
     "load_campaign_runtime_snapshot",
     "load_campaign_tower_vasp_config",
+    "prepare_tower_vasp_campaign",
     "run_energy_force_validation",
     "run_tower_vasp_campaign",
     "resume_energy_force_validation_campaign",

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import warnings
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Mapping
@@ -22,6 +23,7 @@ from arcas.adsorption.anomalies import check_reaction
 from arcas.calculations.neb.execution import relax_idpp
 from arcas.calculations.neb.validation import (
     _mic_displacement,
+    endpoint_mobile_displacement,
     prepare_band,
     validate_band,
 )
@@ -51,8 +53,10 @@ from arcas.workflows.tower_vasp.bundle import (
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
+    runtime_for_queue,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -65,6 +69,10 @@ def _plain(value):
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return value
+
+
+# 구조 하나가 allocation 전체 rank를 쓰는 task. band 단계와 다른 NCORE/KPAR(single_structure)를 받는다.
+SINGLE_STRUCTURE_TASK_KINDS = frozenset({"endpoint_relaxation", "force_validation"})
 
 
 def _hash(value) -> str:
@@ -104,7 +112,7 @@ def _indices(values, n, name):
     return set(values)
 
 
-def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> Path:
+def prepare_neb(config_path, campaign_directory, *, hpc_config_path=None) -> Path:
     """승인된 source를 복사·검증하고 native task DAG와 배포 입력을 만든다.
 
     입력값/기능
@@ -118,7 +126,7 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
     미승인 source 변경, 모호한 원자 대응, lower-layer 이동은 준비 단계에서 거부합니다.
     """
     config = TowerVaspConfig.from_yaml_paths(
-        campaign_config_path=config_path, nurion_config_path=nurion_config_path
+        campaign_config_path=config_path, hpc_config_path=hpc_config_path
     )
     if config.neb is None:
         raise ValueError("prepare_neb requires native NEB campaign")
@@ -156,7 +164,7 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
     shutil.copyfile(
         config.method_registry.source_path, configs / "calculation_methods.yaml"
     )
-    shutil.copyfile(config.nurion.source_path, configs / "nurion_template.yaml")
+    shutil.copyfile(config.hpc.source_path, configs / "hpc_template.yaml")
     (root / "inputs/neb_sources").mkdir(parents=True, exist_ok=True)
     cases = []
     tasks = []
@@ -246,6 +254,22 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
             paths[state] = str(target.relative_to(root))
         mask = [i in mobile for i in range(n)]
         prepare_band(initial, final, config=config.neb.geometry(), mobility_mask=mask)
+        # FS의 흡착종이 절단 자리에서 멀리 가 있으면 밴드가 표면 이동까지 담아야 해 수렴하지 못한다
+        # (한강 v3h). 거부하지 않고 경고와 기록만 남겨 사용자가 FS 정의를 다시 보게 한다.
+        displacement = endpoint_mobile_displacement(
+            initial, final, mobility_mask=np.asarray(mask)
+        )
+        threshold = config.neb.band.endpoint_displacement_warning_A
+        moved_uid = uids[displacement["atom_index"]]
+        exceeds = threshold is not None and displacement["maximum_A"] > threshold
+        if exceeds:
+            warnings.warn(
+                f"{candidate}: IS→FS mobile displacement {displacement['maximum_A']:.2f} Å "
+                f"({moved_uid}) exceeds {threshold:.2f} Å; the band must also describe "
+                "surface migration and may not converge. Consider a local dissociated FS.",
+                UserWarning,
+                stacklevel=2,
+            )
         item = {
             "candidate_id": candidate,
             "material": material,
@@ -259,6 +283,12 @@ def prepare_neb(config_path, campaign_directory, *, nurion_config_path=None) -> 
             "mobility_mask": mask,
             "adsorbate_indices": sorted(ads),
             "surface_indices": sorted(surface),
+            "endpoint_displacement": {
+                "maximum_A": displacement["maximum_A"],
+                "atom_uid": moved_uid,
+                "warning_threshold_A": threshold,
+                "exceeds_threshold": exceeds,
+            },
             "geometry_identity": _hash(
                 {
                     "uids": uids,
@@ -439,7 +469,7 @@ def register_neb(campaign, config):
     """기존 queue에 한 번 고정한 native DAG를 멱등 등록한다."""
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
-        campaign, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        campaign, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     references = []
     names = set(TowerVaspTaskReference.__dataclass_fields__)
@@ -468,51 +498,78 @@ def neb_symbols(campaign):
     )
 
 
-def check_capabilities(campaign, config, vasp_binaries):
-    """실행하지 않고 binary hash와 실제 VTST probe 증거를 교차 검증한다.
+def _manifest_binaries_by_queue(document, queue_names):
+    """capability manifest(schema 1·2)를 queue 이름 → variant → record 모양으로 읽는다.
+
+    schema 1(``binaries``)은 누리온처럼 모든 queue가 같은 실행파일을 쓰는 site의 manifest이며
+    enabled queue 전부에 같은 record를 적용한다. schema 2(``binaries_by_queue``)는 queue마다
+    다른 아키텍처의 실행파일(한강 CPU/GPU)을 따로 증명한다.
+    """
+    schema = document.get("schema_version")
+    if schema == 1 and isinstance(document.get("binaries"), dict):
+        return {name: document["binaries"] for name in queue_names}
+    if schema == 2 and isinstance(document.get("binaries_by_queue"), dict):
+        return {
+            str(name): values for name, values in document["binaries_by_queue"].items()
+        }
+    raise ValueError("invalid VTST capability manifest")
+
+
+def check_capabilities(campaign, config, vasp_binaries_by_queue):
+    """실행하지 않고 queue별 binary hash와 실제 VTST probe 증거를 교차 검증한다.
+
+    입력값
+    ------
+    vasp_binaries_by_queue
+        preflight가 해석한 ``{queue_name: {variant: {"path", "sha256"}}}``.
 
     주의
     ----
     사용자/site가 만든 capability_manifest가 없으면 제출을 막습니다. 파일명만으로 VTST를 추정하지 않습니다.
     """
-    value = config.nurion.neb["capability_manifest"]
+    value = config.hpc.neb["capability_manifest"]
     if value is None:
         raise ValueError("verified VTST capability_manifest is required")
     path = Path(str(value)).expanduser()
     if not path.is_absolute():
-        path = (config.nurion.source_path.parent / path).resolve()
+        path = (config.hpc.source_path.parent / path).resolve()
     document = load_yaml_mapping(path)
-    if document.get("schema_version") != 1 or not isinstance(
-        document.get("binaries"), dict
-    ):
-        raise ValueError("invalid VTST capability manifest")
-    for variant, actual in vasp_binaries.items():
-        record = document["binaries"].get(variant)
-        if (
-            not isinstance(record, dict)
-            or record.get("path") != actual["path"]
-            or record.get("sha256") != actual["sha256"]
-        ):
-            raise ValueError("VTST capability binary identity mismatch")
-        if (
-            record.get("vtst_verified") is not True
-            or record.get("ordinary_verified") is not True
-            or record.get("climbing_verified") is not True
-        ):
-            raise ValueError("ordinary and climbing VTST probes must be verified")
-        proofs = record.get("evidence_files")
-        if not isinstance(proofs, list) or not proofs:
-            raise ValueError("native capability requires hashed probe output evidence")
-        for proof in proofs:
-            source = Path(str(proof["path"]))
-            if not source.is_absolute():
-                source = (path.parent / source).resolve()
-            if file_sha256(source) != proof["sha256"]:
-                raise ValueError("VTST probe evidence changed")
+    by_queue = _manifest_binaries_by_queue(document, tuple(vasp_binaries_by_queue))
+    verified_by_queue = {}
+    for queue_name, vasp_binaries in vasp_binaries_by_queue.items():
+        records = by_queue.get(queue_name)
+        if not isinstance(records, dict):
+            raise ValueError(f"VTST capability manifest lacks queue {queue_name!r}")
+        for variant, actual in vasp_binaries.items():
+            record = records.get(variant)
+            if (
+                not isinstance(record, dict)
+                or record.get("path") != actual["path"]
+                or record.get("sha256") != actual["sha256"]
+            ):
+                raise ValueError("VTST capability binary identity mismatch")
+            if (
+                record.get("vtst_verified") is not True
+                or record.get("ordinary_verified") is not True
+                or record.get("climbing_verified") is not True
+            ):
+                raise ValueError("ordinary and climbing VTST probes must be verified")
+            proofs = record.get("evidence_files")
+            if not isinstance(proofs, list) or not proofs:
+                raise ValueError(
+                    "native capability requires hashed probe output evidence"
+                )
+            for proof in proofs:
+                source = Path(str(proof["path"]))
+                if not source.is_absolute():
+                    source = (path.parent / source).resolve()
+                if file_sha256(source) != proof["sha256"]:
+                    raise ValueError("VTST probe evidence changed")
+        verified_by_queue[queue_name] = records
     output = {
-        "schema_version": 1,
+        "schema_version": 2,
         "manifest_sha256": file_sha256(path),
-        "binaries": document["binaries"],
+        "binaries_by_queue": verified_by_queue,
     }
     target = Path(campaign) / "provenance/neb_capabilities.yaml"
     if target.exists():
@@ -586,7 +643,15 @@ def _canonical(result, order):
 
 
 def _native_frame(frame, case, reference, config):
-    """주기적으로 같은 고정층 출력만 복원하고 native 원문과 mobile 경로는 보존한다."""
+    """native 출력 좌표를 기준 구조의 주기 표현으로 되돌린다.
+
+    고정 원자는 기준 좌표로 복원하고(출력 정밀도 안에서만), mobile 원자는 기준 좌표에
+    대한 최소 이미지(MIC) 변위만 남긴다. VASP는 CONTCAR/OUTCAR를 쓸 때 원자를 [0,1)로
+    wrap하므로, 이를 그대로 두면 IS와 FS에서 다르게 wrap된 표면 원자가 band 보간 때 셀을
+    가로질러 이동한다(한강 Cu/Au 2026-11-03). MIC 변위가
+    ``native_unwrap_maximum_displacement_A``를 넘으면 unwrap이 모호하므로 거부한다.
+    원문 좌표는 ``native_positions``에 그대로 남긴다.
+    """
     raw = np.asarray(
         frame.native_positions
         if frame.native_positions is not None
@@ -629,6 +694,24 @@ def _native_frame(frame, case, reference, config):
         )
     positions = raw.copy()
     positions[fixed] = reference.positions[fixed]
+    limit = float(config.neb.band.native_unwrap_maximum_displacement_A)
+    periodic_lengths = reference.cell.lengths()[np.asarray(reference.pbc, dtype=bool)]
+    if periodic_lengths.size and limit >= 0.5 * float(periodic_lengths.min()):
+        raise ValueError(
+            "native_unwrap_maximum_displacement_A must be below half the shortest "
+            "periodic cell vector for an unambiguous minimum image"
+        )
+    mobile_delta = _mic_displacement(
+        raw[mask],
+        reference.positions[mask],
+        cell=reference.cell.array,
+        pbc=reference.pbc,
+    )
+    if mobile_delta.size and np.linalg.norm(mobile_delta, axis=1).max() > limit:
+        raise ValueError(
+            "native output moved a mobile atom beyond native_unwrap_maximum_displacement_A"
+        )
+    positions[mask] = reference.positions[mask] + mobile_delta
     return replace(
         frame,
         positions=tuple(map(tuple, positions)),
@@ -636,22 +719,36 @@ def _native_frame(frame, case, reference, config):
     )
 
 
-def _native_result(result, case, reference, config):
-    """이동 원자의 실제 평가를 유지하면서 전체 band의 고정 좌표에 같은 복원 정책을 적용한다."""
+def _native_result(result, case, references, config):
+    """이미지별 입력 구조에서 출발해, ionic step 순서대로 직전 복원 좌표를 기준으로 unwrap한다.
+
+    band 이미지는 반응 경로를 따라 서로 수 Å 떨어져 있어(OOH 절단에서 O는 IS 대비 3–4 Å
+    이동) IS 하나를 기준으로 삼으면 정상 출력도 ``native_unwrap_maximum_displacement_A``를
+    넘는다(한강 Pd ordinary 2026-11-04). 이미지마다 자기 입력 구조를 첫 기준으로 쓰고 step마다
+    직전 step의 복원 좌표로 기준을 옮기면 비교 대상은 한 ionic step의 이동뿐이므로 한도가
+    충분하고, wrap 분기는 입력 이미지에서 끊기지 않고 이어진다. 고정 원자 복원과 E/F 보존은
+    ``_native_frame``과 같다.
+    """
+
+    first = result.frames[0] if result.frames else result.frame
+    if len(references) != len(first.images):
+        raise ValueError("native reference count differs from band image count")
+    current = [atoms.copy() for atoms in references]
 
     def normalize(frame):
-        return replace(
-            frame,
-            images=tuple(
-                _native_frame(image, case, reference, config) for image in frame.images
-            ),
-        )
+        images = []
+        for index, image in enumerate(frame.images):
+            restored = _native_frame(image, case, current[index], config)
+            current[index].set_positions(
+                np.asarray(restored.positions, dtype=float), apply_constraint=False
+            )
+            images.append(restored)
+        return replace(frame, images=tuple(images))
 
-    return replace(
-        result,
-        frame=normalize(result.frame),
-        frames=tuple(normalize(frame) for frame in result.frames),
+    frames = tuple(
+        normalize(frame) for frame in sorted(result.frames, key=lambda row: row.step)
     )
+    return replace(result, frame=normalize(result.frame), frames=frames)
 
 
 def _atoms(case, frame, reference):
@@ -972,6 +1069,9 @@ def _run_task(
             "printed_positions_field": "native_positions",
             "raw_source": "OUTCAR linked by frame.outcar_sha256",
             "native_output_position_tolerance_A": band.native_output_position_tolerance_A,
+            "native_unwrap_maximum_displacement_A": (
+                band.native_unwrap_maximum_displacement_A
+            ),
             "strict_fixed_position_tolerance_A": band.fixed_tolerance_A,
             "mobile_positions": "unchanged",
         },
@@ -1059,7 +1159,12 @@ def _run_task(
             validate=lambda r: repository.read(r["commit_id"]),
         )
         return
-    resources = dict(config.nurion.neb["resources"])
+    resources = dict(
+        config.hpc.neb_resources(
+            str(execution["queue_name"]),
+            single_structure=reference.task_kind in SINGLE_STRUCTURE_TASK_KINDS,
+        )
+    )
     mpi_ranks = int(execution["mpi_ranks"])
     if reference.task_kind == "endpoint_relaxation":
         source = initial if stage == "endpoint_initial" else final
@@ -1208,13 +1313,13 @@ def _run_task(
                 seen.add(frame.step)
 
         variant = "gamma" if record.is_gamma_only else "standard"
-        timeout = float(config.nurion.worker["task_timeout_s"])
+        timeout = float(config.hpc.worker["task_timeout_s"])
         if deadline is not None:
             timeout = min(
                 timeout,
                 deadline
                 - time.time()
-                - float(config.nurion.worker["worker_walltime_reserve_s"]),
+                - float(config.hpc.worker["worker_walltime_reserve_s"]),
             )
         if timeout <= 0:
             raise TimeoutError("worker deadline reserve reached before launch")
@@ -1222,20 +1327,17 @@ def _run_task(
             vasp_command(runtime, mpi_ranks, variant),
             work,
             timeout_s=timeout,
-            poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
-            termination_grace_s=float(
-                config.nurion.worker["process_termination_grace_s"]
-            ),
+            poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
+            termination_grace_s=float(config.hpc.worker["process_termination_grace_s"]),
             stdout_maximum_bytes=int(
-                config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                config.hpc.artifacts["maximum_retained_stdout_bytes"]
             ),
-            stdout_head_bytes=int(
-                config.nurion.artifacts["retained_stdout_head_bytes"]
-            ),
-            stdout_tail_bytes=int(
-                config.nurion.artifacts["retained_stdout_tail_bytes"]
-            ),
+            stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
+            stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
             progress_callback=observe_endpoint,
+            progress_stall_timeout_s=float(
+                config.hpc.worker["progress_stall_timeout_s"]
+            ),
         )
         observe_endpoint(terminal=True)
         if process.return_code != 0:
@@ -1333,7 +1435,7 @@ def _run_task(
         result = _stage_result(parent["snapshot"])
         index = result.climber_index
         if index is None or not 0 < index < len(images) - 1:
-            raise ValueError("CI parent has no internal native climber")
+            raise ValueError("CI parent has no internal climber")
         matched = {}
         if parent["snapshot"]["check"]["needs_force_validation"]:
             record = write_endpoint(
@@ -1355,13 +1457,13 @@ def _run_task(
             ):
                 raise ValueError("matched static physics differs from CI")
             variant = "gamma" if record.is_gamma_only else "standard"
-            timeout = float(config.nurion.worker["task_timeout_s"])
+            timeout = float(config.hpc.worker["task_timeout_s"])
             if deadline is not None:
                 timeout = min(
                     timeout,
                     deadline
                     - time.time()
-                    - float(config.nurion.worker["worker_walltime_reserve_s"]),
+                    - float(config.hpc.worker["worker_walltime_reserve_s"]),
                 )
             if timeout <= 0:
                 raise TimeoutError(
@@ -1371,22 +1473,23 @@ def _run_task(
                 vasp_command(runtime, mpi_ranks, variant),
                 work,
                 timeout_s=timeout,
-                poll_interval_s=float(
-                    config.nurion.worker["process_polling_interval_s"]
-                ),
+                poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
                 termination_grace_s=float(
-                    config.nurion.worker["process_termination_grace_s"]
+                    config.hpc.worker["process_termination_grace_s"]
                 ),
                 stdout_maximum_bytes=int(
-                    config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                    config.hpc.artifacts["maximum_retained_stdout_bytes"]
                 ),
                 stdout_head_bytes=int(
-                    config.nurion.artifacts["retained_stdout_head_bytes"]
+                    config.hpc.artifacts["retained_stdout_head_bytes"]
                 ),
                 stdout_tail_bytes=int(
-                    config.nurion.artifacts["retained_stdout_tail_bytes"]
+                    config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=lambda: queue.heartbeat(reference, worker_id),
+                progress_stall_timeout_s=float(
+                    config.hpc.worker["progress_stall_timeout_s"]
+                ),
             )
             if process.return_code != 0:
                 raise RuntimeError("matched force evaluation failed")
@@ -1511,8 +1614,8 @@ def _run_task(
         raise ValueError("warm-start stage protocol changed")
     variant = "gamma" if inputs.record.is_gamma_only else "standard"
     capability = load_yaml_mapping(root / "provenance/neb_capabilities.yaml")[
-        "binaries"
-    ][variant]
+        "binaries_by_queue"
+    ][str(runtime["queue_name"])][variant]
     force_source = "raw" if capability.get("raw_force_verified") is True else "unknown"
     endpoint_sorted = tuple(
         _sorted(frame, inputs.record.poscar_to_arcas_atom_index)
@@ -1532,13 +1635,14 @@ def _run_task(
                 endpoint_refs=endpoint_refs,
                 force_source=force_source,
                 max_steps=inputs.remaining_steps,
+                stage=stage,
             )
         except (FileNotFoundError, ValueError):
             return None
         value = _native_result(
             _canonical(value, inputs.record.poscar_to_arcas_atom_index),
             case,
-            initial,
+            images,  # 이미지별 입력 구조(native/XX/POSCAR에 쓴 band)
             config,
         )
         fresh = [frame for frame in value.frames if frame.step not in seen]
@@ -1628,13 +1732,13 @@ def _run_task(
         )
         return value
 
-    timeout = float(config.nurion.worker["task_timeout_s"])
+    timeout = float(config.hpc.worker["task_timeout_s"])
     if deadline is not None:
         timeout = min(
             timeout,
             deadline
             - time.time()
-            - float(config.nurion.worker["worker_walltime_reserve_s"]),
+            - float(config.hpc.worker["worker_walltime_reserve_s"]),
         )
     if timeout <= 0:
         raise TimeoutError("worker deadline reserve reached before launch")
@@ -1642,14 +1746,13 @@ def _run_task(
         vasp_command(runtime, mpi_ranks, variant),
         native,
         timeout_s=timeout,
-        poll_interval_s=float(config.nurion.worker["process_polling_interval_s"]),
-        termination_grace_s=float(config.nurion.worker["process_termination_grace_s"]),
-        stdout_maximum_bytes=int(
-            config.nurion.artifacts["maximum_retained_stdout_bytes"]
-        ),
-        stdout_head_bytes=int(config.nurion.artifacts["retained_stdout_head_bytes"]),
-        stdout_tail_bytes=int(config.nurion.artifacts["retained_stdout_tail_bytes"]),
+        poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
+        termination_grace_s=float(config.hpc.worker["process_termination_grace_s"]),
+        stdout_maximum_bytes=int(config.hpc.artifacts["maximum_retained_stdout_bytes"]),
+        stdout_head_bytes=int(config.hpc.artifacts["retained_stdout_head_bytes"]),
+        stdout_tail_bytes=int(config.hpc.artifacts["retained_stdout_tail_bytes"]),
         progress_callback=observe,
+        progress_stall_timeout_s=float(config.hpc.worker["progress_stall_timeout_s"]),
     )
     if process.return_code != 0:
         raise RuntimeError(f"native band exit code {process.return_code}")
@@ -1736,7 +1839,7 @@ def run_neb_worker(
     worker_deadline_epoch_s=None,
     cleanup_check=None,
 ):
-    """기존 PBS worker allocation 안에서 native DAG의 ready task만 실행한다.
+    """기존 scheduler worker allocation 안에서 native DAG의 ready task만 실행한다.
 
     입력값/기능
     -----------
@@ -1749,7 +1852,10 @@ def run_neb_worker(
     if config.neb is None:
         raise ValueError("native NEB configuration required")
     verify_arcas_source_snapshot(root / "provenance/arcas_source")
-    runtime = load_campaign_runtime_snapshot(root)
+    queue_name = (execution_provenance or {}).get("queue_name") or os.environ.get(
+        "ARCAS_TOWER_VASP_QUEUE_NAME"
+    )
+    runtime = runtime_for_queue(load_campaign_runtime_snapshot(root), queue_name)
     capability = root / "provenance/neb_capabilities.yaml"
     if not capability.is_file():
         raise ValueError(
@@ -1760,41 +1866,47 @@ def run_neb_worker(
         "neb_capabilities_sha256"
     ] != file_sha256(capability):
         raise ValueError("worker capability proof differs from runtime pin")
+    queue_proofs = verified.get("binaries_by_queue", {}).get(queue_name, {})
     for variant, record in runtime["vasp_binaries"].items():
-        proof = verified["binaries"].get(variant, {})
+        proof = queue_proofs.get(variant, {})
         if (
             proof.get("sha256") != record["sha256"]
             or proof.get("path") != record["path"]
         ):
             raise ValueError("worker binary differs from native capability proof")
     potcar = load_yaml_mapping(root / "provenance/potcar_snapshot.yaml")
+    scheduler = scheduler_for(config)
     execution = dict(execution_provenance or {})
     if not execution:
-        job = os.environ.get("PBS_JOBID")
+        job = scheduler.current_job_id()
         if not job:
-            raise RuntimeError("native worker requires a PBS allocation")
+            raise RuntimeError("native worker requires a scheduler allocation")
         execution = {
-            "pbs_job_id": job,
+            "scheduler_job_id": job,
+            "queue_name": queue_name,
             "mpi_ranks": int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"]),
         }
     if (
-        not execution.get("pbs_job_id")
+        not execution.get("scheduler_job_id")
+        or not execution.get("queue_name")
         or not isinstance(execution.get("mpi_ranks"), int)
         or execution["mpi_ranks"] < 1
     ):
-        raise ValueError("worker requires PBS identity and MPI rank provenance")
+        raise ValueError(
+            "worker requires scheduler identity, queue name and MPI rank provenance"
+        )
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     repository = BandRepository(root)
     counts = {"completed": 0, "failed": 0, "cleanup_unproven": 0}
     import time
 
-    for _ in range(int(config.nurion.worker["maximum_tasks_per_worker"])):
+    for _ in range(int(config.hpc.worker["maximum_tasks_per_worker"])):
         if (
             worker_deadline_epoch_s is not None
             and worker_deadline_epoch_s - time.time()
-            < float(config.nurion.worker["minimum_remaining_walltime_s"])
+            < float(config.hpc.worker["minimum_remaining_walltime_s"])
         ):
             break
         reference = queue.claim(worker_id, execution_provenance=execution)
@@ -1835,7 +1947,7 @@ def run_neb_worker(
                     "attempt_id": reference.attempt_id,
                     "exception": type(exc).__name__,
                     "message": str(exc),
-                    "pbs_job_id": execution["pbs_job_id"],
+                    "scheduler_job_id": execution["scheduler_job_id"],
                     "failure_category": "infrastructure"
                     if isinstance(exc, TimeoutError)
                     else "calculation",
@@ -1856,15 +1968,25 @@ def run_neb_worker(
                 known = repository.budget(
                     reference.band_id, reference.stage_id, maximum=maximum
                 )["attempts"].get(reference.attempt_id)
-                consumed = (
-                    known["consumed"]
-                    if run_state["returned"]
-                    and run_state["return_code"] == 0
-                    and known is not None
-                    else None
-                    if run_state["launched"]
-                    else 0
+                terminated_by_worker = run_state["launched"] and isinstance(
+                    exc, TimeoutError
                 )
+                if run_state["returned"] and run_state["return_code"] == 0:
+                    consumed = known["consumed"] if known is not None else None
+                elif terminated_by_worker:
+                    # runner가 process group을 끝낸 뒤 올린 TimeoutError(정체·시간 초과)라
+                    # 더 이상 step이 쓰이지 않는다. observer가 polling마다 기록한 누적 step을
+                    # 확정값으로 쓴다(마지막 polling 뒤 완결된 step 최대 1개는 lease 복구의
+                    # 정확한 재계산이 올릴 수 있다). unknown으로 두면 재시도가 영구히 막힌다.
+                    consumed = (
+                        known["consumed"]
+                        if known is not None and known["consumed"] is not None
+                        else 0
+                    )
+                elif run_state["launched"]:
+                    consumed = None
+                else:
+                    consumed = 0
                 repository.charge(
                     reference.band_id,
                     reference.stage_id,
@@ -1872,14 +1994,21 @@ def run_neb_worker(
                     maximum=maximum,
                     consumed=consumed,
                     reason="native_attempt_interrupted_or_failed",
-                    evidence={"exception": type(exc).__name__},
+                    evidence={
+                        "exception": type(exc).__name__,
+                        **(
+                            {"consumption_source": "observed_native_steps"}
+                            if terminated_by_worker
+                            else {}
+                        ),
+                    },
                 )
             proof = cleanup_check(execution) if cleanup_check is not None else None
             verified_cleanup = (
                 isinstance(proof, Mapping)
-                and proof.get("pbs_job_id") == execution["pbs_job_id"]
+                and proof.get("scheduler_job_id") == execution["scheduler_job_id"]
                 and proof.get("ranks_gone") is True
-                and proof.get("scope") == "pbs_allocation"
+                and proof.get("scope") == scheduler.mpi_cleanup_scope()
             )
             safe_prelaunch = not run_state["launched"]
             completed_process = run_state["returned"] and run_state["return_code"] == 0
@@ -1887,7 +2016,7 @@ def run_neb_worker(
                 path = (
                     root
                     / "provenance/mpi_cleanup"
-                    / (text_sha256(execution["pbs_job_id"]) + ".yaml")
+                    / (text_sha256(execution["scheduler_job_id"]) + ".yaml")
                 )
                 path.parent.mkdir(parents=True, exist_ok=True)
                 write_atomic_yaml(path, dict(proof), replace_existing=path.exists())
@@ -1901,10 +2030,10 @@ def run_neb_worker(
                     if infrastructure
                     else "calculation",
                     maximum_calculation_attempts=int(
-                        config.nurion.neb["maximum_calculation_attempts"]
+                        config.hpc.neb["maximum_calculation_attempts"]
                     ),
                     maximum_infrastructure_retries=int(
-                        config.nurion.neb["maximum_infrastructure_retries"]
+                        config.hpc.neb["maximum_infrastructure_retries"]
                     ),
                     reason=str(exc),
                 )
@@ -2015,7 +2144,7 @@ def finalize_neb(campaign):
     config = load_campaign_tower_vasp_config(root)
     repository = BandRepository(root)
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     tasks = VaspValidationRepository.open_existing(root).read_tasks().to_pylist()
     states = {task["task_id"]: queue.task_state(task["task_id"]) for task in tasks}
@@ -2177,7 +2306,7 @@ def collect_neb(campaign):
     root = Path(campaign).expanduser().resolve()
     config = load_campaign_tower_vasp_config(root)
     queue = TowerVaspFileQueue(
-        root, shard_count=int(config.nurion.worker["queue_state_shard_count"])
+        root, shard_count=int(config.hpc.worker["queue_state_shard_count"])
     )
     repository = BandRepository(root)
     for case in _cases(root):

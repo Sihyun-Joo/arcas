@@ -57,8 +57,15 @@ validation:
   matched_energy_tolerance_eV: 1.0e-4
   # OUTCAR TOTAL-FORCE 좌표 출력(소수점 5자리)의 반올림을 수용합니다.
   native_output_position_tolerance_A: 1.0e-5
+  # native 출력(wrap된 CONTCAR/OUTCAR 좌표)을 기준 구조 기준 최소 이미지로 되돌릴 때 허용하는
+  # mobile 원자 최대 변위. 반셀보다 작아야 하며, 그보다 크게 움직인 출력은 모호하므로 거부한다.
+  native_unwrap_maximum_displacement_A: 3.0
   minimum_pair_distance_fraction_of_covalent_sum: 0.50
   maximum_adjacent_mobile_displacement_A: 2.0
+  # IS→FS에서 mobile 원자 하나가 이만큼(MIC) 넘게 움직이면 prepare 단계에서 경고하고 neb_cases.yaml에
+  # 기록한다(거부하지 않음). 그런 FS는 결합 절단뿐 아니라 표면 이동까지 한 밴드에 담아야 해서 ordinary NEB가
+  # 수렴하지 못했다(한강 v3h Ag·Cd·Pd·Cu, 2026-11-08: OH가 2.4–4.7 Å 이동. 수렴한 Au는 1.9 Å).
+  maximum_endpoint_mobile_displacement_A: 2.5
   energy_order_tolerance_eV: 1.0e-5
   duplicate_tolerance_A: null
   periodic_branch_tolerance_A: null

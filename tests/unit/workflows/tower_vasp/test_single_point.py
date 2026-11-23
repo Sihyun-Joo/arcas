@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from ase import Atoms
 import pyarrow as pa
 import pytest
+from ase import Atoms
 
+import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import (
@@ -12,9 +13,9 @@ from arcas.storage.vasp_validation_repository import (
     VaspValidationRepository,
 )
 from arcas.structures import AtomicStructure
-from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
+from arcas.workflows.tower_vasp.bundle import extract_tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -23,7 +24,6 @@ from arcas.workflows.tower_vasp.single_point import (
     create_tower_vasp_single_point_bundle,
     finalize_tower_vasp_single_point_campaign,
 )
-import arcas.workflows.tower_vasp.single_point as single_point_module
 
 
 @pytest.mark.parametrize(
@@ -135,7 +135,7 @@ def test_generic_bundle_consumes_structures_once_and_preserves_context(
     )
     destination = tmp_path / "extracted"
     destination.mkdir()
-    campaign = extract_nurion_bundle(bundle, destination)
+    campaign = extract_tower_vasp_bundle(bundle, destination)
     repository = VaspValidationRepository.open_existing(campaign)
 
     prepared = repository.read_prepared_structures().to_pylist()
@@ -244,11 +244,11 @@ def test_generic_finalize_collects_success_and_failure_idempotently(
     )
     extracted = tmp_path / "extracted"
     extracted.mkdir()
-    campaign = extract_nurion_bundle(bundle, extracted)
+    campaign = extract_tower_vasp_bundle(bundle, extracted)
     repository = VaspValidationRepository.open_existing(campaign)
     config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=campaign / "configs/campaign.yaml",
-        nurion_config_path=campaign / "configs/nurion_template.yaml",
+        hpc_config_path=campaign / "configs/hpc_template.yaml",
         vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
         method_registry_path=campaign / "configs/calculation_methods.yaml",
     )
@@ -270,7 +270,7 @@ def test_generic_finalize_collects_success_and_failure_idempotently(
     ]
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     queue.register(references)
 

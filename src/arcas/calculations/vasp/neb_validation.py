@@ -158,6 +158,7 @@ def check_band(
             np.abs(energies - energies.max()) <= config.energy_tie_eV
         ).tolist()
     )
+    # VTST가 endpoint 에너지 없이 고른 내부 이미지도 전체 밴드의 최고점이어야 한다.
     if stage == "climbing" and (
         result.climber_index is None
         or result.climber_index not in peak

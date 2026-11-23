@@ -195,6 +195,37 @@ def _apply_constraints(atoms: Atoms, mask: np.ndarray) -> None:
     atoms.set_constraint(FixAtoms(mask=~mask))
 
 
+def endpoint_mobile_displacement(
+    initial: Atoms, final: Atoms, *, mobility_mask
+) -> dict[str, Any]:
+    """입력값: 같은 원자 순서의 IS/FS와 boolean mobility_mask.
+
+    기능: mobile 원자별 IS→FS 변위(최소 이미지)를 재고 가장 많이 움직인 원자를 돌려준다.
+    왜: FS에서 흡착종이 결합 절단 자리를 떠나 멀리 이동해 있으면 NEB 밴드가 절단과 표면 이동을
+        함께 담아야 하므로 수렴 가능성이 크게 떨어진다. 준비 단계에서 그 신호를 숫자로 남긴다.
+    반환값: {"maximum_A": 최대 변위, "atom_index": 그 원자 index, "per_atom_A": mobile 원자별 변위}.
+    오류: 원자 수가 다르거나 mask가 boolean (natoms,)가 아니면 ValueError.
+    주의: 거부 판단은 하지 않는다. 문턱값 비교와 경고는 호출자(workflow)가 설정으로 정한다.
+    """
+    n = len(initial)
+    if len(final) != n:
+        raise ValueError("IS and FS must contain the same number of atoms")
+    mask = np.asarray(mobility_mask)
+    if mask.dtype != bool or mask.shape != (n,):
+        raise ValueError("mobility_mask must be boolean (natoms,)")
+    delta = _mic_displacement(
+        final.positions, initial.positions, cell=initial.cell.array, pbc=initial.pbc
+    )
+    norms = np.linalg.norm(delta, axis=1)
+    norms[~mask] = 0.0
+    index = int(np.argmax(norms))
+    return {
+        "maximum_A": float(norms[index]),
+        "atom_index": index,
+        "per_atom_A": {int(i): float(norms[i]) for i in np.flatnonzero(mask)},
+    }
+
+
 def prepare_band(
     initial: Atoms,
     final: Atoms,

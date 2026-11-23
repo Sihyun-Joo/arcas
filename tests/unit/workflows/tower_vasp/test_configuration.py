@@ -31,13 +31,18 @@ def test_root_config_loads_once_as_nested_immutable_contract() -> None:
     assert config.energy_force.source_pbc == (True, True, False)
     assert config.energy_force.comparison_pbc == (True, True, True)
     assert config.vasp_protocol.method_id == "oc20-d3"
-    assert config.nurion.queues["normal"]["select"] == 2
-    assert config.nurion.controller["walltime"] == "12:00:00"
-    assert config.nurion.worker["task_timeout_s"] == 21600
-    assert config.nurion.worker["maximum_calculation_attempts"] == 3
-    assert config.nurion.worker["maximum_infrastructure_retries"] == 5
+    assert config.hpc.queues["normal"]["nodes"] == 2
+    assert config.hpc.site == "nurion" and config.hpc.kind == "pbs"
+    assert tuple(config.hpc.queue_runtime("normal")["shell_prelude"]) == (
+        "module load intel/19.1.2",
+        "module load impi/19.1.2",
+    )
+    assert config.hpc.controller["walltime"] == "12:00:00"
+    assert config.hpc.worker["task_timeout_s"] == 21600
+    assert config.hpc.worker["maximum_calculation_attempts"] == 3
+    assert config.hpc.worker["maximum_infrastructure_retries"] == 5
     with pytest.raises(TypeError):
-        config.nurion.queues["normal"]["select"] = 1  # type: ignore[index]
+        config.hpc.queues["normal"]["nodes"] = 1  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
         config.energy_force.base_seed = 1  # type: ignore[misc]
 
@@ -67,13 +72,14 @@ def test_config_snapshots_are_plain_independent_copies() -> None:
     """manifest용 dictionary를 바꿔도 실행 중 root config는 바뀌지 않는다."""
 
     config = TowerVaspConfig.from_yaml_paths()
-    snapshot = config.nurion.to_dict()
-    assert snapshot["schema_version"] == 5
+    snapshot = config.hpc.to_dict()
+    assert snapshot["schema_version"] == 8
+    assert snapshot["site"] == "nurion"
     assert "stdout_tail_lines" not in snapshot["artifacts"]
     assert "keep_failed_work_directory" not in snapshot["artifacts"]
-    snapshot["queues"]["normal"]["select"] = 99
+    snapshot["queues"]["normal"]["nodes"] = 99
 
-    assert config.nurion.queues["normal"]["select"] == 2
+    assert config.hpc.queues["normal"]["nodes"] == 2
 
 
 def test_generic_campaign_config_loads_without_energy_force(tmp_path) -> None:
@@ -509,31 +515,33 @@ def test_structure_db_source_rejects_mixed_or_wrong_declarations(tmp_path) -> No
         EnergyForceValidationConfig.from_yaml(path)
 
 
-def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(
+def test_hpc_config_requires_schema_8_with_both_vasp_binary_variables(
     tmp_path,
 ) -> None:
-    """Nurion schema 5는 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
+    """HPC schema 8은 queue runtime에 standard/gamma 환경변수 둘 다를 요구하고 옛 schema를 거부한다."""
 
     import yaml
 
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     config = TowerVaspConfig.from_yaml_paths()
-    assert dict(config.nurion.runtime["vasp_binary_environment_variables"]) == {
+    assert dict(
+        config.hpc.queue_runtime("normal")["vasp_binary_environment_variables"]
+    ) == {
         "standard": "VASP_BIN",
         "gamma": "VASP_GAM_BIN",
     }
-    assert config.nurion.to_dict()["schema_version"] == 5
+    assert config.hpc.to_dict()["schema_version"] == 8
 
     def variant(mutate):
-        document = yaml.safe_load(config.nurion.source_path.read_text(encoding="utf-8"))
+        document = yaml.safe_load(config.hpc.source_path.read_text(encoding="utf-8"))
         mutate(document)
         path = tmp_path / "nurion.yaml"
         write_atomic_yaml(path, document, replace_existing=True)
         return path
 
     def downgrade(document):
-        document["schema_version"] = 4
+        document["schema_version"] = 7
 
     def drop_gamma(document):
         del document["runtime"]["vasp_binary_environment_variables"]["gamma"]
@@ -542,11 +550,59 @@ def test_nurion_config_requires_schema_5_with_both_vasp_binary_variables(
         document["runtime"]["vasp_binary_environment_variables"]["gamma"] = "VASP_BIN"
 
     with pytest.raises(ValueError, match="schema_version"):
-        NurionConfig.from_yaml(variant(downgrade))
+        HpcConfig.from_yaml(variant(downgrade))
     with pytest.raises(ValueError, match="vasp_binary_environment_variables"):
-        NurionConfig.from_yaml(variant(drop_gamma))
+        HpcConfig.from_yaml(variant(drop_gamma))
     with pytest.raises(ValueError, match="distinct"):
-        NurionConfig.from_yaml(variant(same_names))
+        HpcConfig.from_yaml(variant(same_names))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error", "match"),
+    [
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=10),
+            ValueError,
+            "stall",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=21600),
+            ValueError,
+            "stall",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=0),
+            ValueError,
+            "positive",
+        ),
+        (
+            lambda worker: worker.update(progress_stall_timeout_s=1800.0),
+            TypeError,
+            "integers",
+        ),
+        (lambda worker: worker.pop("progress_stall_timeout_s"), TypeError, "integers"),
+    ],
+)
+def test_hpc_worker_progress_stall_timeout_relations(
+    tmp_path, mutate, error, match
+) -> None:
+    """정체 감지 시간은 polling보다 길고 task_timeout보다 짧은 정수여야 하며 빠질 수 없다."""
+
+    import yaml
+
+    from arcas.config.loader import default_config_path
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
+
+    source = default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    assert document["worker"]["process_polling_interval_s"] == 10
+    assert document["worker"]["task_timeout_s"] == 21600
+    assert HpcConfig.from_yaml(source).worker["progress_stall_timeout_s"] == 1800
+    mutate(document["worker"])
+    path = tmp_path / "nurion_neb.yaml"
+    write_atomic_yaml(path, document, replace_existing=True)
+    with pytest.raises(error, match=match):
+        HpcConfig.from_yaml(path)
 
 
 def _neb_yaml(tmp_path, mutate=None):
@@ -571,12 +627,14 @@ def test_native_neb_root_uses_neutral_geometry_and_dedicated_runtime(tmp_path):
     assert config.neb.geometry().n_images_total == 10
     assert config.neb.idpp().method == "improvedtangent"
     assert config.neb.document["calculation"]["surface_relaxation"]["enabled"] is False
-    assert config.nurion.neb["resources"]["NCORE"] == 4
-    assert config.nurion.neb["maximum_active_band_jobs"] == 1
-    assert config.nurion.to_dict()["schema_version"] == 6
-    assert {
-        name for name, queue in config.nurion.queues.items() if queue["enabled"]
-    } == {"flat"}
+    assert config.hpc.neb_resources("flat")["NCORE"] == 4
+    assert config.hpc.neb["maximum_active_band_jobs"] == 1
+    assert config.hpc.to_dict()["schema_version"] == 8
+    with pytest.raises(ValueError, match="resources_by_queue"):
+        config.hpc.neb_resources("normal")
+    assert {name for name, queue in config.hpc.queues.items() if queue["enabled"]} == {
+        "flat"
+    }
     with pytest.raises(TypeError):
         config.neb.document["calculation"]["surface_relaxation"]["enabled"] = True
     assert config.neb.resolve("inputs/IS.traj") == tmp_path / "inputs/IS.traj"
@@ -684,17 +742,35 @@ def test_native_neb_rejects_static_protocol_and_energy_force_config_paths(tmp_pa
         lambda doc: doc["neb_runtime"].update(
             maximum_same_failure_retries_without_diagnosis=False
         ),
-        lambda doc: doc["neb_runtime"]["resources"].update(NCORE=True),
-        lambda doc: doc["neb_runtime"]["resources"].update(NPAR=2),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(NCORE=True),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(NPAR=2),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"].update(
+            normal={"NCORE": 4}
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"KPAR": 7}  # flat 64 rank를 나누지 못한다
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"NPAR": 2}  # 기본값 NCORE와 공존 불가
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure=[2]
+        ),
+        lambda doc: doc["neb_runtime"]["resources_by_queue"]["flat"].update(
+            single_structure={"unknown": 1}
+        ),
         lambda doc: doc["artifacts"].update(remove_successful_work_directory=True),
-        lambda doc: doc.update(schema_version=5),
+        lambda doc: doc.update(schema_version=6),
+        lambda doc: doc["queues"]["flat"].update(submit_host="login01"),
+        lambda doc: doc["queues"]["flat"].update(unknown_key=1),
+        lambda doc: doc["scheduler"].update(kind="slurm"),
     ],
 )
 def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -703,15 +779,48 @@ def test_native_runtime_is_strict_and_retains_artifacts(tmp_path, change):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document, sort_keys=False))
     with pytest.raises((TypeError, ValueError)):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)
 
 
-def test_native_runtime_schema5_stays_compatible_and_rank_image_mismatch_fails(
+def test_native_single_structure_resources_override_only_single_structure_tasks(
     tmp_path,
 ):
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    import yaml
 
-    assert NurionConfig.from_yaml().neb is None
+    from arcas.config.loader import default_config_path, load_yaml_mapping
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
+
+    document = load_yaml_mapping(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    base = dict(document["neb_runtime"]["resources_by_queue"]["flat"])
+    document["neb_runtime"]["resources_by_queue"]["flat"]["single_structure"] = {
+        "KPAR": 2
+    }
+    path = tmp_path / "runtime.yaml"
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+    config = HpcConfig.from_yaml(path)
+    # band 단계는 override를 보지 않고, 단일 구조 task는 기본값 위에 덮어쓴 값을 받는다.
+    assert dict(config.neb_resources("flat")) == base
+    assert dict(config.neb_resources("flat", single_structure=True)) == {
+        **base,
+        "KPAR": 2,
+    }
+    # override가 없으면 두 값이 같다.
+    plain = HpcConfig.from_yaml(
+        default_config_path("workflows/tower_vasp/nurion_neb.yaml")
+    )
+    assert dict(plain.neb_resources("flat", single_structure=True)) == dict(
+        plain.neb_resources("flat")
+    )
+
+
+def test_native_runtime_static_yaml_has_no_neb_and_rank_image_mismatch_fails(
+    tmp_path,
+):
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
+
+    assert HpcConfig.from_yaml().neb is None
     path = _neb_yaml(
         tmp_path, lambda doc: doc["calculation"]["neb"].update(n_images_total=9)
     )
@@ -729,13 +838,14 @@ def test_parent_band_direct_constructor_cannot_bypass_identity_validation(tmp_pa
 
 
 @pytest.mark.parametrize(
-    "section,key", [("controller", "mpiprocs"), ("worker", "maximum_tasks_per_worker")]
+    "section,key",
+    [("controller", "ranks_per_node"), ("worker", "maximum_tasks_per_worker")],
 )
 def test_native_runtime_does_not_coerce_bool_resources(tmp_path, section, key):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -744,7 +854,7 @@ def test_native_runtime_does_not_coerce_bool_resources(tmp_path, section, key):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(TypeError, match="integers"):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)
 
 
 def test_root_neb_child_cannot_be_mixed_into_legacy_campaign(tmp_path):
@@ -811,6 +921,7 @@ def test_native_campaign_roundtrip_override_resolves_once_without_changing_stati
         lambda doc: doc["validation"].update(raw_force_source="matched_static"),
         lambda doc: doc["validation"].update(matched_energy_tolerance_eV=float("nan")),
         lambda doc: doc["validation"].update(native_output_position_tolerance_A=0),
+        lambda doc: doc["validation"].update(native_unwrap_maximum_displacement_A=0),
     ],
 )
 def test_native_rejects_ignored_policy_and_invalid_matched_evidence_settings(
@@ -821,7 +932,7 @@ def test_native_rejects_ignored_policy_and_invalid_matched_evidence_settings(
 
     path = _neb_yaml(tmp_path, change)
     with pytest.raises((TypeError, ValueError)):
-        NebCampaign.from_yaml(path)
+        NebCampaign.from_yaml(path).band
 
 
 @pytest.mark.parametrize(
@@ -832,7 +943,7 @@ def test_native_runtime_rejects_ambiguous_retry_owners(tmp_path, key):
     import yaml
 
     from arcas.config.loader import default_config_path, load_yaml_mapping
-    from arcas.workflows.tower_vasp.configuration import NurionConfig
+    from arcas.workflows.tower_vasp.configuration import HpcConfig
 
     document = load_yaml_mapping(
         default_config_path("workflows/tower_vasp/nurion_neb.yaml")
@@ -841,4 +952,4 @@ def test_native_runtime_rejects_ambiguous_retry_owners(tmp_path, key):
     path = tmp_path / "runtime.yaml"
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(ValueError, match="must equal worker"):
-        NurionConfig.from_yaml(path)
+        HpcConfig.from_yaml(path)

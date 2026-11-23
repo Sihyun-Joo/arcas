@@ -5,14 +5,14 @@ import shutil
 import pytest
 import yaml
 
+import arcas.workflows.tower_vasp.engine.submission as energy_force_run
 import arcas.workflows.tower_vasp.for_nurion.pbs as tower_vasp_pbs
-import arcas.workflows.tower_vasp.for_nurion.submission as energy_force_run
 from arcas.config import file_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
-from arcas.workflows.tower_vasp.configuration import NurionConfig, TowerVaspConfig
-from arcas.workflows.tower_vasp.for_nurion.controller import make_tower_vasp_job_name
-from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.configuration import HpcConfig, TowerVaspConfig
+from arcas.workflows.tower_vasp.engine.controller import make_tower_vasp_job_name
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 
 def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
@@ -36,7 +36,7 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     )
     sources = {
         "energy_force.yaml": config.energy_force.source_path,
-        "nurion_template.yaml": config.nurion.source_path,
+        "hpc_template.yaml": config.hpc.source_path,
         "vasp_protocol.yaml": config.vasp_protocol.source_path,
         "execution.yaml": config.calculation_source_path,
         "anomalies.yaml": config.anomaly_source_path,
@@ -45,7 +45,7 @@ def _campaign_with_bundled_configs(tmp_path, config: TowerVaspConfig):
     }
     for name, source in sources.items():
         shutil.copyfile(source, campaign / "configs" / name)
-    shutil.copyfile(config.nurion.source_path, campaign / "runtime/nurion.yaml")
+    shutil.copyfile(config.hpc.source_path, campaign / "runtime/hpc.yaml")
     repository.write_tasks(
         "prepare",
         [
@@ -76,21 +76,21 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
         "python_executable": "/bin/true",
         "arcas_source_directory": str(tmp_path / "arcas/src"),
         "runtime_snapshot_path": str(campaign / "provenance/runtime_snapshot.yaml"),
-        "nurion_config_path": str(campaign / "runtime/nurion.yaml"),
+        "hpc_config_path": str(campaign / "runtime/hpc.yaml"),
     }
     submissions: list[str] = []
     monkeypatch.setattr(
         energy_force_run,
-        "_nurion_preflight",
+        "_hpc_preflight",
         lambda campaign_path, root_config: runtime,
     )
-    monkeypatch.setattr(tower_vasp_pbs, "query_nurion_jobs", lambda *args, **kwargs: ())
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", lambda *args, **kwargs: ())
 
     def fake_submit(executable, script):
         submissions.append(str(script))
         return "12345.server"
 
-    monkeypatch.setattr(tower_vasp_pbs, "submit_nurion_job", fake_submit)
+    monkeypatch.setattr(tower_vasp_pbs, "submit_pbs_job", fake_submit)
 
     assert (
         energy_force_run.submit_energy_force_validation_campaign(campaign) == campaign
@@ -105,7 +105,7 @@ def test_submission_registers_tasks_and_is_idempotent_after_qsub(
     assert (
         TowerVaspFileQueue(
             campaign,
-            shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+            shard_count=int(config.hpc.worker["queue_state_shard_count"]),
         ).counts()["total"]
         == 1
     )
@@ -126,9 +126,9 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
         "arcas_source_directory": str(tmp_path / "arcas/src"),
     }
     name = make_tower_vasp_job_name(
-        str(config.nurion.pbs["controller_job_name_prefix"]),
+        str(config.hpc.scheduler["controller_job_name_prefix"]),
         config.energy_force.campaign_id,
-        int(config.nurion.pbs["job_name_maximum_length"]),
+        int(config.hpc.scheduler["job_name_maximum_length"]),
     )
     write_atomic_yaml(
         campaign / "submission.yaml",
@@ -142,12 +142,12 @@ def test_submitting_state_recovers_qsub_job_without_duplicate_submission(
     )
     monkeypatch.setattr(
         energy_force_run,
-        "_nurion_preflight",
+        "_hpc_preflight",
         lambda campaign_path, root_config: runtime,
     )
     monkeypatch.setattr(
         tower_vasp_pbs,
-        "query_nurion_jobs",
+        "query_pbs_jobs",
         lambda *args, **kwargs: ({"job_id": "777.server", "Job_Name": name},),
     )
 
@@ -203,15 +203,15 @@ def test_external_nurion_yaml_is_fixed_byte_exactly_for_campaign(tmp_path) -> No
 
     config = TowerVaspConfig.from_yaml_paths()
     campaign = _campaign_with_bundled_configs(tmp_path, config)
-    (campaign / "runtime/nurion.yaml").unlink()
+    (campaign / "runtime/hpc.yaml").unlink()
     external = tmp_path / "tower_vasp_nurion.yaml"
-    shutil.copyfile(config.nurion.source_path, external)
+    shutil.copyfile(config.hpc.source_path, external)
 
-    snapshot = energy_force_run._snapshot_nurion_config(
+    snapshot = energy_force_run._snapshot_hpc_config(
         campaign,
-        NurionConfig.from_yaml(external),
+        HpcConfig.from_yaml(external),
     )
-    target = campaign / "runtime/nurion.yaml"
+    target = campaign / "runtime/hpc.yaml"
     assert target.read_bytes() == external.read_bytes()
     assert snapshot.source_sha256 == file_sha256(external)
 
@@ -219,9 +219,9 @@ def test_external_nurion_yaml_is_fixed_byte_exactly_for_campaign(tmp_path) -> No
     changed["controller"]["walltime"] = "11:00:00"
     write_atomic_yaml(external, changed, replace_existing=True)
     with pytest.raises(RuntimeError, match="different Nurion"):
-        energy_force_run._snapshot_nurion_config(
+        energy_force_run._snapshot_hpc_config(
             campaign,
-            NurionConfig.from_yaml(external),
+            HpcConfig.from_yaml(external),
         )
 
 
@@ -238,7 +238,7 @@ def test_public_submission_uses_trusted_external_archive_limits(
         observed["limits"] = dict(bundle_validation)
         return campaign
 
-    monkeypatch.setattr(energy_force_run, "extract_nurion_bundle", fake_extract)
+    monkeypatch.setattr(energy_force_run, "extract_tower_vasp_bundle", fake_extract)
     monkeypatch.setattr(
         energy_force_run,
         "_verified_arcas_checkout",
@@ -246,7 +246,7 @@ def test_public_submission_uses_trusted_external_archive_limits(
     )
     monkeypatch.setattr(
         energy_force_run,
-        "_snapshot_nurion_config",
+        "_snapshot_hpc_config",
         lambda _campaign, source_config: source_config,
     )
     monkeypatch.setattr(
@@ -259,11 +259,11 @@ def test_public_submission_uses_trusted_external_archive_limits(
         energy_force_run.run_energy_force_validation(
             tmp_path / "bundle.tgz",
             tmp_path,
-            config.nurion.source_path,
+            config.hpc.source_path,
         )
         == campaign
     )
-    assert observed["limits"] == dict(config.nurion.bundle_validation)
+    assert observed["limits"] == dict(config.hpc.bundle_validation)
 
 
 def test_resume_can_abandon_expired_claim_and_submit_new_generation(
@@ -275,7 +275,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     campaign = _campaign_with_bundled_configs(tmp_path, config)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     energy_force_run._register_bundle_tasks(campaign, config)
     reference = queue.claim("dead-worker")
@@ -285,7 +285,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     write_atomic_yaml(claim_state, state, replace_existing=True)
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
-        {"schema_version": 2, "qstat_executable": "/bin/true"},
+        {"schema_version": 3, "qstat_executable": "/bin/true"},
         replace_existing=False,
     )
     write_atomic_yaml(
@@ -315,8 +315,8 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
         "runtime_snapshot_path": str(
             campaign / "provenance/runtime_generations/generation-0002.yaml"
         ),
-        "nurion_config_path": str(
-            campaign / "runtime/nurion_config_generations/generation-0002.yaml"
+        "hpc_config_path": str(
+            campaign / "runtime/hpc_config_generations/generation-0002.yaml"
         ),
     }
     monkeypatch.setattr(
@@ -324,12 +324,12 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
         "_create_recovery_runtime_generation",
         lambda *args: (2, config, generation_runtime),
     )
-    monkeypatch.setattr(tower_vasp_pbs, "query_nurion_jobs", lambda *a, **k: ())
-    import arcas.workflows.tower_vasp.for_nurion.controller as controller
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", lambda *a, **k: ())
+    import arcas.workflows.tower_vasp.engine.controller as controller
 
     monkeypatch.setattr(
         controller,
-        "select_nurion_controller_queue",
+        "select_controller_queue",
         lambda _jobs, _config: "debug",
     )
     monkeypatch.setattr(
@@ -341,7 +341,7 @@ def test_resume_can_abandon_expired_claim_and_submit_new_generation(
     assert (
         energy_force_run.resume_energy_force_validation_campaign(
             campaign,
-            config.nurion.source_path,
+            config.hpc.source_path,
             expired_claim_action="fail",
         )
         == campaign
@@ -379,7 +379,8 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(
     monkeypatch.setenv("VASP_BIN", str(binaries["vasp_std"]))
     monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_gam"]))
 
-    resolved = energy_force_run._resolved_vasp_binaries(config.nurion)
+    names = config.hpc.queue_runtime("normal")["vasp_binary_environment_variables"]
+    resolved = energy_force_run._resolved_vasp_binaries(names)
     assert set(resolved) == {"standard", "gamma"}
     assert resolved["gamma"]["path"] == str(binaries["vasp_gam"].resolve())
     assert resolved["gamma"]["sha256"] == file_sha256(binaries["vasp_gam"])
@@ -396,11 +397,11 @@ def test_preflight_pins_distinct_vasp_binaries_per_variant(
 
     monkeypatch.setenv("VASP_GAM_BIN", str(binaries["vasp_std"]))
     with pytest.raises(RuntimeError, match="different executables"):
-        energy_force_run._resolved_vasp_binaries(config.nurion)
+        energy_force_run._resolved_vasp_binaries(names)
     monkeypatch.delenv("VASP_GAM_BIN")
     assert "VASP_GAM_BIN" not in os.environ
     with pytest.raises(RuntimeError, match="VASP_GAM_BIN"):
-        energy_force_run._resolved_vasp_binaries(config.nurion)
+        energy_force_run._resolved_vasp_binaries(names)
 
 
 def test_native_task_registration_delegates_to_the_neb_workflow(tmp_path, monkeypatch):
@@ -436,15 +437,24 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
     root = tmp_path / "potcars"
     root.mkdir()
     monkeypatch.setenv("TEST_POTCAR_ROOT", str(root))
+    queue_runtime = {
+        "python_executable": str(executable),
+        "mpi_launcher": str(executable),
+        "mpi_arguments": [],
+        "shell_prelude": [],
+        "vasp_binary_environment_variables": {"standard": "A", "gamma": "B"},
+    }
     config = SimpleNamespace(
         neb=object() if native else None,
-        nurion=SimpleNamespace(
-            runtime={
-                "python_executable": str(executable),
-                "mpi_launcher": str(executable),
-                "potcar_root_environment_variable": "TEST_POTCAR_ROOT",
-                "mpi_arguments": [],
-            }
+        hpc=SimpleNamespace(
+            site="nurion",
+            kind="pbs",
+            runtime={"potcar_root_environment_variable": "TEST_POTCAR_ROOT"},
+            queues={
+                "q": {"enabled": True, "cpus_per_rank": 1, "runtime": queue_runtime}
+            },
+            controller={"queue_priority": ["q"]},
+            queue_runtime=lambda name: queue_runtime,
         ),
         vasp_protocol=object(),
     )
@@ -461,7 +471,7 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
     monkeypatch.setattr(
         energy_force_run,
         "_resolved_vasp_binaries",
-        lambda config: {
+        lambda names: {
             "standard": {"path": str(executable), "sha256": file_sha256(executable)}
         },
     )
@@ -497,7 +507,7 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
         return yaml.safe_load(proof_path.read_text())
 
     monkeypatch.setattr(neb, "check_capabilities", proof)
-    result = energy_force_run._nurion_preflight(campaign, config)
+    result = energy_force_run._hpc_preflight(campaign, config)
     snapshot = yaml.safe_load(
         (campaign / "provenance/runtime_snapshot.yaml").read_text()
     )
@@ -506,8 +516,215 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
         assert snapshot["neb_capabilities_sha256"] == file_sha256(proof_path)
         proof_path.write_text("schema_version: 1\nprobe: changed\n")
         with pytest.raises(RuntimeError, match="runtime identity changed"):
-            energy_force_run._nurion_preflight(campaign, config)
+            energy_force_run._hpc_preflight(campaign, config)
     else:
         assert "neb_capabilities_sha256" not in result
         assert "neb_capabilities_sha256" not in snapshot
         assert not proof_path.exists()
+
+
+# --- worker-only 운용 (controller=False) -------------------------------------------
+
+
+def test_worker_only_submission_registers_tasks_without_a_controller(
+    tmp_path, monkeypatch
+) -> None:
+    """controller=False는 preflight·task 등록까지만 하고 worker_only 상태를 멱등하게 남긴다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    runtime = {
+        "qstat_executable": "/bin/true",
+        "qsub_executable": "/bin/true",
+        "python_executable": "/bin/true",
+        "arcas_source_directory": str(tmp_path / "arcas/src"),
+        "runtime_snapshot_path": str(campaign / "provenance/runtime_snapshot.yaml"),
+        "hpc_config_path": str(campaign / "runtime/hpc.yaml"),
+    }
+    monkeypatch.setattr(
+        energy_force_run,
+        "_hpc_preflight",
+        lambda campaign_path, root_config: runtime,
+    )
+
+    def scheduler_must_not_run(*args, **kwargs):
+        raise AssertionError("worker-only submission must not query or submit jobs")
+
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", scheduler_must_not_run)
+    monkeypatch.setattr(tower_vasp_pbs, "submit_pbs_job", scheduler_must_not_run)
+
+    for _ in range(2):
+        assert (
+            energy_force_run.submit_tower_vasp_campaign(campaign, controller=False)
+            == campaign
+        )
+    state = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert state["status"] == "worker_only"
+    assert state["controller_job_id"] is None
+    assert not tuple((campaign / "launchers").glob("controller-*.pbs"))
+    assert (
+        TowerVaspFileQueue(
+            campaign,
+            shard_count=int(config.hpc.worker["queue_state_shard_count"]),
+        ).counts()["total"]
+        == 1
+    )
+    # 운용 방식 전환은 resume-campaign만 한다.
+    with pytest.raises(RuntimeError, match="resume-campaign to attach"):
+        energy_force_run.submit_tower_vasp_campaign(campaign)
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {**state, "status": "submitted", "controller_job_id": "1.server"},
+        replace_existing=True,
+    )
+    with pytest.raises(RuntimeError, match="resume-campaign --no-controller"):
+        energy_force_run.submit_tower_vasp_campaign(campaign, controller=False)
+
+
+def _resume_ready_campaign(tmp_path, monkeypatch, config, *, status):
+    """만료 claim 하나와 generation 2 준비를 흉내 낸 resume 시험 campaign을 만든다."""
+
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
+    )
+    energy_force_run._register_bundle_tasks(campaign, config)
+    reference = queue.claim("dead-worker")
+    claim_state = queue._claim_directory(reference.task_id) / "state.yaml"
+    state = yaml.safe_load(claim_state.read_text())
+    state["heartbeat_epoch_s"] = 0.0
+    write_atomic_yaml(claim_state, state, replace_existing=True)
+    write_atomic_yaml(
+        campaign / "provenance/runtime_snapshot.yaml",
+        {"schema_version": 3, "qstat_executable": "/bin/true"},
+        replace_existing=False,
+    )
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {
+            "schema_version": 1,
+            "status": status,
+            "controller_job_id": "old" if status == "submitted" else None,
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_verified_recovery_checkout",
+        lambda _campaign: (
+            tmp_path,
+            {
+                "commit": "2" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+                "branch": "main",
+                "worktree_clean": True,
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "load_campaign_runtime_snapshot",
+        lambda _campaign, **_kwargs: {"qstat_executable": "/bin/true"},
+    )
+    generation_runtime = {
+        "runtime_snapshot_path": str(
+            campaign / "provenance/runtime_generations/generation-0002.yaml"
+        ),
+        "hpc_config_path": str(
+            campaign / "runtime/hpc_config_generations/generation-0002.yaml"
+        ),
+    }
+    monkeypatch.setattr(
+        energy_force_run,
+        "_create_recovery_runtime_generation",
+        lambda *args: (2, config, generation_runtime),
+    )
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", lambda *a, **k: ())
+    return campaign, queue
+
+
+def test_resume_without_controller_recovers_claim_and_records_worker_only(
+    tmp_path, monkeypatch
+) -> None:
+    """--no-controller resume은 generation 고정·claim 회수만 하고 controller를 내지 않는다."""
+
+    import arcas.workflows.tower_vasp.engine.controller as controller
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, queue = _resume_ready_campaign(
+        tmp_path, monkeypatch, config, status="submitted"
+    )
+
+    def controller_must_not_run(*args, **kwargs):
+        raise AssertionError(
+            "worker-only resume must not select or submit a controller"
+        )
+
+    monkeypatch.setattr(controller, "select_controller_queue", controller_must_not_run)
+    monkeypatch.setattr(controller, "_submit_next_controller", controller_must_not_run)
+
+    assert (
+        energy_force_run.resume_tower_vasp_campaign(
+            campaign,
+            config.hpc.source_path,
+            expired_claim_action="retry",
+            controller=False,
+        )
+        == campaign
+    )
+    counts = queue.counts()
+    assert (counts["pending"], counts["claimed"]) == (1, 0)
+    submission = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert submission["status"] == "worker_only"
+    assert submission["controller_job_id"] is None
+    assert submission["controller_queue"] is None
+    assert submission["latest_runtime_generation"] == 2
+    receipt = yaml.safe_load(
+        (campaign / submission["latest_resume_receipt"]).read_text()
+    )
+    assert receipt["status"] == "worker_only"
+    assert receipt["recovered_claim_count"] == 1
+    assert receipt["controller_queue"] is None
+    assert receipt["controller_job_id"] is None
+    # submit-worker가 이 receipt로 새 generation의 경로를 찾는다.
+    assert receipt["runtime_snapshot"] == (
+        "provenance/runtime_generations/generation-0002.yaml"
+    )
+
+
+def test_worker_only_campaign_can_resume_with_a_controller(
+    tmp_path, monkeypatch
+) -> None:
+    """worker-only campaign도 기본 resume으로 controller 운용에 돌아갈 수 있다."""
+
+    import arcas.workflows.tower_vasp.engine.controller as controller
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, _queue = _resume_ready_campaign(
+        tmp_path, monkeypatch, config, status="worker_only"
+    )
+    monkeypatch.setattr(
+        controller, "select_controller_queue", lambda _jobs, _config: "debug"
+    )
+    monkeypatch.setattr(
+        controller, "_submit_next_controller", lambda *a, **k: "new.server"
+    )
+
+    energy_force_run.resume_tower_vasp_campaign(
+        campaign,
+        config.hpc.source_path,
+        expired_claim_action="retry",
+    )
+
+    submission = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert submission["status"] == "resumed"
+    assert submission["controller_job_id"] == "new.server"
+    assert submission["controller_queue"] == "debug"
+    receipt = yaml.safe_load(
+        (campaign / submission["latest_resume_receipt"]).read_text()
+    )
+    assert (receipt["status"], receipt["controller_job_id"]) == (
+        "submitted",
+        "new.server",
+    )

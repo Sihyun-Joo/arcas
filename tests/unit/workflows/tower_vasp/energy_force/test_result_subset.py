@@ -18,9 +18,7 @@ def _pair_row(adsorbate: str, index: int) -> dict[str, object]:
     """부분집합 export 계약 시험에 필요한 정상 pair 한 행을 만든다."""
 
     natoms = 2
-    vasp_forces = np.asarray(
-        [0.0, 0.5, -0.5, 0.0, 1.5 + index, -0.25], dtype=float
-    )
+    vasp_forces = np.asarray([0.0, 0.5, -0.5, 0.0, 1.5 + index, -0.25], dtype=float)
     sevennet_forces = vasp_forces + np.asarray(
         [0.1, -0.1, 0.2, 0.0, 0.2, -0.2], dtype=float
     )
@@ -131,7 +129,9 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
         },
         replace_existing=False,
     )
-    monkeypatch.setattr(result_subset, "verify_nurion_bundle", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        result_subset, "verify_tower_vasp_bundle", lambda *args, **kwargs: None
+    )
     monkeypatch.setattr(result_subset, "find_arcas_git_repository", lambda: tmp_path)
     monkeypatch.setattr(
         result_subset,
@@ -166,9 +166,7 @@ def test_export_energy_force_subset_is_balanced_reproducible_and_auditable(
     assert int(component_mae["n"]) == 48
 
     plot_metadata_path = first_output / "reports/parity_plot_metadata.yaml"
-    plot_metadata = yaml.safe_load(
-        plot_metadata_path.read_text()
-    )
+    plot_metadata = yaml.safe_load(plot_metadata_path.read_text())
     assert plot_metadata["metrics"] == "../tables/metrics.csv"
     assert "source-campaign" not in plot_metadata_path.read_text()
     energy_auto = plot_metadata["plots"]["energy_per_atom"]["auto"]

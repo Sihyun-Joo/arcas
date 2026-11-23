@@ -21,7 +21,7 @@ from arcas.workflows.tower_vasp.configuration import (
     EnergyForceReportConfig,
     TowerVaspConfig,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import TowerVaspFileQueue
+from arcas.workflows.tower_vasp.engine.task_queue import TowerVaspFileQueue
 
 #: report 설정의 inch 값을 sheet의 mm로 바꾸는 단위 정의(1 inch = 25.4 mm).
 _MM_PER_INCH = 25.4
@@ -91,9 +91,7 @@ def _plot_axis_variants(
     if any(
         limits is not None
         and (
-            len(limits) != 2
-            or not np.isfinite(limits).all()
-            or limits[0] >= limits[1]
+            len(limits) != 2 or not np.isfinite(limits).all() or limits[0] >= limits[1]
         )
         for limits in normalized
     ):
@@ -368,7 +366,9 @@ def write_energy_force_parity_plots(
         for row in normal:
             tags = np.asarray(row["tags"], dtype=int)
             vasp = np.asarray(row["vasp_forces_eV_A"], dtype=float).reshape(-1, 3)
-            sevennet = np.asarray(row["sevennet_forces_eV_A"], dtype=float).reshape(-1, 3)
+            sevennet = np.asarray(row["sevennet_forces_eV_A"], dtype=float).reshape(
+                -1, 3
+            )
             for tag in sorted(set(int(value) for value in tags)):
                 indices = np.flatnonzero(tags == tag)
                 candidates = candidates_by_tag.setdefault(tag, [])
@@ -515,7 +515,9 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
         repository.read_sevennet_results().to_pylist(), "frame_id", "SevenNet result"
     )
     tasks = _unique_rows(repository.read_tasks().to_pylist(), "task_id", "VASP task")
-    vasp = _unique_rows(repository.read_vasp_results().to_pylist(), "task_id", "VASP result")
+    vasp = _unique_rows(
+        repository.read_vasp_results().to_pylist(), "task_id", "VASP result"
+    )
     if set(frames) != set(sevennet):
         raise ValueError("prepared frame and SevenNet frame IDs do not match exactly")
     unknown_results = sorted(set(vasp).difference(tasks))
@@ -538,9 +540,9 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
             raise ValueError(f"non-success result reached success pair join: {task_id}")
         natoms = int(model["natoms"])
         model_forces = np.asarray(model["forces_eV_A"], dtype=float).reshape(-1, 3)
-        vasp_forces = np.asarray(result["forces_arcas_order_eV_A"], dtype=float).reshape(
-            -1, 3
-        )
+        vasp_forces = np.asarray(
+            result["forces_arcas_order_eV_A"], dtype=float
+        ).reshape(-1, 3)
         if model_forces.shape != (natoms, 3) or vasp_forces.shape != (natoms, 3):
             raise ValueError(f"force shape mismatch for frame {frame_id}")
         numbers = np.asarray(frame["atomic_numbers"], dtype=int)
@@ -550,29 +552,27 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
         poscar_forces = np.asarray(
             result["forces_poscar_order_eV_A"], dtype=float
         ).reshape(-1, 3)
-        poscar_to_arcas = np.asarray(
-            result["poscar_to_arcas_atom_index"], dtype=int
-        )
-        arcas_to_poscar = np.asarray(
-            result["arcas_to_poscar_atom_index"], dtype=int
-        )
+        poscar_to_arcas = np.asarray(result["poscar_to_arcas_atom_index"], dtype=int)
+        arcas_to_poscar = np.asarray(result["arcas_to_poscar_atom_index"], dtype=int)
         if (
             poscar_forces.shape != (natoms, 3)
             or not np.array_equal(np.sort(poscar_to_arcas), np.arange(natoms))
             or not np.array_equal(np.sort(arcas_to_poscar), np.arange(natoms))
-            or not np.array_equal(
-                arcas_to_poscar[poscar_to_arcas], np.arange(natoms)
-            )
+            or not np.array_equal(arcas_to_poscar[poscar_to_arcas], np.arange(natoms))
         ):
             raise ValueError(f"invalid stored atom permutation for {frame_id}")
         independently_restored = np.empty_like(poscar_forces)
         independently_restored[poscar_to_arcas] = poscar_forces
         if not np.array_equal(independently_restored, vasp_forces):
-            raise ValueError(f"stored ARCAS-order forces fail inverse check for {frame_id}")
+            raise ValueError(
+                f"stored ARCAS-order forces fail inverse check for {frame_id}"
+            )
         if list(result["source_to_comparison_cell_basis_permutation"]) != list(
             frame["source_to_comparison_cell_basis_permutation"]
         ):
-            raise ValueError(f"comparison cell basis provenance mismatch for {frame_id}")
+            raise ValueError(
+                f"comparison cell basis provenance mismatch for {frame_id}"
+            )
         sevennet_energy_eV = float(model["energy_eV"])
         vasp_e0_eV = float(result["vasp_e0_eV"])
         sevennet_energy_per_atom_eV = sevennet_energy_eV / natoms
@@ -585,9 +585,7 @@ def _join_success_pairs(repository: VaspValidationRepository, campaign_id: str):
                 "structure_ref": (
                     frame["structure_hash"] if bulk else frame["surface_id"]
                 ),
-                "group_label": (
-                    frame["source_label"] if bulk else frame["adsorbate"]
-                ),
+                "group_label": (frame["source_label"] if bulk else frame["adsorbate"]),
                 "natoms": natoms,
                 "atomic_numbers": frame["atomic_numbers"],
                 "tags": frame["tags"],
@@ -656,7 +654,8 @@ def _summary_metric_rows(
     numeric = [
         (str(name), float(value))
         for name, value in summary.items()
-        if name not in ignored and isinstance(value, (int, float, np.integer, np.floating))
+        if name not in ignored
+        and isinstance(value, (int, float, np.integer, np.floating))
     ]
     if not numeric:
         return [
@@ -786,7 +785,7 @@ def finalize_energy_force_validation(
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     result_bundle = campaign.parent / f"{campaign.name}_result.tgz"
     finalization_path = campaign / "finalization.yaml"
@@ -873,12 +872,10 @@ def finalize_energy_force_validation(
                 "terminal_failed_task_count": counts["failed"],
                 "failure_attempt_record_count": failures.num_rows,
                 "calculation_failure_record_count": sum(
-                    row["failure_category"] == "calculation"
-                    for row in failure_rows
+                    row["failure_category"] == "calculation" for row in failure_rows
                 ),
                 "infrastructure_failure_record_count": sum(
-                    row["failure_category"] == "infrastructure"
-                    for row in failure_rows
+                    row["failure_category"] == "infrastructure" for row in failure_rows
                 ),
                 "input_failure_record_count": sum(
                     row["failure_category"] == "input" for row in failure_rows
@@ -916,7 +913,6 @@ def finalize_energy_force_validation(
         replace_existing=False,
     )
     return result_bundle
-
 
 
 __all__ = [

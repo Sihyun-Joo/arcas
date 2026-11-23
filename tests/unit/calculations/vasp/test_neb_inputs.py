@@ -48,6 +48,8 @@ def _inputs(tmp_path):
         "raw_or_matched_static",
         1e-4,
         1e-5,
+        3.0,
+        2.5,
     )
     return protocol, root, snapshot, images, config
 

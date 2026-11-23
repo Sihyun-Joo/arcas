@@ -177,6 +177,32 @@ def _terminate_process_group(
         process.wait()
 
 
+class VaspProgressStalled(TimeoutError):
+    """VASP process가 살아 있지만 계산 directory에 정해진 시간 동안 아무 출력도 쓰지 않았다.
+
+    GPU/MPI 교착(rank 일부가 collective에서 영원히 기다리는 경우)처럼 process는 끝나지
+    않는데 OUTCAR/OSZICAR/stdout이 멈추는 상황을 뜻합니다. ``TimeoutError``의 하위 형이라
+    worker는 이를 infrastructure 실패(재시도 가능)로 분류합니다.
+    """
+
+
+def _newest_mtime_s(directory: Path) -> float:
+    """directory 아래(하위 directory 포함) 가장 최근 수정 시각을 돌려준다.
+
+    NEB처럼 image별 하위 directory에 출력을 쓰는 경우도 같은 기준으로 봅니다. 읽는
+    도중 지워진 파일은 무시합니다(VASP가 임시 파일을 만들었다 지우는 경우).
+    """
+
+    newest = 0.0
+    for root, _directories, files in os.walk(directory):
+        for name in files:
+            try:
+                newest = max(newest, os.stat(os.path.join(root, name)).st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
 def run_vasp(
     command_tokens: Sequence[str],
     calculation_directory: str | Path,
@@ -188,6 +214,7 @@ def run_vasp(
     stdout_head_bytes: int,
     stdout_tail_bytes: int,
     progress_callback: Callable[[], None] | None = None,
+    progress_stall_timeout_s: float | None = None,
 ) -> VaspProcessResult:
     """이미 준비된 directory에서 VASP process 하나를 실행한다.
 
@@ -204,6 +231,10 @@ def run_vasp(
         VASP stdout 전체를 계속 소비하되 디스크에는 앞부분과 끝부분만 남기는 byte 한도.
     progress_callback
         worker heartbeat가 필요할 때 polling마다 호출할 인자 없는 함수.
+    progress_stall_timeout_s
+        계산 directory(하위 포함)의 파일 수정 시각이 이 시간(초) 동안 새로워지지 않으면
+        process group을 종료하고 ``VaspProgressStalled``를 냅니다. ``None``이면 감지하지
+        않습니다. HPC YAML ``worker.progress_stall_timeout_s``에서 전달합니다.
 
     기능
     ----
@@ -217,7 +248,7 @@ def run_vasp(
     오류
     ----
     command가 비었거나 timeout이면 명확한 오류를 내며, timeout process는 terminate 후
-    필요하면 kill합니다.
+    필요하면 kill합니다. 출력이 멈춘 process는 ``VaspProgressStalled``로 구분합니다.
     """
 
     tokens = tuple(str(value) for value in command_tokens)
@@ -229,6 +260,8 @@ def run_vasp(
         )
     if min(stdout_maximum_bytes, stdout_head_bytes, stdout_tail_bytes) < 1:
         raise ValueError("stdout byte limits must be positive")
+    if progress_stall_timeout_s is not None and progress_stall_timeout_s <= 0:
+        raise ValueError("progress stall timeout must be positive when given")
     if (
         stdout_head_bytes + len(_TRUNCATION_MARKER) + stdout_tail_bytes
         > stdout_maximum_bytes
@@ -244,6 +277,9 @@ def run_vasp(
     stderr_path = directory / "vasp.stderr"
     started_at = _utc_now_text()
     start = time.monotonic()
+    # 정체 감지 기준: 시작 시점의 가장 최근 mtime보다 새 파일/수정이 있어야 "진행"이다.
+    newest_seen = _newest_mtime_s(directory)
+    last_progress = start
     with stderr_path.open("wb") as stderr_handle:
         process = subprocess.Popen(
             tokens,
@@ -276,6 +312,21 @@ def run_vasp(
                         termination_grace_s=termination_grace_s,
                     )
                     raise TimeoutError(f"VASP process exceeded timeout_s={timeout_s:g}")
+                if progress_stall_timeout_s is not None:
+                    newest = _newest_mtime_s(directory)
+                    now = time.monotonic()
+                    if newest > newest_seen:
+                        newest_seen = newest
+                        last_progress = now
+                    elif now - last_progress >= progress_stall_timeout_s:
+                        _terminate_process_group(
+                            process,
+                            termination_grace_s=termination_grace_s,
+                        )
+                        raise VaspProgressStalled(
+                            "VASP wrote no output for "
+                            f"progress_stall_timeout_s={progress_stall_timeout_s:g}"
+                        )
                 if progress_callback is not None:
                     progress_callback()
                 time.sleep(min(poll_interval_s, max(timeout_s - elapsed, 0.0)))
@@ -311,6 +362,7 @@ def run_vasp_single_point(
     stdout_head_bytes: int,
     stdout_tail_bytes: int,
     progress_callback: Callable[[], None] | None = None,
+    progress_stall_timeout_s: float | None = None,
 ) -> VaspProcessResult:
     """기존 static 호출을 공통 native process 실행에 위임한다.
 
@@ -328,6 +380,7 @@ def run_vasp_single_point(
         stdout_head_bytes=stdout_head_bytes,
         stdout_tail_bytes=stdout_tail_bytes,
         progress_callback=progress_callback,
+        progress_stall_timeout_s=progress_stall_timeout_s,
     )
 
 
@@ -357,6 +410,16 @@ def vasp_command(
     if not isinstance(arguments, list) or not arguments:
         raise ValueError("runtime snapshot requires mpi_arguments token list")
     replacements = {"{mpi_ranks}": str(mpi_ranks), "{vasp_binary}": binary}
+    # {cpus_per_rank}는 Slurm `srun -c`용 선택 token이다. 값은 queue runtime(snapshot의
+    # queues.<name>.cpus_per_rank)이 주며, token을 썼는데 값이 없으면 추정하지 않고 오류다.
+    if "{cpus_per_rank}" in [str(token) for token in arguments]:
+        cpus_per_rank = runtime_snapshot.get("cpus_per_rank")
+        if isinstance(cpus_per_rank, bool) or not isinstance(cpus_per_rank, int):
+            raise ValueError(
+                "runtime mpi_arguments use {cpus_per_rank} but the snapshot has no "
+                "integer cpus_per_rank"
+            )
+        replacements["{cpus_per_rank}"] = str(cpus_per_rank)
     tokens = (
         launcher,
         *(replacements.get(str(token), str(token)) for token in arguments),

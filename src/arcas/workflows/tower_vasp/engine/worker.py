@@ -1,4 +1,4 @@
-"""누리온 worker에서 Tower VASP task를 한 건씩 실행한다."""
+"""HPC worker 할당 안에서 Tower VASP task를 한 건씩 실행한다."""
 
 from __future__ import annotations
 
@@ -16,7 +16,10 @@ from arcas.calculations.calculation_identifiers import make_run_id
 from arcas.calculations.vasp.vasp_inputs import write_vasp_single_point_inputs
 from arcas.calculations.vasp.vasp_parser import parse_vasp_single_point
 from arcas.calculations.vasp.vasp_results import VaspInputRecord
-from arcas.calculations.vasp.vasp_runner import run_vasp_single_point
+from arcas.calculations.vasp.vasp_runner import (
+    VaspProgressStalled,
+    run_vasp_single_point,
+)
 from arcas.config import text_sha256
 from arcas.storage import write_atomic_yaml
 from arcas.storage.vasp_validation_repository import (
@@ -28,8 +31,10 @@ from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
+    runtime_for_queue,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -139,71 +144,6 @@ def _effective_vasp_timeout_s(
     if available < configured_timeout_s:
         return available, True
     return configured_timeout_s, False
-
-
-def _execution_provenance(worker_id: str, mpi_ranks: int) -> dict[str, Any]:
-    """PBS script가 명시한 queue/architecture/resource와 실제 node 이름을 기록한다.
-
-    PBS 밖의 단위시험은 ``local-unset``으로 명확히 표시합니다. PBS job에서는 빠진 환경
-    변수를 추정하지 않고 즉시 오류로 처리해 SKL/KNL 결과가 섞여도 출처를 잃지 않습니다.
-    """
-
-    pbs_job_id = os.environ.get("PBS_JOBID")
-    if pbs_job_id is None:
-        return {
-            "worker_id": worker_id,
-            "pbs_job_id": "local-unset",
-            "pbs_queue": "local-unset",
-            "compute_architecture": "local-unset",
-            "pbs_select": 1,
-            "mpiprocs_per_node": mpi_ranks,
-            "ompthreads": 1,
-            "mpi_ranks": mpi_ranks,
-            "compute_node_names": ["local-unset"],
-        }
-    required = {
-        "pbs_queue": "ARCAS_TOWER_VASP_QUEUE_NAME",
-        "compute_architecture": "ARCAS_TOWER_VASP_ARCHITECTURE",
-        "pbs_select": "ARCAS_TOWER_VASP_SELECT",
-        "mpiprocs_per_node": "ARCAS_TOWER_VASP_MPIPROCS_PER_NODE",
-        "ompthreads": "ARCAS_TOWER_VASP_OMPTHREADS",
-    }
-    missing = [name for name in required.values() if not os.environ.get(name)]
-    if missing:
-        raise RuntimeError(f"PBS worker provenance environment is missing: {missing}")
-    nodefile_value = os.environ.get("PBS_NODEFILE")
-    if not nodefile_value:
-        raise RuntimeError(
-            "PBS worker requires PBS_NODEFILE for compute-node provenance"
-        )
-    nodefile = Path(nodefile_value).expanduser().resolve()
-    if not nodefile.is_file():
-        raise FileNotFoundError(nodefile)
-    node_names = tuple(
-        dict.fromkeys(
-            line.strip() for line in nodefile.read_text().splitlines() if line.strip()
-        )
-    )
-    if not node_names:
-        raise ValueError("PBS_NODEFILE contains no compute node names")
-    values = {
-        key: int(os.environ[environment_name])
-        for key, environment_name in required.items()
-        if key not in {"pbs_queue", "compute_architecture"}
-    }
-    if values["pbs_select"] != len(node_names):
-        raise ValueError("PBS select does not match unique PBS_NODEFILE node count")
-    if values["pbs_select"] * values["mpiprocs_per_node"] != mpi_ranks:
-        raise ValueError("PBS resources do not match worker MPI rank count")
-    return {
-        "worker_id": worker_id,
-        "pbs_job_id": str(pbs_job_id),
-        "pbs_queue": str(os.environ[required["pbs_queue"]]),
-        "compute_architecture": str(os.environ[required["compute_architecture"]]),
-        **values,
-        "mpi_ranks": mpi_ranks,
-        "compute_node_names": list(node_names),
-    }
 
 
 def _copy_or_gzip(source: Path, destination: Path, *, gzip_level: int | None) -> None:
@@ -324,7 +264,7 @@ def _run_claimed_task(
     """claim된 task 하나를 입력 작성부터 result part commit까지 처리한다."""
 
     if _successful_result_exists(repository, reference):
-        if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+        if bool(config.hpc.artifacts["remove_successful_work_directory"]):
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)
             if task_work_directory.exists():
                 shutil.rmtree(task_work_directory)
@@ -368,15 +308,15 @@ def _run_claimed_task(
 
             nonlocal last_heartbeat
             now = time.monotonic()
-            if now - last_heartbeat >= float(config.nurion.worker["heartbeat_s"]):
+            if now - last_heartbeat >= float(config.hpc.worker["heartbeat_s"]):
                 queue.heartbeat(reference, worker_id)
                 last_heartbeat = now
 
-        configured_timeout = float(config.nurion.worker["task_timeout_s"])
+        configured_timeout = float(config.hpc.worker["task_timeout_s"])
         try:
             effective_timeout, deadline_limited = _effective_vasp_timeout_s(
                 configured_timeout,
-                float(config.nurion.worker["worker_walltime_reserve_s"]),
+                float(config.hpc.worker["worker_walltime_reserve_s"]),
                 worker_deadline_epoch_s,
             )
         except RuntimeError as exc:
@@ -393,23 +333,32 @@ def _run_claimed_task(
                 ),
                 work_directory,
                 timeout_s=effective_timeout,
-                poll_interval_s=float(
-                    config.nurion.worker["process_polling_interval_s"]
-                ),
+                poll_interval_s=float(config.hpc.worker["process_polling_interval_s"]),
                 termination_grace_s=float(
-                    config.nurion.worker["process_termination_grace_s"]
+                    config.hpc.worker["process_termination_grace_s"]
                 ),
                 stdout_maximum_bytes=int(
-                    config.nurion.artifacts["maximum_retained_stdout_bytes"]
+                    config.hpc.artifacts["maximum_retained_stdout_bytes"]
                 ),
                 stdout_head_bytes=int(
-                    config.nurion.artifacts["retained_stdout_head_bytes"]
+                    config.hpc.artifacts["retained_stdout_head_bytes"]
                 ),
                 stdout_tail_bytes=int(
-                    config.nurion.artifacts["retained_stdout_tail_bytes"]
+                    config.hpc.artifacts["retained_stdout_tail_bytes"]
                 ),
                 progress_callback=heartbeat_if_due,
+                progress_stall_timeout_s=float(
+                    config.hpc.worker["progress_stall_timeout_s"]
+                ),
             )
+        except VaspProgressStalled as exc:
+            # process는 살아 있었지만 출력이 멈춤(GPU/MPI 교착) — 계산 자체의 실패가 아니다.
+            raise TowerVaspWorkerError(
+                "vasp_stall",
+                "infrastructure",
+                True,
+                exc,
+            ) from exc
         except TimeoutError as exc:
             raise TowerVaspWorkerError(
                 "worker_walltime" if deadline_limited else "task_timeout",
@@ -466,7 +415,7 @@ def _run_claimed_task(
             reference,
             run_id,
             work_directory,
-            config.nurion.artifacts,
+            config.hpc.artifacts,
         )
         repository.write_vasp_result_part(
             task_key,
@@ -520,9 +469,9 @@ def _run_claimed_task(
         ("WAVECAR", "remove_wavecar_after_success"),
         ("CHGCAR", "remove_chgcar_after_success"),
     ):
-        if bool(config.nurion.artifacts[enabled_key]):
+        if bool(config.hpc.artifacts[enabled_key]):
             (work_directory / name).unlink(missing_ok=True)
-    if bool(config.nurion.artifacts["remove_successful_work_directory"]):
+    if bool(config.hpc.artifacts["remove_successful_work_directory"]):
         shutil.rmtree(campaign / "work" / task_key)
     queue.mark_done(reference, worker_id)
 
@@ -558,14 +507,19 @@ def run_tower_vasp_worker(
     if not isinstance(tower_config, TowerVaspConfig):
         raise TypeError("tower_config must be TowerVaspConfig")
     campaign = Path(campaign_directory).expanduser().resolve()
-    runtime = load_campaign_runtime_snapshot(campaign)
+    scheduler = scheduler_for(tower_config)
+    # worker는 자기 queue(script가 export한 ARCAS_TOWER_VASP_QUEUE_NAME)의 runtime 항목만 쓴다.
+    runtime = runtime_for_queue(
+        load_campaign_runtime_snapshot(campaign),
+        os.environ.get("ARCAS_TOWER_VASP_QUEUE_NAME"),
+    )
     # native 분기도 같은 고정 source 증명을 검사한 뒤에만 실행을 위임합니다.
     verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
     if tower_config.neb is not None:
         from arcas.workflows.tower_vasp.neb import run_neb_worker
 
-        if not os.environ.get("PBS_JOBID"):
-            raise RuntimeError("native worker requires a PBS allocation")
+        if scheduler.current_job_id() is None:
+            raise RuntimeError("native worker requires a scheduler allocation")
         try:
             mpi_ranks = int(os.environ["ARCAS_TOWER_VASP_MPI_RANKS"])
         except (KeyError, ValueError) as exc:
@@ -578,13 +532,16 @@ def run_tower_vasp_worker(
             campaign_directory,
             worker_id,
             tower_config,
-            execution_provenance=_execution_provenance(worker_id, mpi_ranks),
+            execution_provenance=scheduler.execution_provenance(worker_id, mpi_ranks),
             worker_deadline_epoch_s=deadline,
+            cleanup_check=lambda execution: scheduler.mpi_cleanup_check(
+                runtime, execution
+            ),
         )
     repository = VaspValidationRepository.open_existing(campaign)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(tower_config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(tower_config.hpc.worker["queue_state_shard_count"]),
     )
     potcar = _read_yaml_mapping(campaign / "provenance/potcar_snapshot.yaml")
     try:
@@ -595,17 +552,15 @@ def run_tower_vasp_worker(
         ) from exc
     deadline_text = os.environ.get("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S")
     deadline = None if deadline_text is None else float(deadline_text)
-    maximum_tasks = int(tower_config.nurion.worker["maximum_tasks_per_worker"])
-    minimum_remaining = float(
-        tower_config.nurion.worker["minimum_remaining_walltime_s"]
-    )
+    maximum_tasks = int(tower_config.hpc.worker["maximum_tasks_per_worker"])
+    minimum_remaining = float(tower_config.hpc.worker["minimum_remaining_walltime_s"])
     maximum_calculation_attempts = int(
-        tower_config.nurion.worker["maximum_calculation_attempts"]
+        tower_config.hpc.worker["maximum_calculation_attempts"]
     )
     maximum_infrastructure_retries = int(
-        tower_config.nurion.worker["maximum_infrastructure_retries"]
+        tower_config.hpc.worker["maximum_infrastructure_retries"]
     )
-    execution = _execution_provenance(worker_id, mpi_ranks)
+    execution = scheduler.execution_provenance(worker_id, mpi_ranks)
 
     for _ in range(maximum_tasks):
         if deadline is not None and deadline - time.time() < minimum_remaining:
@@ -678,14 +633,10 @@ def run_tower_vasp_worker(
             )
             task_work_directory = campaign / "work" / text_sha256(reference.task_id)
             if bool(
-                tower_config.nurion.artifacts[
-                    "delete_failed_work_directory_after_audit"
-                ]
+                tower_config.hpc.artifacts["delete_failed_work_directory_after_audit"]
             ):
                 shutil.rmtree(task_work_directory, ignore_errors=False)
-            elif bool(
-                tower_config.nurion.artifacts["delete_failed_stdout_after_audit"]
-            ):
+            elif bool(tower_config.hpc.artifacts["delete_failed_stdout_after_audit"]):
                 (
                     task_work_directory
                     / f"attempt-{reference.attempt:02d}"

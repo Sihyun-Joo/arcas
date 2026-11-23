@@ -1,0 +1,153 @@
+# 한강(KISTI HANGANG, 5호기 beta) native NEB runtime — schema 8 (2026-11-03, schema 7 + worker.progress_stall_timeout_s).
+# 값의 근거: 2026-11-02 실측(Slurm 26.05.1, 5thEx GH200×4/노드, 5thEx_cpu 256코어/노드, 파티션당 5 job,
+# 24 h 한도)과 한강 수동 NEB job(/appsdata/r939a05/02_GEN/arcas_neb_hangang/*/job.sh).
+# 계획서: docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md §4. 베타 종료(12/14) 후 policy_snapshot_date와
+# 한도를 다시 확인한다.
+#
+# 운용 규칙 (코드가 아니라 사용자가 지킨다):
+#   - submit-bundle(controller 제출)은 clogin에서 실행한다. controller는 5thEx_cpu(x86_64) job이며
+#     계산 노드에서는 두 파티션 모두 로컬 sbatch가 되므로 submit_host는 null이다.
+#   - VASP_CPU_*/VASP_GPU_*/VASP_POTCAR_PBE 환경변수는 ~/.bashrc가 정의한다(두 아키텍처 빌드 경로).
+#   - capability_manifest는 campaign마다 복사한 YAML에서 절대경로로 지정한다(아래 null은 placeholder).
+schema_version: 8
+site: hangang
+policy_snapshot_date: 2026-11-02
+scheduler:
+  kind: slurm
+  controller_job_name_prefix: arcas_tv_ctrl
+  worker_job_name_prefix: arcas_tv_worker
+  job_name_maximum_length: 64
+  core_dump_limit_blocks: 0
+  slurm:
+    comment: field=mse;appl=vasp          # cli_filter 필수 (showappl 허용값)
+    submit_directory_roots: [/scratch, /appsdata]
+    proctrack_type: proctrack/cgroup      # preflight가 scontrol show config와 대조. job 종료 = rank 소멸의 근거
+runtime:
+  potcar_root_environment_variable: VASP_POTCAR_PBE
+  # queue runtime 기본값. 두 파티션은 아키텍처가 달라 queue마다 전부 override한다.
+  mpi_launcher: /usr/bin/srun
+  mpi_arguments: [-n, '{mpi_ranks}', -c, '{cpus_per_rank}', --cpu-bind=cores, '{vasp_binary}']
+  shell_prelude:
+  - source /appsdata/r939a05/apps/vasp-6.5.1/env.sh
+controller:
+  # controller는 계산하지 않는다: CPU 공유 노드 1 rank.
+  nodes: 1
+  cpus_per_node: 256
+  ranks_per_node: 1
+  cpus_per_rank: 1
+  threads_per_rank: 1
+  gres: null
+  exclusive: false
+  placement: null
+  queue_priority: [5thEx_cpu]
+  self_reserve: 1
+  walltime: '24:00:00'
+  polling_interval_s: 120               # squeue 조회 간격 (motd 권장 60 s 이상)
+  lease_s: 1800
+  resubmit_margin_s: 900
+  submission_recovery_grace_s: 300
+  submission_recovery_polling_s: 10
+  maximum_automatic_restarts: 2
+worker:
+  # 순서 = 우선순위. GPU 5 + CPU 3 (5thEx_cpu 5 = controller 1 + self_reserve 1 + worker 3).
+  queue_plan:
+  - queue_name: 5thEx
+    maximum_active_worker_jobs: 5
+  - queue_name: 5thEx_cpu
+    maximum_active_worker_jobs: 3
+  lease_s: 7200
+  heartbeat_s: 3600
+  maximum_calculation_attempts: 1
+  maximum_infrastructure_retries: 3
+  maximum_tasks_per_worker: 300
+  minimum_remaining_walltime_s: 7200
+  worker_walltime_reserve_s: 900
+  task_timeout_s: 82800                 # 24 h − reserve − 여유
+  progress_stall_timeout_s: 1800        # 계산 directory 출력이 30 min 멈추면 교착으로 보고 infrastructure 재시도
+  process_polling_interval_s: 10
+  process_termination_grace_s: 30       # Slurm KillWait 30 s
+  queue_state_shard_count: 64
+queues:
+  5thEx:
+    enabled: true
+    architecture: aarch64
+    nodes: 2                            # IMAGES=8 → image당 GPU 1개 (한강 수동 Pd/Cd 실측 구성)
+    cpus_per_node: 288                  # GH200 4소켓 × 72코어
+    ranks_per_node: 4
+    cpus_per_rank: 72
+    threads_per_rank: 16
+    gres: gpu:4
+    exclusive: true                     # 다중 노드 필수
+    submit_host: null
+    placement: null
+    walltime: '24:00:00'
+    maximum_queued_jobs_per_user: 5
+    maximum_running_jobs_per_user: 5
+    runtime:
+      python_executable: /appsdata/r939a05/conda/aarch64/envs/multi/bin/python
+      vasp_binary_environment_variables: {standard: VASP_GPU_STD, gamma: VASP_GPU_GAM}
+      shell_prelude:
+      - source /appsdata/r939a05/apps/vasp-6.5.1/env.sh
+      - export OMP_NUM_THREADS=16
+      # 2노드 이상 GPU job의 NCCL을 Slingshot libfabric으로(NCCL_NET="AWS Libfabric", NCCL_SOCKET_IFNAME=hsn0-3).
+      # 없으면 NCCL이 관리망 소켓(bond0)으로 떨어져 간헐적 교착(2026-11-04 하루 5회, 07_tests/06 probe로 확인).
+      # controller(5thEx_cpu, x86_64)의 sbatch --export=ALL이 clogin의 x86_64 MODULEPATH를 GPU worker에 물려주므로
+      # aarch64 모듈 경로를 먼저 더한다(2026-11-04 v3g: 이 줄 없이는 `Unable to locate a modulefile`).
+      - module use /apps/Modules/modulefiles/library.aarch64
+      - module load aws-ofi-nccl
+  5thEx_cpu:
+    enabled: true
+    architecture: x86_64
+    nodes: 1
+    cpus_per_node: 256
+    ranks_per_node: 256                 # 8 image × 32 rank
+    cpus_per_rank: 1
+    threads_per_rank: 1
+    gres: null
+    exclusive: true
+    submit_host: null
+    placement: null
+    walltime: '24:00:00'
+    maximum_queued_jobs_per_user: 5
+    maximum_running_jobs_per_user: 5
+    runtime:
+      python_executable: /appsdata/r939a05/conda/x86_64/envs/multi/bin/python
+      vasp_binary_environment_variables: {standard: VASP_CPU_STD, gamma: VASP_CPU_GAM}
+      shell_prelude:
+      - source /appsdata/r939a05/apps/vasp-6.5.1/env.sh
+      - export OMP_NUM_THREADS=1
+artifacts:        # nurion_neb.yaml과 동일 (입력·출력·재시작 파일 삭제 금지)
+  keep_successful_inputs: true
+  keep_successful_light_outputs: true
+  gzip_outcar: false
+  gzip_vasprun_xml: false
+  gzip_compression_level: 6
+  maximum_retained_stdout_bytes: 268435456
+  retained_stdout_head_bytes: 16777216
+  retained_stdout_tail_bytes: 251654144
+  delete_failed_stdout_after_audit: false
+  delete_failed_work_directory_after_audit: false
+  remove_successful_work_directory: false
+  tasks_per_archive: 100
+  remove_wavecar_after_success: false
+  remove_chgcar_after_success: false
+bundle_validation:
+  maximum_archive_members: 100000
+  maximum_uncompressed_bytes: 53687091200
+neb_runtime:
+  maximum_active_band_jobs: 8           # campaign 전체 상한 = worker 합계 (band 하나 = worker 하나)
+  band_task_granularity: stage
+  require_verified_vtst: true
+  maximum_calculation_attempts: 1
+  maximum_infrastructure_retries: 3
+  maximum_same_failure_retries_without_diagnosis: 0
+  retain_committed_bands: true
+  remove_successful_work_directory: false
+  resources_by_queue:
+    5thEx:
+      NCORE: 1                          # image당 1 rank → band 단계는 NCORE·KPAR 모두 1 (GPU 빌드는 NCORE=1 필수)
+      KPAR: 1
+      single_structure: {KPAR: 2}       # endpoint 완화·force validation: 구조 하나를 8 rank·KPAR=1로 band 분산하면
+                                        # GPU 빌드가 CUDA illegal address로 죽는다(07_tests/04, 05 probe). KPAR=2는 정상.
+    5thEx_cpu: {NCORE: 8, KPAR: 1}      # image당 32 rank. pilot에서 NCORE 4/8/16 비교 후 확정
+  capability_manifest: null             # campaign YAML 사본에서 한강 VTST manifest 절대경로로 지정

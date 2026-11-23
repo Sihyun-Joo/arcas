@@ -4,23 +4,24 @@ import numpy as np
 import pytest
 from ase import Atoms
 
-import arcas.workflows.tower_vasp.for_nurion.worker as tower_vasp_worker
+import arcas.workflows.tower_vasp.engine.worker as tower_vasp_worker
 import arcas.workflows.tower_vasp.single_point as single_point_module
 from arcas.calculations.vasp.vasp_inputs import build_potcar_snapshot
 from arcas.calculations.vasp.vasp_results import VaspInputRecord, VaspProcessResult
+from arcas.calculations.vasp.vasp_runner import VaspProgressStalled
 from arcas.storage import atoms_fingerprint, write_atomic_yaml
 from arcas.storage.adsorption_traj_repository import (
     ReconstructedAdsorptionFrame,
 )
 from arcas.storage.vasp_validation_repository import VaspValidationRepository
 from arcas.structures.base import AtomicStructure
-from arcas.workflows.tower_vasp.bundle import extract_nurion_bundle
+from arcas.workflows.tower_vasp.bundle import extract_tower_vasp_bundle
 from arcas.workflows.tower_vasp.configuration import TowerVaspConfig
 from arcas.workflows.tower_vasp.energy_force.preparation import (
     build_energy_force_comparison_structures,
     build_vasp_task_rows,
 )
-from arcas.workflows.tower_vasp.for_nurion.task_queue import (
+from arcas.workflows.tower_vasp.engine.task_queue import (
     TowerVaspFileQueue,
     TowerVaspTaskReference,
 )
@@ -150,12 +151,12 @@ def test_effective_timeout_distinguishes_task_limit_from_worker_deadline() -> No
     ) == (6100, True)
 
 
-def test_worker_restores_force_order_and_commits_terminal_result(
-    tmp_path, monkeypatch
-) -> None:
-    """fake VASP 한 건으로 input sort→force inverse→artifact→queue done을 검증한다."""
+def _energy_force_campaign(tmp_path, config):
+    """fake POTCAR·runtime snapshot을 갖춘 energy_force task 1건짜리 campaign을 만든다.
 
-    config = TowerVaspConfig.from_yaml_paths()
+    반환값은 (campaign, repository, queue)이며 worker 성공/실패 경로 테스트가 같이 쓴다.
+    """
+
     campaign = tmp_path / "campaign"
     repository = VaspValidationRepository.create_new(
         campaign, calculation_type="energy_force_validation"
@@ -174,7 +175,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     repository.write_tasks("prepare", task_rows)
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     task = task_rows[0]
     queue.register(
@@ -205,7 +206,7 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "mpi_launcher": "/usr/bin/true",
             "vasp_binaries": {
                 "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
@@ -217,6 +218,17 @@ def test_worker_restores_force_order_and_commits_terminal_result(
         },
         replace_existing=False,
     )
+
+    return campaign, repository, queue
+
+
+def test_worker_restores_force_order_and_commits_terminal_result(
+    tmp_path, monkeypatch
+) -> None:
+    """fake VASP 한 건으로 input sort→force inverse→artifact→queue done을 검증한다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, repository, queue = _energy_force_campaign(tmp_path, config)
 
     observed: dict[str, tuple[str, ...]] = {}
 
@@ -253,6 +265,47 @@ def test_worker_restores_force_order_and_commits_terminal_result(
     artifact = campaign / result["artifact_path"]
     assert (artifact / "OUTCAR.gz").is_file()
     assert not (artifact / "POTCAR").exists()
+
+
+def test_worker_classifies_output_stall_as_retryable_infrastructure_failure(
+    tmp_path, monkeypatch
+) -> None:
+    """출력이 멈춘 VASP(교착)는 계산 실패가 아니라 infrastructure 재시도로 기록·재큐된다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, repository, queue = _energy_force_campaign(tmp_path, config)
+    observed: dict[str, float] = {}
+
+    def stalled_runner(command, directory, **kwargs):
+        observed["stall"] = kwargs["progress_stall_timeout_s"]
+        raise VaspProgressStalled(
+            "VASP wrote no output for progress_stall_timeout_s=1800"
+        )
+
+    monkeypatch.setattr(tower_vasp_worker, "run_vasp_single_point", stalled_runner)
+    monkeypatch.setattr(
+        tower_vasp_worker,
+        "verify_arcas_source_snapshot",
+        lambda _path: {},
+    )
+    monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "4")
+    monkeypatch.delenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", raising=False)
+    tower_vasp_worker.run_tower_vasp_worker(campaign, "worker-1", config)
+
+    assert observed["stall"] == float(config.hpc.worker["progress_stall_timeout_s"])
+    failures = repository.read_failures().to_pylist()
+    assert {row["stage"] for row in failures} == {"vasp_stall"}
+    assert {row["failure_category"] for row in failures} == {"infrastructure"}
+    assert {row["retryable"] for row in failures} == {True}
+    # 같은 worker가 pending으로 돌아온 task를 다시 집어 infrastructure 한도까지 재시도한 뒤에야
+    # failed로 확정한다(calculation_failure_count는 늘지 않는다).
+    maximum = int(config.hpc.worker["maximum_infrastructure_retries"])
+    assert sorted(row["infrastructure_retry_count"] for row in failures) == list(
+        range(1, maximum + 2)
+    )
+    assert {row["calculation_failure_count"] for row in failures} == {0}
+    assert queue.counts()["failed"] == 1
+    assert queue.counts()["pending"] == 0
 
 
 def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -> None:
@@ -298,11 +351,11 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     )
     extracted = tmp_path / "extracted"
     extracted.mkdir()
-    campaign = extract_nurion_bundle(bundle, extracted)
+    campaign = extract_tower_vasp_bundle(bundle, extracted)
     repository = VaspValidationRepository.open_existing(campaign)
     config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=campaign / "configs/campaign.yaml",
-        nurion_config_path=campaign / "configs/nurion_template.yaml",
+        hpc_config_path=campaign / "configs/hpc_template.yaml",
         vasp_protocol_config_path=campaign / "configs/vasp_protocol.yaml",
         method_registry_path=campaign / "configs/calculation_methods.yaml",
     )
@@ -311,7 +364,7 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     assert prepared["source_to_calculation_cell_basis_permutation"] == [1, 0, 2]
     queue = TowerVaspFileQueue(
         campaign,
-        shard_count=int(config.nurion.worker["queue_state_shard_count"]),
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
     )
     queue.register(
         [
@@ -340,7 +393,7 @@ def test_worker_runs_generic_prepared_structure_to_done(tmp_path, monkeypatch) -
     write_atomic_yaml(
         campaign / "provenance/runtime_snapshot.yaml",
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "mpi_launcher": "/usr/bin/true",
             "vasp_binaries": {
                 "standard": {"path": "/usr/bin/true", "sha256": "0" * 64},
@@ -429,6 +482,26 @@ def test_worker_routes_gamma_only_inputs_to_the_gamma_binary() -> None:
     )
     with pytest.raises(ValueError, match="variant 'ncl'"):
         tower_vasp_worker._vasp_command(snapshot, 4, "ncl")
+    # Slurm srun -c 용 {cpus_per_rank} token은 snapshot 값으로 치환되고, 값이 없으면 오류다.
+    slurm = {
+        **snapshot,
+        "mpi_arguments": [
+            "-n",
+            "{mpi_ranks}",
+            "-c",
+            "{cpus_per_rank}",
+            "{vasp_binary}",
+        ],
+    }
+    with pytest.raises(ValueError, match="cpus_per_rank"):
+        tower_vasp_worker._vasp_command(slurm, 8, standard)
+    assert tower_vasp_worker._vasp_command({**slurm, "cpus_per_rank": 72}, 8, standard)[
+        1:4
+    ] == ("-n", "8", "-c")
+    assert (
+        tower_vasp_worker._vasp_command({**slurm, "cpus_per_rank": 72}, 8, standard)[4]
+        == "72"
+    )
 
 
 def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatch):
@@ -446,14 +519,16 @@ def test_native_worker_forwards_pbs_provenance_and_deadline(tmp_path, monkeypatc
     config = TowerVaspConfig.from_yaml_paths(
         campaign_config_path=default_config_path("workflows/tower_vasp/neb.yaml")
     )
-    expected = {"pbs_job_id": "51.server", "mpi_ranks": 64}
+    expected = {"scheduler_job_id": "51.server", "mpi_ranks": 64}
     monkeypatch.setenv("PBS_JOBID", "51.server")
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
     monkeypatch.setenv("ARCAS_TOWER_VASP_DEADLINE_EPOCH_S", "1234.5")
+    from arcas.workflows.tower_vasp.for_nurion.pbs import PbsScheduler
+
     monkeypatch.setattr(
-        tower_vasp_worker,
-        "_execution_provenance",
-        lambda worker, ranks: expected if (worker, ranks) == ("w", 64) else None,
+        PbsScheduler,
+        "execution_provenance",
+        lambda self, worker, ranks: expected if (worker, ranks) == ("w", 64) else None,
     )
     observed = {}
 
@@ -485,7 +560,7 @@ def test_native_worker_requires_actual_pbs_environment(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("PBS_JOBID", raising=False)
     monkeypatch.setenv("ARCAS_TOWER_VASP_MPI_RANKS", "64")
-    with pytest.raises(RuntimeError, match="PBS allocation"):
+    with pytest.raises(RuntimeError, match="scheduler allocation"):
         tower_vasp_worker.run_tower_vasp_worker(tmp_path, "w", config)
     monkeypatch.setenv("PBS_JOBID", "51.server")
     monkeypatch.delenv("ARCAS_TOWER_VASP_MPI_RANKS", raising=False)

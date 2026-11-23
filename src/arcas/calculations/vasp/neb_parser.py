@@ -14,8 +14,12 @@ from arcas.calculations.vasp.vasp_results import IonicFrame
 from arcas.config.checksums import file_sha256
 
 _STEP = re.compile(r"\bIteration\s+(\d+)\s*\(", re.I)
-_RESIDUAL = re.compile(r"NEB:\s*forces:\s*max,?\s*RMS\s*=?\s*([-+0-9.Ee]+)", re.I)
-_CLIMBER = re.compile(r"(?:NEB:\s*)?climbing\s+image\s*(?:=|:)?\s*(\d+)", re.I)
+# VTST 6.5.1 chain.F FORMAT 4693. 줄 시작을 고정해 ML-Forces(4696)를 제외한다.
+_RESIDUAL = re.compile(
+    r"^\s*FORCES:\s*max\s+atom,\s*RMS\s+([-+0-9.EeDd]+)\s+([-+0-9.EeDd]+)\s*$",
+    re.I,
+)
+_CLIMBER = re.compile(r"^\s*NEB:\s*no climbing image found\s*$", re.I)
 
 
 def _evidence(path: Path) -> dict:
@@ -25,8 +29,7 @@ def _evidence(path: Path) -> dict:
         "normal": False,
         "converged_step": None,
         "residuals": {},
-        "climber": None,
-        "climber_step": None,
+        "no_climber_steps": set(),
     }
     if not path.is_file():
         return result
@@ -42,14 +45,14 @@ def _evidence(path: Path) -> dict:
                 result["converged_step"] = result["step"]
             match = _RESIDUAL.search(line)
             if match:
-                value = float(match.group(1))
-                if not np.isfinite(value) or value < 0:
-                    raise ValueError("non-finite/negative native NEB residual")
-                result["residuals"][result["step"]] = value
-            match = _CLIMBER.search(line)
-            if match:
-                result["climber"] = int(match.group(1))
-                result["climber_step"] = result["step"]
+                values = tuple(
+                    float(v.lower().replace("d", "e")) for v in match.groups()
+                )
+                if not np.isfinite(values).all() or min(values) < 0:
+                    raise ValueError("non-finite/negative native NEB force summary")
+                result["residuals"][result["step"]] = values
+            if _CLIMBER.match(line):
+                result["no_climber_steps"].add(result["step"])
     return result
 
 
@@ -62,6 +65,7 @@ def read_band(
     endpoint_refs: Sequence[str],
     force_source: str = "unknown",
     max_steps: int | None = None,
+    stage: str = "ordinary",
 ) -> StageResult:
     """완결 공통 frame과 실제 stage 종료 사실을 분리해서 반환한다.
 
@@ -69,13 +73,23 @@ def read_band(
     -----------
     endpoint 평가와 commit 참조는 별도 task에서 전달합니다. moving image들에 모두
     존재하는 iteration만 band frame이며, 진행량은 불완전 마지막 출력까지 포함합니다.
+    stage가 climbing이면 VTST 6.5.1 neb.F의 최대 TOTEN 규칙(330–350행)에 따라
+    마지막 공통 frame의 moving image 중 최고점을 추론합니다. 같은 값이면 첫 이미지입니다.
+    ARCAS의 band INCAR는 EFIRST/ELAST를 쓰지 않아 endpoint는 이 추론에 넣지 않습니다.
     반환값
     ------
     매-step trajectory용 frames와 최종 frame을 가진 StageResult.
     오류/주의
     ---------
     공통 frame이 없으면 아직 읽을 수 없는 상태입니다. 컨트롤러가 다음 poll에서 재시도합니다.
+    VTST 6.5.1 chain.F의 FORMAT 4693(``FORCES: max atom, RMS``)에서 두 값을
+    같은 step에 기록하되, 잔차는 NEB 투영 뒤의 원자별 힘 크기 최대값(첫 값)만 씁니다.
+    RMS와 ML-Forces, 투영 전 raw force는 밴드 수렴 잔차로 쓰지 않습니다.
+    VTST는 climber 번호를 출력하지 않습니다. 같은 step의 "NEB: no climbing image found"
+    (neb.F 352행)가 있으면 추론하지 않습니다. endpoint를 포함한 최고점 검사는 별도입니다.
     """
+    if stage not in {"ordinary", "climbing"}:
+        raise ValueError("stage must be ordinary or climbing")
     if (
         isinstance(n_images_total, bool)
         or not isinstance(n_images_total, int)
@@ -134,31 +148,35 @@ def read_band(
         and any(fact["converged_step"] == final.step for fact in facts + extra)
     )
     residuals = [
-        fact["residuals"][final.step]
+        fact["residuals"][final.step][0]
         for fact in facts
         if final.step in fact["residuals"]
     ]
     residual = max(residuals) if len(residuals) == len(facts) else None
-    climbers = {
-        fact["climber"]
-        for fact in facts + extra
-        if fact["climber"] is not None and fact["climber_step"] in {0, final.step}
-    }
-    if len(climbers) > 1:
-        raise ValueError("contradictory native climbing-image evidence")
-    climber = next(iter(climbers)) if climbers else None
+    no_climber = stage == "climbing" and any(
+        final.step in fact["no_climber_steps"] for fact in facts + extra
+    )
+    climber = (
+        max(
+            range(1, n_images_total - 1),
+            key=lambda index: final.images[index].free_energy_eV,
+        )
+        if stage == "climbing" and not no_climber
+        else None
+    )
     evidence = tuple(
         label
         for label, ok in (
             ("normal_termination", normal),
             ("native_required_accuracy", converged),
             ("common_ionic_frame", True),
-            ("native_climber", climber is not None),
+            ("inferred_energy_rule", climber is not None),
+            ("no_climbing_image_found", no_climber),
         )
         if ok
     )
     history = tuple(
-        (step, max(fact["residuals"][step] for fact in facts))
+        (step, max(fact["residuals"][step][0] for fact in facts))
         for step in common
         if all(step in fact["residuals"] for fact in facts)
     )
