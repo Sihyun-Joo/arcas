@@ -11,8 +11,9 @@ position_tolerance_A: 1.0e-8
 duplicate_tolerance_A: 1.0e-10
 periodic_branch_tolerance_A: 1.0e-8
 # Same-method re-evaluation diagnostics; not chemical accuracy or convergence gates.
-evaluation_energy_tolerance_eV: 1.0e-6
-evaluation_force_tolerance_eV_A: 1.0e-5
+# configs/calculations/neb.yaml의 2026-11-02 사용자 결정(1b539e7)과 맞춘 회귀 기준.
+evaluation_energy_tolerance_eV: 1.0e-3
+evaluation_force_tolerance_eV_A: 1.0e-3
 periodic_policy: explicit
 idpp_enabled: true
 idpp_on_seed: false

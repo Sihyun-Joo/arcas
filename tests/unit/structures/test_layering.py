@@ -294,7 +294,7 @@ PLOTTING_LIBRARIES = {"matplotlib", "pyvista"}
 #: 그리지 않고 설치 여부만 확인하는 import. 제출 전 검사(preflight)가 원격 작업에 필요한
 #: 의존성을 미리 확인하는 것이므로 그림 코드가 아니며, 옮길 대상도 아니다.
 PLOTTING_AVAILABILITY_CHECKS = {
-    "arcas.workflows.tower_vasp.for_nurion.submission",
+    "arcas.workflows.tower_vasp.engine.submission",
 }
 
 
