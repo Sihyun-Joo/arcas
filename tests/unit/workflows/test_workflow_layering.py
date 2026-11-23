@@ -203,6 +203,37 @@ def test_surface_energy_workflow_fills_gamma_then_wulff_consumes_it(
     assert all(value is not None for value in stability.column("wulff_ok").to_pylist())
 
 
+def test_wulff_figure_reads_the_same_stored_gamma(
+    tmp_path, cubic_bulk, executor, font_ready
+) -> None:
+    """그림도 run_wulff와 같은 저장 γ·대표 규칙으로 만들고, 면 넓이 비율이 같아야 한다."""
+
+    from arcas.workflows.wulff_run import run_wulff_figure
+
+    repository = PropertyRepository(tmp_path / "properties", create=True)
+    run_surface_energy(
+        cubic_bulk,
+        executor=executor,
+        property_repository=repository,
+        part_name="g0001",
+        millers=[(1, 0, 0), (1, 1, 1)],
+    )
+    wulff = run_wulff(cubic_bulk, property_repository=repository, part_name="g0001")
+    paths = run_wulff_figure(
+        cubic_bulk, property_repository=repository, output_directory=tmp_path / "fig"
+    )
+    assert paths["png"].is_file() and paths["pdf"].is_file()
+    if wulff.result.wulff_ok:
+        import json
+
+        record = json.loads(paths["provenance"].read_text(encoding="utf-8"))
+        fractions = record["plot_metadata"]["area_fractions"]
+        assert sum(fractions) == pytest.approx(1.0, abs=1e-6)
+        assert sorted(f for f in fractions if f > 0) == pytest.approx(
+            sorted(wulff.result.to_dict()["stable_area"])
+        )
+
+
 def test_relaxed_gamma_cuts_slabs_from_the_relaxed_bulk(
     tmp_path, cubic_bulk, executor, monkeypatch
 ) -> None:

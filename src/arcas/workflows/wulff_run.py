@@ -20,12 +20,22 @@ surface_energy stage (γ)
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pymatgen.io.ase import AseAtomsAdaptor
 
-from arcas.properties import PropertyConfig, FacetEnergy, WulffResult, build_wulff_result
+from arcas.properties import (
+    FacetEnergy,
+    PropertyConfig,
+    WulffResult,
+    build_wulff_result,
+)
+from arcas.properties.wulff import wulff_geometry
 from arcas.storage import PropertyRepository
 from arcas.structures import Bulk, make_spacegroup_analyzer
+
+if TYPE_CHECKING:
+    from arcas.plots.plot_config import SheetConfig, WulffPlotConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +87,19 @@ def collect_facet_energies(
             )
         )
     return tuple(sorted(facets, key=lambda item: item.surface_id))
+
+
+def _wulff_lattice(bulk: Bulk):
+    """Wulff 계산과 그림이 같은 공간군·conventional 격자를 쓰도록 한 곳에서 구한다."""
+    conventional = bulk.to_conventional()
+    analyzer = make_spacegroup_analyzer(
+        AseAtomsAdaptor.get_structure(conventional.to_atoms(copy=False)),
+        config=conventional.config,
+    )
+    return (
+        int(analyzer.get_space_group_number()),
+        conventional.to_atoms(copy=False).cell.array,
+    )
 
 
 def run_wulff(
@@ -147,15 +170,11 @@ def run_wulff(
         raise ValueError(f"no stored gamma for bulk {bulk_id!r}")
 
     analysis = property_config or PropertyConfig.from_yaml()
-    conventional = bulk.to_conventional()
-    analyzer = make_spacegroup_analyzer(
-        AseAtomsAdaptor.get_structure(conventional.to_atoms(copy=False)),
-        config=conventional.config,
-    )
+    spacegroup, conventional_cell = _wulff_lattice(bulk)
     result = build_wulff_result(
         bulk_id=bulk_id,
-        spacegroup=int(analyzer.get_space_group_number()),
-        conventional_cell=conventional.to_atoms(copy=False).cell.array,
+        spacegroup=spacegroup,
+        conventional_cell=conventional_cell,
         facets=facets,
         config=analysis.wulff,
     )
@@ -164,3 +183,70 @@ def run_wulff(
     row["method_id"] = method_id
     property_repository.write_stage("bulk_wulff", part_name, [row])
     return WulffRunResult(bulk_id, result, len(facets), missing)
+
+
+
+def run_wulff_figure(
+    bulk: Bulk,
+    *,
+    property_repository: PropertyRepository,
+    output_directory,
+    stem: str = "wulff",
+    property_config: PropertyConfig | None = None,
+    plot_config: WulffPlotConfig | None = None,
+    sheet_config: SheetConfig | None = None,
+):
+    """저장된 γ로 한 Bulk의 Wulff 입자 그림을 저장한다.
+
+    입력값
+    ------
+    bulk, property_repository, property_config
+        :func:`run_wulff`와 같다. 같은 대표 termination 규칙과 격자 변환을 쓴다.
+    output_directory, stem
+        그림을 저장할 위치와 파일 이름 앞부분.
+    plot_config, sheet_config
+        시점·원근·조명·그림자·색과 공통 sheet 설정. ``None``이면 기본 YAML.
+
+    반환값
+    ------
+    :func:`arcas.plots.sheet.save_sheet`가 쓴 파일 경로 mapping.
+
+    오류
+    ----
+    저장된 γ가 없거나 Wulff를 만들 수 없는 입력(γ ≤ 0 등)이면 ``ValueError``. 그림 파일이
+    이미 있으면 ``FileExistsError``.
+    """
+    # 그림 의존성(matplotlib)은 선택 사항이므로, Wulff 계산만 하는 환경에서도 이 모듈을
+    # import할 수 있게 그림 함수 안에서만 불러온다.
+    from arcas.plots.plot_config import WulffPlotConfig
+    from arcas.plots.sheet import save_sheet
+    from arcas.plots.wulff import plot_wulff
+
+    bulk.require_persistent_identity()
+    bulk_id = str(bulk.bulk_id)
+    facets = collect_facet_energies(property_repository, bulk_id)
+    if not facets:
+        raise ValueError(f"no stored gamma for bulk {bulk_id!r}")
+    analysis = property_config or PropertyConfig.from_yaml()
+    plot_config = plot_config or WulffPlotConfig.from_yaml()
+    spacegroup, conventional_cell = _wulff_lattice(bulk)
+    geometry = wulff_geometry(
+        spacegroup=spacegroup,
+        conventional_cell=conventional_cell,
+        facets=facets,
+        config=analysis.wulff,
+    )
+    sheet = plot_wulff(geometry, config=plot_config, sheet_config=sheet_config)
+    return save_sheet(
+        sheet,
+        output_directory,
+        stem,
+        provenance={
+            "workflow": "arcas.workflows.wulff_run.run_wulff_figure",
+            "bulk_id": bulk_id,
+            "spacegroup": spacegroup,
+            "surface_ids": sorted({facet.surface_id for facet in facets}),
+            "wulff_plot_config": plot_config.to_dict(),
+        },
+    )
+

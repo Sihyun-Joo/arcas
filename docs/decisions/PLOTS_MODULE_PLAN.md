@@ -469,3 +469,30 @@ Janus PDOS가 급하면 단계 5를 단계 3 앞으로 옮긴다. 단계 5는 �
 - 실제 LORBIT 11 계산과 실제 CHGCAR 차이로는 아직 그려 보지 않았다.
 - Arial이 없는 서버에서는 그림 단계가 오류로 멈춘다(MANUAL 방침). NEB의 `check_plot`은 계산 전에 이를 알린다.
 
+### 추가: 위아래로 쌓은 pDOS — 2026-11-24 승인·구현
+
+| 계층 | 변경 |
+|---|---|
+| `properties/electronic_structure.py` | `DosSelection.orbital`에 여러 궤도(한 곡선으로 합산), `DosSelection.per_atom`(원자 수로 나눔), `element_channel_groups`(원소×채널 자동 선택, DOS가 0인 채널 제외). DOS가 0인 묶음의 band center는 `None` |
+| `plots/plot_config.py` | `DosPanelSpec(title, curves, colors)`, `DosStackPlotConfig`(YAML `dos_stack`), 예약 곡선 이름 `TOTAL_DOS_CURVE = "total"` |
+| `plots/sheet.py` | `new_sheet(height_ratios=...)`, `add_legend(ncols=...)` |
+| `plots/electronic_structure.py` | `plot_dos_stack(dos, panels)` |
+| `workflows/electronic_structure_run.py` | `run_dos(layout="single" | "stack", panels=...)`. panels를 생략하면 groups가 없을 때 Total + 원소별 패널, 있을 때 Total + 그룹별 패널 |
+
+검증: 새 테스트 3개(합산·원자당 정규화·자동 원소 패널·사용자 패널·오류). 전체 pytest 34 failed / 922 passed로
+HEAD 기준(35 failed)과 비교해 새 실패 없음(실패는 로컬 ASE 3.26 고정 문제의 NEB 테스트).
+
+### 추가: Wulff 입자 그림 — 2026-11-24 승인·구현
+
+| 계층 | 변경 |
+|---|---|
+| `properties/wulff.py` | `WulffFacet`, `WulffGeometry`(`direction([uvw])`), `wulff_geometry(spacegroup, conventional_cell, facets, config)`. `facets`는 `FacetEnergy` 목록 또는 `{(h,k,l): γ}`. 대표 γ 선택과 R-trigonal 변환은 `build_wulff_result`와 같은 helper(`_representatives`, `_wulff_basis`)를 쓰도록 분리했다. pymatgen `facet.miller`는 family 대표이므로 등가면 지수는 법선에서 구한다 |
+| `plots/plot_config.py` | `WulffPlotConfig`(YAML `configs/plots/wulff.yaml`) |
+| `plots/wulff.py` | `plot_wulff(geometry)`, `camera_frame`, `miller_label`. 뒷면 제거 + 깊이 정렬 벡터 렌더링, Blinn–Phong 음영, 빛 방향 바닥 그림자(여러 겹으로 가장자리 번짐), orthographic/perspective |
+| `workflows/wulff_run.py` | `run_wulff_figure(bulk, property_repository, output_directory)`. `run_wulff`와 같은 공간군·격자 helper(`_wulff_lattice`). 그림 import는 함수 안(matplotlib 없는 환경에서도 Wulff 계산 가능) |
+
+조절 가능: 시점([uvw] 또는 각도, 위쪽, roll), 원근과 카메라 거리, 빛 방향·ambient·diffuse·specular·shininess,
+그림자 켜기·색·진하기·번짐·겹 수·바닥 간격, 면 색(family별 지정 또는 γ 색 지도), 모서리, 범례 위치, 면 이름과 그 최소 화면 넓이.
+
+검증: Wulff 기하·그림 테스트 6개, workflow end-to-end 1개(넓이 비율이 `run_wulff` 결과와 같음). 기존 Wulff 테스트 18개 그대로 통과.
+

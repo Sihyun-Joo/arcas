@@ -717,7 +717,13 @@ class RenderConfig:
         )
 
 
-_ELECTRONIC_SECTIONS = frozenset({"dos", "band_structure"})
+_ELECTRONIC_SECTIONS = frozenset({"dos", "band_structure", "dos_stack"})
+
+#: 쌓은 pDOS 패널에서 총 DOS를 뜻하는 예약 곡선 이름.
+TOTAL_DOS_CURVE = "total"
+
+#: 패널 제목 위치.
+_TITLE_LOCATIONS = frozenset({"upper_left", "upper_right"})
 
 
 def _require_window(name: str, value: Any) -> tuple[float, float]:
@@ -912,4 +918,236 @@ class IsosurfaceConfig:
         """``configs/plots/charge.yaml``의 ``isosurface`` 절을 읽는다."""
         return _load_section(
             cls, "plots/charge.yaml", path, "isosurface", _CHARGE_SECTIONS
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DosPanelSpec:
+    """쌓은 pDOS의 패널 하나: 제목과 그 안에 그릴 곡선.
+
+    Attributes
+    ----------
+    title
+        패널 안에 쓸 이름. matplotlib 수식 가능(예: ``$\\mathrm{O^{III}}$ (p)``).
+    curves
+        그릴 곡선 이름. ``properties.summarize_dos``의 ``groups`` 이름이거나, 총 DOS를 뜻하는
+        ``"total"``(:data:`TOTAL_DOS_CURVE`).
+    colors
+        곡선별 색. 비우면 sheet 팔레트 순서. 주면 ``curves``와 같은 개수이고, 항목을 ``None``으로
+        두면 그 곡선만 팔레트 색을 쓴다.
+    """
+
+    title: str
+    curves: tuple[str, ...]
+    colors: tuple[str | None, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.title, str):
+            raise ValueError("panel title must be a string")
+        _require_text_sequence("curves", self.curves, allow_empty=False)
+        object.__setattr__(self, "curves", tuple(self.curves))
+        colors = tuple(self.colors or ())
+        if colors and len(colors) != len(self.curves):
+            raise ValueError("panel colors must match curves one to one")
+        if any(color is not None and not isinstance(color, str) for color in colors):
+            raise ValueError("panel colors must be color strings or null")
+        object.__setattr__(self, "colors", colors)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "curves": list(self.curves),
+            "colors": list(self.colors),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DosStackPlotConfig:
+    """위아래로 쌓은 pDOS 그림(맨 위 Total, 아래 원소·원자 패널)의 모양."""
+
+    width: str | float
+    panel_height_mm: float
+    total_height_ratio: float
+    energy_window_eV: tuple[float, float]
+    total_color: str
+    total_fill_alpha: float
+    fermi_line_style: str
+    fermi_line_width: float
+    spin_down_negative: bool
+    independent_y: bool
+    y_margin_fraction: float
+    show_y_ticks: bool
+    y_label: str
+    panel_spacing: float
+    title_location: str
+    title_margin_fraction: float
+    show_curve_legend: bool
+    legend_location: str
+    legend_one_row: bool
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_text("legend_location", self.legend_location)
+        _require_bool("legend_one_row", self.legend_one_row)
+        for name in ("panel_height_mm", "total_height_ratio", "fermi_line_width"):
+            _require_positive(name, getattr(self, name))
+        for name in ("panel_spacing", "y_margin_fraction"):
+            _require_nonnegative(name, getattr(self, name))
+        _require_text("total_color", self.total_color)
+        _require_line_style("fermi_line_style", self.fermi_line_style)
+        for name in (
+            "spin_down_negative",
+            "independent_y",
+            "show_y_ticks",
+            "show_curve_legend",
+        ):
+            _require_bool(name, getattr(self, name))
+        if not _is_real(self.total_fill_alpha) or not 0 <= self.total_fill_alpha <= 1:
+            raise ValueError("total_fill_alpha must be between zero and one")
+        if not isinstance(self.y_label, str):
+            raise ValueError("y_label must be a string")
+        if self.title_location not in _TITLE_LOCATIONS:
+            raise ValueError(
+                f"title_location must be one of {sorted(_TITLE_LOCATIONS)}"
+            )
+        if (
+            not _is_real(self.title_margin_fraction)
+            or not 0 <= self.title_margin_fraction < 0.5
+        ):
+            raise ValueError("title_margin_fraction must be in [0, 0.5)")
+        object.__setattr__(
+            self,
+            "energy_window_eV",
+            _require_window("energy_window_eV", self.energy_window_eV),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "DosStackPlotConfig":
+        """``configs/plots/electronic_structure.yaml``의 ``dos_stack`` 절을 읽는다."""
+        return _load_section(
+            cls,
+            "plots/electronic_structure.yaml",
+            path,
+            "dos_stack",
+            _ELECTRONIC_SECTIONS,
+        )
+
+
+#: Wulff 그림 투영 방식.
+_WULFF_PROJECTIONS = frozenset({"orthographic", "perspective"})
+
+#: Wulff 면 색 방식.
+_WULFF_COLOR_MODES = frozenset({"family", "gamma"})
+
+
+def _require_vector(name: str, value: Any) -> tuple[float, float, float]:
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 3
+        or not all(_is_real(item) for item in value)
+        or not any(value)
+    ):
+        raise ValueError(f"{name} must contain three finite numbers, not all zero")
+    return tuple(float(item) for item in value)
+
+
+def _require_unit(name: str, value: Any) -> None:
+    if not _is_real(value) or not 0 <= value <= 1:
+        raise ValueError(f"{name} must be between zero and one")
+
+
+@dataclass(frozen=True, slots=True)
+class WulffPlotConfig:
+    """Wulff 입자 그림의 시점·원근·조명·그림자·색 설정."""
+
+    width: str | float
+    height_mm: float
+    view_direction: tuple[float, float, float] | None
+    up_direction: tuple[float, float, float]
+    elevation_deg: float
+    azimuth_deg: float
+    roll_deg: float
+    projection: str
+    perspective_distance: float
+    light_direction: tuple[float, float, float]
+    ambient: float
+    diffuse: float
+    specular: float
+    shininess: float
+    color_mode: str
+    family_colors: dict[str, str]
+    gamma_colormap: str
+    edge_color: str
+    edge_width: float
+    shadow: bool
+    shadow_color: str
+    shadow_alpha: float
+    shadow_softness: float
+    shadow_layers: int
+    shadow_gap: float
+    show_legend: bool
+    legend_location: str
+    label_facets: bool
+    label_min_screen_fraction: float
+    margin_fraction: float
+    source_path: str | None = None
+    source_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_width("width", self.width)
+        _require_positive("height_mm", self.height_mm)
+        if self.view_direction is not None:
+            object.__setattr__(
+                self,
+                "view_direction",
+                _require_vector("view_direction", self.view_direction),
+            )
+        for name in ("up_direction", "light_direction"):
+            object.__setattr__(self, name, _require_vector(name, getattr(self, name)))
+        if not _is_real(self.elevation_deg) or not -90 <= self.elevation_deg <= 90:
+            raise ValueError("elevation_deg must be between -90 and 90")
+        for name in ("azimuth_deg", "roll_deg"):
+            if not _is_real(getattr(self, name)):
+                raise ValueError(f"{name} must be finite")
+        if self.projection not in _WULFF_PROJECTIONS:
+            raise ValueError(f"projection must be one of {sorted(_WULFF_PROJECTIONS)}")
+        if not _is_real(self.perspective_distance) or self.perspective_distance <= 1:
+            raise ValueError(
+                "perspective_distance must exceed 1 (camera outside the particle)"
+            )
+        for name in ("ambient", "diffuse", "specular", "shadow_alpha"):
+            _require_unit(name, getattr(self, name))
+        for name in ("shininess", "edge_width", "shadow_softness", "shadow_gap"):
+            _require_nonnegative(name, getattr(self, name))
+        if self.color_mode not in _WULFF_COLOR_MODES:
+            raise ValueError(f"color_mode must be one of {sorted(_WULFF_COLOR_MODES)}")
+        if not isinstance(self.family_colors, dict) or not all(
+            isinstance(key, str) and isinstance(color, str)
+            for key, color in self.family_colors.items()
+        ):
+            raise ValueError("family_colors must map 'h,k,l' strings to color strings")
+        object.__setattr__(self, "family_colors", dict(self.family_colors))
+        for name in ("gamma_colormap", "edge_color", "shadow_color", "legend_location"):
+            _require_text(name, getattr(self, name))
+        if type(self.shadow_layers) is not int or self.shadow_layers < 1:
+            raise ValueError("shadow_layers must be a positive integer")
+        for name in ("shadow", "show_legend", "label_facets"):
+            _require_bool(name, getattr(self, name))
+        if not _is_real(self.margin_fraction) or not 0 <= self.margin_fraction < 0.5:
+            raise ValueError("margin_fraction must be in [0, 0.5)")
+        _require_unit("label_min_screen_fraction", self.label_min_screen_fraction)
+
+    def to_dict(self) -> dict[str, Any]:
+        return _plain_dict(self)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "WulffPlotConfig":
+        """``configs/plots/wulff.yaml``의 ``wulff`` 절을 읽는다."""
+        return _load_section(
+            cls, "plots/wulff.yaml", path, "wulff", frozenset({"wulff"})
         )

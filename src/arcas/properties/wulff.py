@@ -53,9 +53,9 @@ import numpy as np
 from pymatgen.analysis.wulff import WulffShape
 from pymatgen.core import Lattice
 
-from arcas.structures.structure_identifiers import miller_text
 from arcas.properties.property_config import WulffConfig
 from arcas.structures.millers import transform_miller_index
+from arcas.structures.structure_identifiers import miller_text
 
 #: 유한한 γ가 하나도 없어 대표를 고를 수 없다.
 FAIL_NO_FINITE_GAMMA = "no_finite_gamma"
@@ -358,6 +358,65 @@ def _uses_r_trigonal_basis(
     )
 
 
+def _representatives(
+    facets: Sequence[FacetEnergy], config: WulffConfig
+) -> tuple[list[tuple[tuple[int, int, int], FacetEnergy, list[FacetEnergy]]], int]:
+    """Miller마다 대표 termination과 동률 목록을 고르고, 유한한 γ가 없는 Miller 수를 센다.
+
+    :func:`build_wulff_result`와 :func:`wulff_geometry`가 같은 대표를 쓰도록 한 곳에 둔다.
+    """
+    by_miller: dict[tuple[int, int, int], list[FacetEnergy]] = {}
+    for facet in facets:
+        by_miller.setdefault(tuple(int(v) for v in facet.miller), []).append(facet)
+
+    representatives: list[tuple[tuple[int, int, int], FacetEnergy, list[FacetEnergy]]] = []
+    invalid_millers = 0
+    for miller in sorted(by_miller):
+        # 유한하지 않은 γ 는 "값이 틀렸다" 가 아니라 "아직 없다" 이므로 대표 후보에서 뺀다.
+        # 음수·0 은 실제로 계산된 값이므로 여기서 거르지 않고 대표가 될 수 있다.
+        finite = [facet for facet in by_miller[miller] if np.isfinite(facet.gamma)]
+        if not finite:
+            invalid_millers += 1
+            continue
+        best = select_representative(finite)
+        ties = [
+            facet
+            for facet in finite
+            if facet.gamma - best.gamma <= config.tie_tolerance_J_m2
+        ]
+        ties.sort(
+            key=lambda facet: representative_order_key(
+                gamma=facet.gamma,
+                t_idx=facet.t_idx,
+                surface_id=facet.surface_id,
+            )
+        )
+        representatives.append((miller, best, ties))
+    return representatives, invalid_millers
+
+
+def _wulff_basis(
+    spacegroup: int,
+    cell: np.ndarray,
+    millers_conventional: Sequence[tuple[int, int, int]],
+    config: WulffConfig,
+) -> tuple[np.ndarray, list[tuple[int, int, int]]] | None:
+    """Wulff를 만들 격자와 그 격자의 Miller를 돌려준다.
+
+    R-trigonal 결정은 primitive 격자로 바꾼다. 변환 뒤 서로 다른 Miller가 겹치면 ``None``.
+    """
+    if _uses_r_trigonal_basis(spacegroup, cell, config):
+        lattice_matrix = config.transformation_matrix @ cell
+        millers_wulff = [
+            transform_miller_index(config.transformation_matrix, miller)
+            for miller in millers_conventional
+        ]
+        if len(set(millers_wulff)) != len(millers_wulff):
+            return None
+        return lattice_matrix, millers_wulff
+    return cell, list(millers_conventional)
+
+
 def _failure_result(
     *,
     bulk_id: str,
@@ -455,35 +514,7 @@ def build_wulff_result(
     if not facets:
         raise ValueError("at least one FacetEnergy is required")
 
-    by_miller: dict[tuple[int, int, int], list[FacetEnergy]] = {}
-    for facet in facets:
-        by_miller.setdefault(tuple(int(v) for v in facet.miller), []).append(facet)
-
-    representatives: list[tuple[tuple[int, int, int], FacetEnergy, list[FacetEnergy]]] = []
-    invalid_millers = 0
-    for miller in sorted(by_miller):
-        # 유한하지 않은 γ 는 "값이 틀렸다" 가 아니라 "아직 없다" 이므로 대표 후보에서 뺀다.
-        # 음수·0 은 실제로 계산된 값이므로 여기서 거르지 않고 대표가 될 수 있다.
-        finite = [
-            facet for facet in by_miller[miller] if np.isfinite(facet.gamma)
-        ]
-        if not finite:
-            invalid_millers += 1
-            continue
-        best = select_representative(finite)
-        ties = [
-            facet
-            for facet in finite
-            if facet.gamma - best.gamma <= config.tie_tolerance_J_m2
-        ]
-        ties.sort(
-            key=lambda facet: representative_order_key(
-                gamma=facet.gamma,
-                t_idx=facet.t_idx,
-                surface_id=facet.surface_id,
-            )
-        )
-        representatives.append((miller, best, ties))
+    representatives, invalid_millers = _representatives(facets, config)
 
     if not representatives:
         return _failure_result(
@@ -522,17 +553,10 @@ def build_wulff_result(
         return _fail(FAIL_ZERO_GAMMA)
 
     millers_conventional = [item[0] for item in representatives]
-    if _uses_r_trigonal_basis(spacegroup, cell, config):
-        lattice_matrix = config.transformation_matrix @ cell
-        millers_wulff = [
-            transform_miller_index(config.transformation_matrix, miller)
-            for miller in millers_conventional
-        ]
-        if len(set(millers_wulff)) != len(millers_wulff):
-            return _fail(FAIL_PRIM_HKL_COLLISION)
-    else:
-        lattice_matrix = cell
-        millers_wulff = millers_conventional
+    basis = _wulff_basis(spacegroup, cell, millers_conventional, config)
+    if basis is None:
+        return _fail(FAIL_PRIM_HKL_COLLISION)
+    lattice_matrix, millers_wulff = basis
 
     lattice = Lattice(lattice_matrix)
     try:
@@ -646,3 +670,194 @@ def build_wulff_result(
                 values["unstable_gamma_hull"]
             )
     return WulffResult(values)
+
+
+@dataclass(frozen=True, slots=True)
+class WulffFacet:
+    """Wulff 다면체의 면 하나(대칭 등가면 하나하나가 별도 면이다).
+
+    Attributes
+    ----------
+    family_index
+        :attr:`WulffGeometry.families`에서 이 면이 속한 Miller family 번호.
+    miller
+        이 면 자체의 Miller 지수(Wulff를 만든 격자 기준, 대칭 등가면).
+    gamma
+        이 면의 γ (J/m²). family 대표 γ와 같다.
+    normal
+        (3,) 바깥쪽 단위 법선(직교좌표).
+    vertices
+        (k, 3) 면 꼭짓점. 바깥에서 볼 때 반시계 방향으로 정렬한 볼록 다각형이다.
+    """
+
+    family_index: int
+    miller: tuple[int, int, int]
+    gamma: float
+    normal: np.ndarray
+    vertices: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class WulffGeometry:
+    """그림을 그릴 수 있는 Wulff 다면체 기하.
+
+    좌표 단위는 γ 비례 길이(Wulff 정리의 h_i ∝ γ_i)이며 실제 입자 크기가 아니다.
+
+    Attributes
+    ----------
+    facets
+        넓이가 0이 아닌 면들.
+    families
+        conventional cell 기준 Miller family(대표 γ를 넣은 순서).
+    family_gamma
+        family별 대표 γ (J/m²).
+    area_fractions
+        family별 넓이 비율(0이면 Wulff 형태에 나타나지 않음).
+    conventional_cell
+        (3, 3) conventional 격자 행(Å). 시점 방향 ``[uvw]``을 직교좌표로 바꿀 때 쓴다.
+    """
+
+    facets: tuple[WulffFacet, ...]
+    families: tuple[tuple[int, int, int], ...]
+    family_gamma: tuple[float, ...]
+    area_fractions: tuple[float, ...]
+    conventional_cell: np.ndarray
+
+    def direction(self, uvw) -> np.ndarray:
+        """conventional 격자 방향 ``[uvw]``의 직교좌표 단위 벡터."""
+        vector = np.asarray(uvw, dtype=float) @ np.asarray(self.conventional_cell)
+        norm = float(np.linalg.norm(vector))
+        if norm == 0.0:
+            raise ValueError("direction [uvw] must not be zero")
+        return vector / norm
+
+
+def _ordered_polygon(points: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """면 위의 점들을 중복 없이 모아 법선 기준 반시계 방향으로 정렬한다.
+
+    pymatgen은 면의 삼각형 꼭짓점을 같은 점 목록(``wulff_pt_list``)에서 그대로 가져오므로
+    같은 꼭짓점은 bit 단위로 같다. 그래서 허용오차 없이 정확히 같은 값만 합친다.
+    """
+    vertices = np.unique(points, axis=0)
+    center = vertices.mean(axis=0)
+    axis_u = vertices[0] - center
+    axis_u /= np.linalg.norm(axis_u)
+    axis_v = np.cross(normal, axis_u)
+    angles = np.arctan2((vertices - center) @ axis_v, (vertices - center) @ axis_u)
+    return vertices[np.argsort(angles)]
+
+
+def _equivalent_miller(
+    normal: np.ndarray, lattice_matrix: np.ndarray, family: tuple[int, int, int]
+) -> tuple[int, int, int]:
+    """면 법선을 그 격자의 Miller 지수로 되돌린다.
+
+    법선 n ∝ (hkl)·B (B는 역격자 행)이므로 (hkl) ∝ n·Aᵀ (A는 직접 격자 행)다. 대칭 등가면은
+    family와 같은 최소 0 아닌 절댓값을 가지므로 그 값으로 눈금을 맞춰 정수로 만든다. 정수로
+    떨어지지 않으면(수치 오차가 큰 경우) family 지수를 그대로 쓴다.
+    """
+    vector = np.asarray(normal, dtype=float) @ np.asarray(lattice_matrix, dtype=float).T
+    nonzero = np.abs(vector[np.abs(vector) > 1e-8 * np.abs(vector).max()])
+    scale = min(abs(v) for v in family if v) / float(nonzero.min())
+    candidate = vector * scale
+    rounded = np.rint(candidate)
+    if np.allclose(candidate, rounded, atol=1e-6):
+        return tuple(int(v) for v in rounded)
+    return tuple(int(v) for v in family)
+
+
+def wulff_geometry(
+    *,
+    spacegroup: int,
+    conventional_cell,
+    facets: Sequence[FacetEnergy] | Mapping[Any, float],
+    config: WulffConfig,
+) -> WulffGeometry:
+    """대표 γ로 Wulff 다면체를 만들고 면별 다각형을 돌려준다.
+
+    입력값
+    ------
+    spacegroup, conventional_cell
+        Wulff를 만들 Bulk의 공간군 번호와 conventional 격자(Å).
+    facets
+        :func:`build_wulff_result`와 같은 :class:`FacetEnergy` 목록(대표 termination을 같은
+        규칙으로 고른다), 또는 ``{(h, k, l): γ}`` mapping(대표 γ를 직접 줄 때).
+    config
+        Wulff 설정(R-trigonal 변환, 대칭 허용오차, 동률 판정).
+
+    반환값
+    ------
+    :class:`WulffGeometry`. 넓이가 0인 family는 면 없이 ``area_fractions``에 0으로 남는다.
+
+    오류
+    ----
+    :func:`build_wulff_result`가 ``wulff_ok=False``로 거부하는 입력(γ ≤ 0, 유한한 γ 없음,
+    R-trigonal Miller 충돌, pymatgen 예외)은 그림을 만들 수 없으므로 ``ValueError``.
+    """
+    cell = np.asarray(conventional_cell, dtype=float)
+    if cell.shape != (3, 3) or not np.isfinite(cell).all():
+        raise ValueError("conventional_cell must be a finite 3x3 matrix")
+    if isinstance(facets, Mapping):
+        facets = [
+            FacetEnergy(
+                miller=tuple(int(v) for v in miller),
+                t_idx=1,
+                shift=0.0,
+                surface_id=f"user:{miller}",
+                gamma=float(gamma),
+            )
+            for miller, gamma in facets.items()
+        ]
+    representatives, _ = _representatives(facets, config)
+    if not representatives:
+        raise ValueError(FAIL_NO_FINITE_GAMMA)
+    gammas = [float(best.gamma) for _miller, best, _ties in representatives]
+    if min(gammas) <= 0.0:
+        raise ValueError(FAIL_NEGATIVE_GAMMA if min(gammas) < 0 else FAIL_ZERO_GAMMA)
+    families = [miller for miller, _best, _ties in representatives]
+    basis = _wulff_basis(spacegroup, cell, families, config)
+    if basis is None:
+        raise ValueError(FAIL_PRIM_HKL_COLLISION)
+    lattice_matrix, millers_wulff = basis
+    try:
+        shape = WulffShape(
+            Lattice(lattice_matrix),
+            millers_wulff,
+            gammas,
+            symprec=config.reciprocal_symmetry_symprec,
+        )
+    except Exception as exc:
+        raise ValueError(f"{FAIL_WULFF_ERROR_PREFIX}{type(exc).__name__}") from exc
+    fractions = {
+        tuple(miller): float(value)
+        for miller, value in shape.area_fraction_dict.items()
+    }
+    result = []
+    for facet in shape.facets:
+        points = [point for triangle in facet.points for point in triangle]
+        if len(points) < 3:
+            continue
+        normal = np.asarray(facet.normal, dtype=float)
+        normal /= np.linalg.norm(normal)
+        vertices = _ordered_polygon(np.asarray(points, dtype=float), normal)
+        if len(vertices) < 3:
+            continue
+        result.append(
+            WulffFacet(
+                family_index=int(facet.index),
+                # pymatgen의 facet.miller는 family 대표 지수이므로 등가면 지수를 법선에서 구한다.
+                miller=_equivalent_miller(
+                    normal, lattice_matrix, millers_wulff[int(facet.index)]
+                ),
+                gamma=float(facet.e_surf),
+                normal=normal,
+                vertices=vertices,
+            )
+        )
+    return WulffGeometry(
+        facets=tuple(result),
+        families=tuple(families),
+        family_gamma=tuple(gammas),
+        area_fractions=tuple(fractions.get(tuple(m), 0.0) for m in millers_wulff),
+        conventional_cell=cell,
+    )

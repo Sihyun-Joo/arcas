@@ -36,18 +36,31 @@ class DosSelection:
     elements
         원소 기호. ``atoms``와 함께 비면 모든 원자.
     atoms
-        0부터 센 원자 번호(POSCAR 순서).
+        0부터 센 원자 번호(POSCAR 순서). ``elements``와 함께 주면 두 집합의 합집합이다.
     orbital
-        ``s``/``p``/``d``/``f`` 채널, lm 이름(예: ``dz2``), 또는 ``None``(모든 궤도).
+        ``s``/``p``/``d``/``f`` 채널, lm 이름(예: ``dz2``), 그 목록(예: ``("d", "f")``를 한
+        곡선으로 합산), 또는 ``None``(모든 궤도).
+    per_atom
+        참이면 고른 원자 수로 나눠 원자 하나당 DOS로 만든다. 원자 수가 다른 묶음을 같은 눈금으로
+        비교할 때 쓴다.
     """
 
     elements: tuple[str, ...] = ()
     atoms: tuple[int, ...] = ()
-    orbital: str | None = None
+    orbital: str | tuple[str, ...] | None = None
+    per_atom: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "elements", tuple(self.elements))
         object.__setattr__(self, "atoms", tuple(int(index) for index in self.atoms))
+        orbital = self.orbital
+        if orbital is not None and not isinstance(orbital, str):
+            orbital = tuple(orbital)
+            if not orbital or not all(isinstance(name, str) for name in orbital):
+                raise ValueError("orbital list must contain orbital names")
+            object.__setattr__(self, "orbital", orbital)
+        if not isinstance(self.per_atom, bool):
+            raise ValueError("per_atom must be boolean")
 
 
 @dataclass(frozen=True)
@@ -63,14 +76,15 @@ class DosSummary:
     projections
         이름 → (spin, n) 합산한 투영 DOS.
     band_centers_eV
-        이름 → 그 투영 DOS의 1차 모멘트(E − E_F, eV).
+        이름 → 그 투영 DOS의 1차 모멘트(E − E_F, eV). 적분 구간 안 DOS가 0이면(예: O f 채널)
+        정의되지 않으므로 ``None``이다.
     """
 
     energies_eV: np.ndarray
     total: np.ndarray
     fermi_eV: float
     projections: dict[str, np.ndarray] = field(default_factory=dict)
-    band_centers_eV: dict[str, float] = field(default_factory=dict)
+    band_centers_eV: dict[str, float | None] = field(default_factory=dict)
 
     @property
     def spin_polarized(self) -> bool:
@@ -108,16 +122,87 @@ def band_center(
     return float(trapezoid(energies[mask] * rho[mask], energies[mask]) / weight)
 
 
-def _orbital_mask(labels: Sequence[str], orbital: str | None) -> np.ndarray:
+def _orbital_mask(
+    labels: Sequence[str], orbital: str | tuple[str, ...] | None
+) -> np.ndarray:
+    """궤도 이름(채널 또는 lm, 하나 또는 여러 개)에 해당하는 투영 열을 고른다."""
     if orbital is None:
         return np.ones(len(labels), dtype=bool)
-    if orbital in ORBITAL_CHANNELS:
-        mask = np.array([label[0] == orbital for label in labels])
-    else:
-        mask = np.array([label == orbital for label in labels])
-    if not mask.any():
-        raise ValueError(f"orbital {orbital!r} is not in projections {tuple(labels)}")
+    mask = np.zeros(len(labels), dtype=bool)
+    for name in (orbital,) if isinstance(orbital, str) else orbital:
+        if name in ORBITAL_CHANNELS:
+            chosen = np.array([label[0] == name for label in labels])
+        else:
+            chosen = np.array([label == name for label in labels])
+        if not chosen.any():
+            raise ValueError(f"orbital {name!r} is not in projections {tuple(labels)}")
+        mask |= chosen
     return mask
+
+
+def element_channel_groups(
+    symbols: Sequence[str],
+    orbital_labels: Sequence[str],
+    *,
+    projected_dos=None,
+    elements: Sequence[str] | None = None,
+    channels: Sequence[str] | None = None,
+    per_atom: bool = False,
+) -> dict[str, dict[str, DosSelection]]:
+    """원소마다 궤도 채널(s, p, d, f)별 :class:`DosSelection`을 만든다.
+
+    입력값
+    ------
+    symbols, orbital_labels
+        원자 원소(POSCAR 순서)와 투영 DOS 궤도 이름.
+    projected_dos
+        (atom, spin, orbital, n). 주면 그 원소에서 DOS가 전부 0인 채널을 뺀다
+        (예: LORBIT 11 16열 파일의 O f).
+    elements
+        고를 원소와 순서. ``None``이면 구조에 나오는 순서.
+    channels
+        고를 채널. ``None``이면 투영에 있는 채널 전부(``ORBITAL_CHANNELS`` 순서).
+    per_atom
+        각 선택에 그대로 넘긴다.
+
+    반환값
+    ------
+    원소 → {``"<원소> <채널>"`` → 선택}. 원소별로 패널을 묶는 그림이 그대로 쓴다.
+
+    오류
+    ----
+    구조에 없는 원소나 투영에 없는 채널을 요청하면 ``ValueError``.
+    """
+    symbols = list(symbols)
+    present = list(dict.fromkeys(symbols))
+    chosen_elements = present if elements is None else list(elements)
+    missing = sorted(set(chosen_elements) - set(present))
+    if missing:
+        raise ValueError(f"elements not in the structure: {missing}")
+    available = [
+        c for c in ORBITAL_CHANNELS if any(label[0] == c for label in orbital_labels)
+    ]
+    chosen_channels = available if channels is None else list(channels)
+    unknown = sorted(set(chosen_channels) - set(available))
+    if unknown:
+        raise ValueError(f"orbital channels not in projections: {unknown}")
+    projected = (
+        None if projected_dos is None else np.asarray(projected_dos, dtype=float)
+    )
+    result: dict[str, dict[str, DosSelection]] = {}
+    for element in chosen_elements:
+        atoms = [index for index, symbol in enumerate(symbols) if symbol == element]
+        groups: dict[str, DosSelection] = {}
+        for channel in chosen_channels:
+            if projected is not None:
+                mask = _orbital_mask(orbital_labels, channel)
+                if not np.any(projected[atoms][:, :, mask, :]):
+                    continue
+            groups[f"{element} {channel}"] = DosSelection(
+                elements=(element,), orbital=channel, per_atom=per_atom
+            )
+        result[element] = groups
+    return result
 
 
 def summarize_dos(
@@ -177,12 +262,20 @@ def summarize_dos(
                 or symbol in selection.elements
                 or index in atoms
             ]
+            if not chosen:
+                raise ValueError(f"group {name!r} selects no atoms")
             mask = _orbital_mask(orbital_labels, selection.orbital)
             density = projected[chosen][:, :, mask, :].sum(axis=(0, 2))
+            if selection.per_atom:
+                density = density / len(chosen)
             projections[name] = density
-            centers[name] = band_center(
-                energies, density, window=config.band_center_window_eV
-            )
+            try:
+                centers[name] = band_center(
+                    energies, density, window=config.band_center_window_eV
+                )
+            except ValueError:
+                # DOS가 0인 묶음(예: O f)은 중심이 정의되지 않는다. 그림은 그대로 그린다.
+                centers[name] = None
     return DosSummary(
         energies_eV=energies,
         total=total,

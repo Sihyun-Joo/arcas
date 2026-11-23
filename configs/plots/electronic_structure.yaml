@@ -21,3 +21,27 @@ band_structure:
   fermi_line_style: '--'
   fermi_line_width: 0.6
   side_dos_width_ratio: 0.35      # 옆 DOS 패널 폭 / band 패널 폭
+
+# 위아래로 쌓은 pDOS: 맨 위 Total, 아래로 원소·원자 묶음 패널(plots.electronic_structure.plot_dos_stack).
+# 어떤 패널에 어떤 곡선을 넣을지는 실행 YAML의 panels가 정하고, 여기는 모양만 정한다.
+dos_stack:
+  width: single
+  panel_height_mm: 14.0           # 투영 패널 하나의 높이
+  total_height_ratio: 1.0         # Total 패널 높이 / 투영 패널 높이
+  energy_window_eV: [-8.0, 6.0]
+  total_color: '#2D2F2F'
+  total_fill_alpha: 0.0           # 0이면 Total도 선만 그린다
+  fermi_line_style: '--'
+  fermi_line_width: 0.5
+  spin_down_negative: true
+  independent_y: true             # 패널마다 y 범위를 따로 잡아 작은 pDOS도 보이게 한다
+  y_margin_fraction: 0.15         # 패널 안 위아래 여백(제목이 곡선을 가리지 않게)
+  show_y_ticks: false
+  y_label: 'DOS (arb. units)'
+  panel_spacing: 0.0              # 패널 사이 세로 간격(constrained layout hspace). 0이면 붙인다
+  title_location: upper_left      # upper_left | upper_right
+  title_margin_fraction: 0.02
+  show_curve_legend: true         # 곡선이 둘 이상인 패널에만 범례
+  # 범례 위치(matplotlib 이름: best, upper center 등). 한 줄로 짧게 두어 봉우리를 덜 가린다.
+  legend_location: upper center
+  legend_one_row: true            # 곡선 수만큼 열을 두어 한 줄로

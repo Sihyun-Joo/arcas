@@ -14,7 +14,7 @@ VASP 디렉터리 (vasprun.xml 우선, 없으면 DOSCAR/EIGENVAL + POSCAR + KPOI
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from arcas.calculations.vasp.electronic_parser import (
@@ -25,10 +25,17 @@ from arcas.calculations.vasp.electronic_parser import (
     read_vasprun_dos,
 )
 from arcas.calculations.vasp.vasp_results import VaspDosData
-from arcas.plots.electronic_structure import plot_band_structure, plot_dos
+from arcas.plots.electronic_structure import (
+    plot_band_structure,
+    plot_dos,
+    plot_dos_stack,
+)
 from arcas.plots.plot_config import (
+    TOTAL_DOS_CURVE,
     BandStructurePlotConfig,
+    DosPanelSpec,
     DosPlotConfig,
+    DosStackPlotConfig,
     SheetConfig,
 )
 from arcas.plots.sheet import save_sheet
@@ -36,6 +43,7 @@ from arcas.properties.electronic_structure import (
     BandStructureSummary,
     DosSelection,
     DosSummary,
+    element_channel_groups,
     summarize_band_structure,
     summarize_dos,
 )
@@ -98,14 +106,32 @@ def _prepare_output(directory: str | Path, names: list[str]) -> Path:
     return output
 
 
+#: DOS 그림 배치. single은 한 패널, stack은 위아래로 쌓은 패널(Total + 원소·원자 묶음).
+DOS_LAYOUTS = ("single", "stack")
+
+
+def _selection_record(selection: DosSelection) -> dict:
+    """요약 YAML에 남길 선택 내용. 여러 궤도를 합산한 선택은 목록으로 쓴다."""
+    orbital = selection.orbital
+    return {
+        "elements": list(selection.elements),
+        "atoms": list(selection.atoms),
+        "orbital": list(orbital) if isinstance(orbital, tuple) else orbital,
+        "per_atom": selection.per_atom,
+    }
+
+
 def run_dos(
     source: str | Path,
     *,
     output_directory: str | Path,
     groups: Mapping[str, DosSelection | Mapping] | None = None,
+    layout: str = "single",
+    panels: Sequence[DosPanelSpec | Mapping] | None = None,
     fermi_source: str | Path | None = None,
     config: ElectronicStructureConfig | None = None,
     plot_config: DosPlotConfig | None = None,
+    stack_config: DosStackPlotConfig | None = None,
     sheet_config: SheetConfig | None = None,
 ) -> DosSummary:
     """DOS·pDOS를 읽어 요약 YAML과 그림을 저장한다.
@@ -115,8 +141,14 @@ def run_dos(
     source
         VASP 계산 디렉터리, ``vasprun.xml`` 또는 ``DOSCAR``.
     groups
-        범례 이름 → 원자·궤도 선택. 예: ``{"Ce 4f": {"elements": ["Ce"], "orbital": "f"}}``.
-        투영 DOS(LORBIT ≥ 10)가 있어야 한다.
+        곡선 이름 → 원자·궤도 선택. 예: ``{"Ce 4f": {"elements": ["Ce"], "orbital": "f"}}``,
+        ``{"O(12) p": {"atoms": [12], "orbital": "p"}}``. 투영 DOS(LORBIT ≥ 10)가 있어야 한다.
+    layout
+        ``single``(한 패널, ``dos.*``) 또는 ``stack``(위아래로 쌓은 패널, ``dos_stack.*``).
+    panels
+        ``stack``일 때 위에서부터의 패널(:class:`DosPanelSpec` 또는 같은 key의 dict).
+        생략하면 자동으로 만든다. ``groups``도 없으면 Total + 원소별 패널(그 원소의 s·p·d·f
+        곡선, DOS가 0인 채널은 뺀다), ``groups``가 있으면 Total + 그룹마다 한 패널이다.
     fermi_source
         E_F를 다른 계산(OUTCAR·vasprun.xml)에서 가져올 때. ``None``이면 그 계산의 E_F.
 
@@ -126,12 +158,33 @@ def run_dos(
 
     오류
     ----
-    결과 파일이 이미 있으면 덮어쓰지 않고 멈춘다.
+    결과 파일이 이미 있으면 덮어쓰지 않고 멈춘다. 모르는 ``layout``이나 곡선 이름은 ``ValueError``.
     """
+    if layout not in DOS_LAYOUTS:
+        raise ValueError(f"layout must be one of {DOS_LAYOUTS}")
+    if panels is not None and layout != "stack":
+        raise ValueError("panels are only used with layout='stack'")
     config = config or ElectronicStructureConfig.from_yaml()
     output = _prepare_output(output_directory, ["dos_summary.yaml"])
     data = _read_dos(source)
     fermi = data.fermi_eV if fermi_source is None else _scf_fermi(fermi_source)
+    selections = _selections(groups)
+    if layout == "stack" and panels is None:
+        if selections:
+            panels = [DosPanelSpec("Total", (TOTAL_DOS_CURVE,))] + [
+                DosPanelSpec(name, (name,)) for name in selections
+            ]
+        else:
+            if data.projected_dos is None:
+                raise ValueError("automatic element panels need projected DOS (LORBIT)")
+            by_element = element_channel_groups(
+                data.symbols, data.orbital_labels, projected_dos=data.projected_dos
+            )
+            panels = [DosPanelSpec("Total", (TOTAL_DOS_CURVE,))]
+            for element, element_groups in by_element.items():
+                if element_groups:
+                    selections.update(element_groups)
+                    panels.append(DosPanelSpec(element, tuple(element_groups)))
     summary = summarize_dos(
         data.energies_eV,
         data.total_dos,
@@ -139,23 +192,31 @@ def run_dos(
         projected_dos=data.projected_dos,
         orbital_labels=data.orbital_labels,
         symbols=data.symbols,
-        groups=_selections(groups),
+        groups=selections,
         config=config,
     )
-    plot_config = plot_config or DosPlotConfig.from_yaml()
     provenance = {
         "workflow": "arcas.workflows.electronic_structure_run.run_dos",
         "source_files": data.source_files,
         "fermi_source": None if fermi_source is None else str(fermi_source),
         "electronic_structure_config": config.to_dict(),
-        "dos_plot_config": plot_config.to_dict(),
+        "layout": layout,
+        "groups": {name: _selection_record(sel) for name, sel in selections.items()},
     }
-    save_sheet(
-        plot_dos(summary, config=plot_config, sheet_config=sheet_config),
-        output,
-        "dos",
-        provenance=provenance,
-    )
+    if layout == "single":
+        plot_config = plot_config or DosPlotConfig.from_yaml()
+        provenance["dos_plot_config"] = plot_config.to_dict()
+        sheet = plot_dos(summary, config=plot_config, sheet_config=sheet_config)
+        stem = "dos"
+    else:
+        stack_config = stack_config or DosStackPlotConfig.from_yaml()
+        provenance["dos_stack_plot_config"] = stack_config.to_dict()
+        sheet = plot_dos_stack(
+            summary, panels, config=stack_config, sheet_config=sheet_config
+        )
+        provenance["panels"] = sheet.metadata["panels"]
+        stem = "dos_stack"
+    save_sheet(sheet, output, stem, provenance=provenance)
     write_atomic_yaml(
         output / "dos_summary.yaml",
         {
@@ -163,14 +224,7 @@ def run_dos(
             "fermi_eV": summary.fermi_eV,
             "spin_polarized": summary.spin_polarized,
             "band_centers_eV": summary.band_centers_eV,
-            "groups": {
-                name: {
-                    "elements": list(selection.elements),
-                    "atoms": list(selection.atoms),
-                    "orbital": selection.orbital,
-                }
-                for name, selection in _selections(groups).items()
-            },
+            "groups": provenance["groups"],
             "provenance": provenance,
         },
         replace_existing=False,

@@ -11,7 +11,14 @@ from dataclasses import replace
 import numpy as np
 import pyarrow as pa
 
-from arcas.plots.plot_config import BandStructurePlotConfig, DosPlotConfig, SheetConfig
+from arcas.plots.plot_config import (
+    TOTAL_DOS_CURVE,
+    BandStructurePlotConfig,
+    DosPanelSpec,
+    DosPlotConfig,
+    DosStackPlotConfig,
+    SheetConfig,
+)
 from arcas.plots.sheet import (
     PlotSheet,
     add_legend,
@@ -100,6 +107,17 @@ def _dos_table(dos: DosSummary) -> pa.Table:
     return pa.table(columns)
 
 
+def _centers_text(dos: DosSummary, names) -> str:
+    """band center를 설명 문장으로 쓴다. DOS가 0이라 정의되지 않는 묶음은 그렇게 적는다."""
+    parts = []
+    for name in names:
+        value = dos.band_centers_eV.get(name)
+        parts.append(
+            f"{name} = {'정의되지 않음' if value is None else f'{value:.4f} eV'}"
+        )
+    return ", ".join(parts) or "없음"
+
+
 def _dos_elements(dos: DosSummary) -> list[tuple[str, str]]:
     elements = [
         ("x축", "E − E_F (eV)"),
@@ -132,10 +150,10 @@ def plot_dos(
         ax.set_xlabel(_ENERGY_LABEL)
         ax.set_ylabel(_DOS_LABEL)
         add_legend(ax, sheet_config, loc="best")
-    centers = ", ".join(f"{k} = {v:.4f} eV" for k, v in dos.band_centers_eV.items())
     description = format_description(
         "DOS와 투영 DOS",
-        f"Fermi level(E_F = {dos.fermi_eV!r} eV) 기준 DOS. band center: {centers or '없음'}.",
+        f"Fermi level(E_F = {dos.fermi_eV!r} eV) 기준 DOS. "
+        f"band center: {_centers_text(dos, dos.projections)}.",
         _dos_elements(dos),
         [
             ("energy_minus_fermi_eV", "E − E_F (eV)"),
@@ -151,6 +169,191 @@ def plot_dos(
         table=_dos_table(dos),
         description=description,
         metadata={"fermi_eV": dos.fermi_eV, "band_centers_eV": dos.band_centers_eV},
+    )
+
+
+def plot_dos_stack(
+    dos: DosSummary,
+    panels,
+    *,
+    config: DosStackPlotConfig | None = None,
+    sheet_config: SheetConfig | None = None,
+) -> PlotSheet:
+    """패널을 위아래로 쌓은 pDOS를 그린다. 보통 맨 위가 Total, 아래가 원소·원자 묶음이다.
+
+    입력값
+    ------
+    dos
+        :func:`arcas.properties.electronic_structure.summarize_dos` 결과. 곡선 이름은 그
+        ``groups`` 이름이다.
+    panels
+        위에서부터의 :class:`DosPanelSpec` 목록(또는 같은 key의 dict). 곡선 이름 ``"total"``은
+        총 DOS다. 같은 곡선을 여러 패널에 넣어도 된다.
+
+    기능
+    ----
+    모든 패널이 같은 E − E_F 축을 공유하고 E_F에 파선을 긋는다. ISPIN=2이면 spin-down을 음수
+    방향으로 그린다. ``independent_y``이면 패널마다 표시 구간의 최댓값으로 y 범위를 잡아 작은
+    투영 DOS도 보이게 하므로, 패널 사이 세로 크기는 비교하지 않는다(설명 파일에 남긴다).
+
+    반환값
+    ------
+    :class:`PlotSheet`. 표에는 그린 곡선 전부를 반올림 없이 담는다.
+
+    오류
+    ----
+    패널이 없거나, ``dos``에 없는 곡선 이름을 쓰면 ``ValueError``.
+    """
+    config = config or DosStackPlotConfig.from_yaml()
+    sheet_config = sheet_config or SheetConfig.from_yaml()
+    specs = [
+        panel if isinstance(panel, DosPanelSpec) else DosPanelSpec(**panel)
+        for panel in panels
+    ]
+    if not specs:
+        raise ValueError("at least one DOS panel is required")
+    known = {TOTAL_DOS_CURVE, *dos.projections}
+    unknown = sorted({c for spec in specs for c in spec.curves} - known)
+    if unknown:
+        raise ValueError(
+            f"DOS panels use unknown curves {unknown}; known: {sorted(known)}"
+        )
+
+    def curve(name: str) -> np.ndarray:
+        return dos.total if name == TOTAL_DOS_CURVE else dos.projections[name]
+
+    energies = dos.energies_eV
+    window = (energies >= config.energy_window_eV[0]) & (
+        energies <= config.energy_window_eV[1]
+    )
+    negative = dos.spin_polarized and config.spin_down_negative
+    peaks = [
+        max(float(np.abs(curve(name)[:, window]).max()) for name in spec.curves)
+        for spec in specs
+    ]
+    shared_peak = max(peaks)
+    ratios = [
+        config.total_height_ratio if spec.curves == (TOTAL_DOS_CURVE,) else 1.0
+        for spec in specs
+    ]
+    palette = list(sheet_config.categorical_colors)
+    upper = config.title_location == "upper_left"
+    with style_context(sheet_config):
+        sheet = new_sheet(
+            sheet_config,
+            config.width,
+            len(specs),
+            1,
+            height_mm=config.panel_height_mm * sum(ratios),
+            height_ratios=ratios,
+        )
+        # 패널 사이 간격을 설정값으로 둔다(0이면 첨부 논문 그림처럼 붙인다).
+        sheet.figure.get_layout_engine().set(h_pad=0.0, hspace=config.panel_spacing)
+        first = sheet.axes[0]
+        for ax, spec, peak in zip(sheet.axes, specs, peaks, strict=True):
+            if ax is not first:
+                ax.sharex(first)
+            for index, name in enumerate(spec.curves):
+                color = spec.colors[index] if spec.colors else None
+                if color is None:
+                    color = (
+                        config.total_color
+                        if name == TOTAL_DOS_CURVE
+                        else palette[index % len(palette)]
+                    )
+                values = curve(name)
+                for spin in range(values.shape[0]):
+                    sign = _spin_sign(spin, config.spin_down_negative)
+                    if name == TOTAL_DOS_CURVE and config.total_fill_alpha > 0:
+                        ax.fill_between(
+                            energies,
+                            0.0,
+                            sign * values[spin],
+                            color=color,
+                            alpha=config.total_fill_alpha,
+                            linewidth=0.0,
+                        )
+                    ax.plot(
+                        energies,
+                        sign * values[spin],
+                        color=color,
+                        label=name if spin == 0 else None,
+                    )
+            ax.axvline(
+                0.0,
+                color=sheet_config.ink_color,
+                linestyle=config.fermi_line_style,
+                linewidth=config.fermi_line_width,
+            )
+            scale = (peak if config.independent_y else shared_peak) or 1.0
+            scale *= 1.0 + config.y_margin_fraction
+            ax.set_ylim(-scale if negative else 0.0, scale)
+            margin = config.title_margin_fraction
+            ax.text(
+                margin if upper else 1.0 - margin,
+                1.0 - margin,
+                spec.title,
+                transform=ax.transAxes,
+                ha="left" if upper else "right",
+                va="top",
+            )
+            if config.show_curve_legend and len(spec.curves) > 1:
+                # 한 줄로 펴면 세로 공간을 덜 차지해 봉우리를 덜 가린다.
+                add_legend(
+                    ax,
+                    sheet_config,
+                    loc=config.legend_location,
+                    ncols=len(spec.curves) if config.legend_one_row else 1,
+                )
+            if not config.show_y_ticks:
+                ax.tick_params(axis="y", left=False, labelleft=False)
+            if ax is not sheet.axes[-1]:
+                # 안쪽 패널의 x 눈금은 바깥으로 튀어나와 패널 사이에 틈을 만들므로 숨긴다.
+                ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+        first.set_xlim(*config.energy_window_eV)
+        sheet.axes[-1].set_xlabel(_ENERGY_LABEL)
+        sheet.figure.supylabel(config.y_label, fontsize=sheet_config.label_size_pt)
+    used = list(dict.fromkeys(c for spec in specs for c in spec.curves))
+    spins = ["up", "down"][: dos.total.shape[0]]
+    columns: dict[str, list[float]] = {"energy_minus_fermi_eV": energies.tolist()}
+    for name in used:
+        for spin, suffix in enumerate(spins):
+            columns[f"{name}_{suffix}"] = curve(name)[spin].tolist()
+    description = format_description(
+        "위아래로 쌓은 DOS·pDOS",
+        f"Fermi level(E_F = {dos.fermi_eV!r} eV) 기준. 위에서부터 "
+        + ", ".join(f"{spec.title}({', '.join(spec.curves)})" for spec in specs)
+        + f". band center: {_centers_text(dos, [c for c in used if c != TOTAL_DOS_CURVE])}.",
+        [
+            ("x축", "E − E_F (eV), 모든 패널 공통"),
+            ("y축", f"{config.y_label}. spin-down은 음수 방향(ISPIN=2)"),
+            ("패널", "위에서부터 panels 순서. 왼쪽 위 글자가 패널 이름"),
+            ("선 색", "패널 안 곡선(범례). total은 총 DOS"),
+            ("파선", "E_F"),
+        ],
+        [
+            ("energy_minus_fermi_eV", "E − E_F (eV)"),
+            (
+                "<곡선>_up, <곡선>_down",
+                "그 곡선의 DOS (states eV⁻¹). down은 ISPIN=2일 때만",
+            ),
+        ],
+        [
+            "패널마다 y 범위를 따로 잡으면(independent_y) 패널 사이 높이를 비교할 수 없다."
+            if config.independent_y
+            else "모든 패널이 같은 y 범위를 쓴다.",
+            "곡선의 원자·궤도 선택과 원자당 정규화 여부는 출처 기록의 groups에 있다.",
+        ],
+    )
+    return replace(
+        sheet,
+        table=pa.table(columns),
+        description=description,
+        metadata={
+            "fermi_eV": dos.fermi_eV,
+            "panels": [spec.to_dict() for spec in specs],
+            "band_centers_eV": {c: dos.band_centers_eV.get(c) for c in used},
+        },
     )
 
 

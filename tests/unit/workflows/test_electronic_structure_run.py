@@ -227,3 +227,95 @@ def test_workflows_write_summaries_and_sheets(tmp_path, font_ready):
     assert summary["scf_fermi_eV"] == pytest.approx(1.0)
     assert summary["band_calculation_fermi_eV"] == pytest.approx(1.3)
     assert bands.ticks[0][1] == "GAMMA"
+
+
+def test_selection_sums_orbitals_and_normalizes_per_atom(tmp_path, config):
+    (tmp_path / "POSCAR").write_text(_POSCAR)
+    _write_doscar(tmp_path / "DOSCAR")
+    data = read_doscar(tmp_path / "DOSCAR", tmp_path / "POSCAR")
+    summary = summarize_dos(
+        data.energies_eV,
+        data.total_dos,
+        data.fermi_eV,
+        projected_dos=data.projected_dos,
+        orbital_labels=data.orbital_labels,
+        symbols=data.symbols,
+        groups={
+            "all p+f": DosSelection(orbital=("p", "f")),
+            "all p+f per atom": DosSelection(orbital=["p", "f"], per_atom=True),
+            "O f": DosSelection(elements=("O",), orbital="f"),
+        },
+        config=config,
+    )
+    summed = summary.projections["all p+f"]
+    assert summary.projections["all p+f per atom"] == pytest.approx(summed / 2)
+    # O f 채널은 0이므로 band center가 정의되지 않는다.
+    assert summary.band_centers_eV["O f"] is None
+    with pytest.raises(ValueError, match="per_atom"):
+        DosSelection(per_atom=1)
+
+
+def test_element_channel_groups_skip_empty_channels(tmp_path):
+    from arcas.properties.electronic_structure import element_channel_groups
+
+    (tmp_path / "POSCAR").write_text(_POSCAR)
+    _write_doscar(tmp_path / "DOSCAR")
+    data = read_doscar(tmp_path / "DOSCAR", tmp_path / "POSCAR")
+    groups = element_channel_groups(
+        data.symbols, data.orbital_labels, projected_dos=data.projected_dos
+    )
+    # 합성 파일은 Ce f와 O p에만 값이 있다.
+    assert {el: list(g) for el, g in groups.items()} == {
+        "Ce": ["Ce f"],
+        "O": ["O p"],
+    }
+    every = element_channel_groups(data.symbols, data.orbital_labels, elements=["O"])
+    assert list(every["O"]) == ["O s", "O p", "O d", "O f"]
+    with pytest.raises(ValueError, match="not in the structure"):
+        element_channel_groups(data.symbols, data.orbital_labels, elements=["Cu"])
+    with pytest.raises(ValueError, match="channels not in projections"):
+        element_channel_groups(data.symbols, ("s", "p"), channels=["d"])
+
+
+def test_stacked_dos_layouts(tmp_path, font_ready):
+    from arcas.workflows.electronic_structure_run import run_dos
+
+    (tmp_path / "POSCAR").write_text(_POSCAR)
+    _write_doscar(tmp_path / "DOSCAR")
+    # 자동: Total + 원소 패널(값이 있는 채널만)
+    run_dos(tmp_path, output_directory=tmp_path / "auto", layout="stack")
+    record = yaml.safe_load((tmp_path / "auto" / "dos_summary.yaml").read_text())
+    titles = [panel["title"] for panel in record["provenance"]["panels"]]
+    assert titles == ["Total", "Ce", "O"]
+    assert (tmp_path / "auto" / "dos_stack.png").is_file()
+
+    # 사용자 지정: 원자 번호, 여러 궤도 합산, 색 지정, 같은 곡선 재사용
+    run_dos(
+        tmp_path,
+        output_directory=tmp_path / "custom",
+        layout="stack",
+        groups={
+            "Ce(0) d+f": {"atoms": [0], "orbital": ["d", "f"]},
+            "O(1) p": {"atoms": [1], "orbital": "p"},
+        },
+        panels=[
+            {"title": "Total", "curves": ["total"]},
+            {
+                "title": r"$\mathrm{Ce^{II}}$ (d, f)",
+                "curves": ["Ce(0) d+f", "total"],
+                "colors": ["#D55E00", None],
+            },
+            {"title": r"$\mathrm{O^{I}}$ (p)", "curves": ["O(1) p"]},
+        ],
+    )
+    table = (tmp_path / "custom" / "dos_stack.csv").read_text().splitlines()[0]
+    assert "Ce(0) d+f_up" in table and "O(1) p_down" in table
+    with pytest.raises(ValueError, match="unknown curves"):
+        run_dos(
+            tmp_path,
+            output_directory=tmp_path / "bad",
+            layout="stack",
+            panels=[{"title": "x", "curves": ["nope"]}],
+        )
+    with pytest.raises(ValueError, match="only used with layout='stack'"):
+        run_dos(tmp_path, output_directory=tmp_path / "bad2", panels=[])

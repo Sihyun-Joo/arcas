@@ -96,6 +96,7 @@ where = ["src"]
   "configs/plots/render.yaml",
   "configs/plots/electronic_structure.yaml",
   "configs/plots/charge.yaml",
+  "configs/plots/wulff.yaml",
 ]
 "share/arcas/assets/lookups" = [
   "assets/lookups/adsorbate_reference_energies.yaml",

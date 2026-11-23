@@ -197,6 +197,7 @@ def new_sheet(
     *,
     height_mm: float | None = None,
     width_ratios: Sequence[float] | None = None,
+    height_ratios: Sequence[float] | None = None,
 ) -> PlotSheet:
     """mm 크기의 빈 sheet를 만들고 모든 패널의 축 상자를 닫는다.
 
@@ -212,6 +213,8 @@ def new_sheet(
         sheet 높이. ``None``이면 패널 너비 × ``panel_aspect`` × ``nrows``.
     width_ratios
         열 너비 비율(예: band 패널과 옆 DOS 패널). ``None``이면 같은 너비.
+    height_ratios
+        행 높이 비율(예: 쌓은 pDOS의 Total 패널과 투영 패널). ``None``이면 같은 높이.
 
     반환값
     ------
@@ -244,9 +247,15 @@ def new_sheet(
     )
     # pyplot을 쓰지 않아야 GUI backend나 전역 figure 목록에 의존하지 않는다.
     FigureCanvasAgg(figure)
-    gridspec = None if width_ratios is None else {"width_ratios": list(width_ratios)}
+    gridspec = {}
+    if width_ratios is not None:
+        gridspec["width_ratios"] = list(width_ratios)
+    if height_ratios is not None:
+        gridspec["height_ratios"] = list(height_ratios)
     axes = tuple(
-        figure.subplots(nrows, ncols, squeeze=False, gridspec_kw=gridspec).ravel()
+        figure.subplots(
+            nrows, ncols, squeeze=False, gridspec_kw=gridspec or None
+        ).ravel()
     )
     for ax in axes:
         _close_box(ax, config)
@@ -258,6 +267,7 @@ def add_legend(
     config: SheetConfig,
     loc: str = "best",
     anchor: tuple[float, float] | None = None,
+    ncols: int = 1,
 ) -> Legend:
     """테두리 없는 범례를 축 안 빈 곳에 둔다.
 
@@ -267,9 +277,12 @@ def add_legend(
         matplotlib 위치 이름. 데이터를 가리지 않는 위치를 고른다.
     anchor
         축 좌표 ``(x, y)``. ``loc``과 함께 범례의 기준점을 정한다.
+    ncols
+        범례 열 수. 항목 수와 같게 주면 한 줄로 펼친다.
     """
     kwargs: dict[str, Any] = {
         "loc": loc,
+        "ncols": ncols,
         "frameon": config.legend_frameon,
         "handlelength": config.legend_handle_length,
         "borderaxespad": config.legend_border_pad,

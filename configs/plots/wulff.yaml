@@ -1,0 +1,50 @@
+# Wulff 입자 그림(arcas.plots.wulff). 공통 글꼴·저장 형식은 sheet.yaml이 정한다.
+# 시점·원근·조명·그림자·색을 모두 여기서 바꾼다. 일회성 변경은 이 파일을 복사해 넘긴다.
+schema_version: 1
+
+wulff:
+  width: single
+  height_mm: 60.0
+
+  # 시점. view_direction을 주면 conventional 격자 방향 [uvw]에서 입자를 바라본다(예: [1, 1, 0]).
+  # null이면 직교좌표 elevation·azimuth 각도를 쓴다. up_direction은 화면 위쪽이 될 결정 방향이다.
+  view_direction: [1.0, 1.4, 0.6]
+  up_direction: [0.0, 0.0, 1.0]
+  elevation_deg: 20.0
+  azimuth_deg: 35.0
+  roll_deg: 0.0                 # 화면 안에서 시계 반대 방향 회전
+
+  # 원근. orthographic은 면 넓이 비율을 그대로 보여 준다. perspective는 카메라 거리
+  # (입자 외접 반지름의 배수)가 작을수록 원근이 강하다.
+  projection: orthographic      # orthographic | perspective
+  perspective_distance: 4.0
+
+  # 조명(Blinn–Phong). light_direction은 카메라 기준 (오른쪽, 위, 관찰자 쪽).
+  light_direction: [-0.5, 0.8, 0.9]
+  ambient: 0.62
+  diffuse: 0.42
+  specular: 0.12
+  shininess: 40.0
+
+  # 면 색. family: Miller family마다 한 색(family_colors에 없는 family는 sheet 팔레트 순서),
+  # gamma: γ 색 지도와 색 막대.
+  color_mode: family            # family | gamma
+  family_colors: {}             # 예: {'1,1,1': '#0072B2', '1,0,0': '#E69F00'}
+  gamma_colormap: viridis
+  edge_color: '#2D2F2F'
+  edge_width: 0.5
+
+  # 바닥 그림자: 빛 방향으로 입자를 up_direction에 수직인 바닥 평면에 투영하고, 여러 겹을
+  # 조금씩 키워 그려 가장자리를 부드럽게 한다. 길이 값은 입자 외접 반지름의 배수다.
+  shadow: true
+  shadow_color: '#000000'
+  shadow_alpha: 0.20
+  shadow_softness: 0.18
+  shadow_layers: 24
+  shadow_gap: 0.08              # 입자 맨 아래와 바닥 사이 거리
+
+  show_legend: true
+  legend_location: upper right
+  label_facets: false           # 보이는 면 가운데에 Miller 지수를 쓴다
+  label_min_screen_fraction: 0.02  # 화면에 보이는 넓이가 전체의 이 비율 이상인 면에만 이름을 쓴다
+  margin_fraction: 0.06         # 그림 가장자리 여백
