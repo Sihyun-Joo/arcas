@@ -260,6 +260,8 @@ def _run_neb_once(
     resume_from=None,
     restart_mode="continue",
     reaction_metadata=None,
+    resume_evaluation_energy_tolerance_eV=None,
+    resume_evaluation_force_tolerance_eV_A=None,
     _on_prepared=None,
 ) -> NEBRunResult:
     """원자 보존 IS/FS의 NEB 실행을 저장하고 상태와 그림을 함께 반환한다.
@@ -278,6 +280,7 @@ def _run_neb_once(
     입력값
     ------
     원자 입력과 기존 executor·수치/분석 config, case·저장·이동·mapping·seed 및 재개 설정.
+    resume_evaluation_*는 continue 재개의 band 재평가 허용치이며 None이면 neb_config 값을 쓴다.
     _on_prepared는 실제 입력 저장 완료 후 run 위치를 알리는 내부 callback이다.
 
     반환값
@@ -607,6 +610,8 @@ def _run_neb_once(
                     snapshot_callback=lambda snapshot: repository.write_snapshot(
                         run_dir, snapshot
                     ),
+                    resume_evaluation_energy_tolerance_eV=resume_evaluation_energy_tolerance_eV,
+                    resume_evaluation_force_tolerance_eV_A=resume_evaluation_force_tolerance_eV_A,
                 )
             except Exception as exc:
                 numerical = NEBResult(
@@ -1461,6 +1466,8 @@ def run_neb(
     retry_config=None,
     build_is=None,
     build_fs=None,
+    resume_evaluation_energy_tolerance_eV=None,
+    resume_evaluation_force_tolerance_eV_A=None,
 ) -> NEBRunResult:
     """설정된 단계와 두 계층 geometry retry를 실행하고 첫 수렴 결과를 반환한다.
 
@@ -1471,6 +1478,9 @@ def run_neb(
     build_is: build_is(*, is_fs_attempt, previous_initial) -> Atoms | AtomicStructure.
     build_fs: build_fs(initial, *, is_fs_attempt, fs_attempt, previous_final) -> 구조.
         initial은 해당 바깥 시도에서 검사를 통과한 prepared IS의 복사다. relax 정책일 때 실제 완화 결과다. 회차는 0부터 시작한다.
+    resume_evaluation_energy_tolerance_eV, resume_evaluation_force_tolerance_eV_A:
+        continue 재개 때 저장 band 재평가 비교 허용치. None이면 neb_config 값을 쓴다.
+        config 값은 physics_signature에 들어가므로 진행 중인 checkpoint를 유지하며 완화할 때 쓴다.
 
     기능
     ----
@@ -1515,6 +1525,8 @@ def run_neb(
         resume_from=resume_from,
         restart_mode=restart_mode,
         reaction_metadata=reaction_metadata,
+        resume_evaluation_energy_tolerance_eV=resume_evaluation_energy_tolerance_eV,
+        resume_evaluation_force_tolerance_eV_A=resume_evaluation_force_tolerance_eV_A,
     )
     if not any(settings.values()):
         return _run_neb_once(initial, final, **options)

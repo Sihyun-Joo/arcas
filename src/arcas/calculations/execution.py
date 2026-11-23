@@ -588,6 +588,8 @@ class CalculationExecutor:
         run_number=None,
         resume_state=None,
         snapshot_callback=None,
+        resume_evaluation_energy_tolerance_eV=None,
+        resume_evaluation_force_tolerance_eV_A=None,
     ):
         """기존 batch E/F 경로를 주입하여 원자 보존 NEB를 메모리에서 실행한다.
 
@@ -596,6 +598,7 @@ class CalculationExecutor:
         initial, final: 같은 원자 집합과 cell/PBC를 가진 ARCAS 구조.
         neb_config: 독립 NEBConfig. 원본을 복사하며 endpoint를 자동 relax하지 않는다.
         snapshot_callback: 저장 계층을 import하는 대신 전체 band를 외부로 전달한다.
+        resume_evaluation_*: 이어가기 재평가 허용치. None이면 neb_config 값을 쓴다(execute_neb 참고).
 
         반환값
         ------
@@ -678,6 +681,8 @@ class CalculationExecutor:
             resume_state=resume_state,
             snapshot_callback=snapshot_callback,
             provenance=provenance,
+            resume_evaluation_energy_tolerance_eV=resume_evaluation_energy_tolerance_eV,
+            resume_evaluation_force_tolerance_eV_A=resume_evaluation_force_tolerance_eV_A,
         )
 
     def relaxation(
