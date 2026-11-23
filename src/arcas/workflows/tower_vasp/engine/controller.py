@@ -2,6 +2,10 @@
 
 scheduler 고유 동작(조회·제출·script)은 site adapter(``for_<site>``)가 맡고, 이 모듈은
 queue 상태·lease·handoff 판단만 소유한다.
+
+controller job 없이 운용하는 campaign(worker-only)의 수동 worker 제출
+(:func:`submit_tower_vasp_worker`)도 여기에 둔다. controller와 같은 판단 함수를 같은 모듈
+안에서 그대로 불러, 두 경로의 제출 규칙이 갈라지지 않게 하기 위해서다.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from arcas.workflows.tower_vasp.bundle import verify_arcas_source_snapshot
 from arcas.workflows.tower_vasp.configuration import (
     TowerVaspConfig,
     load_campaign_runtime_snapshot,
+    load_campaign_tower_vasp_config,
     walltime_seconds,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import (
@@ -742,6 +747,202 @@ def run_tower_vasp_controller(
                 claim.rmdir()
 
 
+def _current_runtime_paths(campaign: Path) -> tuple[Path, Path]:
+    """campaign이 지금 쓰는 runtime generation의 snapshot·HPC YAML 경로를 반환한다.
+
+    기능
+    ----
+    ``submission.yaml``의 ``latest_resume_receipt``가 가리키는 resume receipt에 기록된
+    ``runtime_snapshot``·``hpc_config`` 경로를 쓴다. resume한 적이 없으면 최초 generation의
+    ``provenance/runtime_snapshot.yaml``·``runtime/hpc.yaml``이다.
+
+    주의
+    ----
+    loader의 기본값은 job script가 export하는 환경변수(``ARCAS_TOWER_VASP_RUNTIME_SNAPSHOT``,
+    ``ARCAS_TOWER_VASP_HPC_CONFIG``)이고 없으면 최초 generation이다. 로그인 노드에서 실행하는
+    수동 명령은 그 환경변수가 없거나 예전 값이 남아 있을 수 있어, resume한 새 코드 generation
+    대신 옛 source로 worker script를 쓰게 된다. 그래서 환경변수를 보지 않고 resume이 성공한
+    뒤에만 갱신되는 이 기록을 따른다. generation 디렉터리의 최댓값은 쓰지 않는다 — 중간에
+    거부된 resume도 generation 파일을 남기기 때문이다.
+
+    오류
+    ----
+    ``submission.yaml``이 없으면(``submit-bundle`` 전) ``FileNotFoundError``.
+    """
+
+    submission = yaml.safe_load(
+        (campaign / "submission.yaml").read_text(encoding="utf-8")
+    )
+    if not isinstance(submission, dict):
+        raise ValueError("invalid Tower VASP submission state")
+    receipt_path = submission.get("latest_resume_receipt")
+    if not receipt_path:
+        return (
+            campaign / "provenance/runtime_snapshot.yaml",
+            campaign / "runtime/hpc.yaml",
+        )
+    receipt = yaml.safe_load((campaign / receipt_path).read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict):
+        raise ValueError(f"invalid Tower VASP resume receipt: {receipt_path}")
+    return campaign / receipt["runtime_snapshot"], campaign / receipt["hpc_config"]
+
+
+def submit_tower_vasp_worker(
+    campaign_directory: str | Path,
+    queue_name: str,
+    *,
+    recover: bool = False,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """controller 없이 운용하는 native campaign에 worker job 하나를 수동으로 제출한다.
+
+    입력값
+    ------
+    campaign_directory
+        ``submit-bundle``로 준비된 campaign.
+    queue_name
+        제출할 queue. ``worker.queue_plan``에 있고 enabled여야 한다.
+    recover
+        제출 판단 전에 만료 claim을 controller와 같은 규칙으로 한 번 회수한다(``retry``).
+    dry_run
+        판단 결과와 다음 worker ID만 보고하고 script·receipt·job을 만들지 않는다.
+
+    기능
+    ----
+    controller가 polling 한 번에서 worker 하나를 낼 때와 같은 함수를 같은 순서로 부른다:
+    controller 활성 확인 → (회수) → campaign 완료 확인 → ``ready_count`` →
+    ``_native_occupied`` → band 상한 → ``select_worker_queue(controller_queue=None)`` →
+    ``_write_next_worker_script`` → ``_submit_native_worker``. 한 번에 worker 하나만 내며
+    반복·대기·재제출은 하지 않는다(한강 정책: 자동 재제출 금지).
+
+    반환값
+    ------
+    ``counts``, ``ready``, ``occupied``, ``selected_queue``, ``recovered``, ``worker_id``,
+    ``scheduler_job_id``, ``reason`` mapping. ``reason``이 ``None``이면 제출했거나(dry-run이면
+    제출할 수 있음), 아니면 제출하지 않은 이유다:
+
+    - ``controller_active``: 살아 있는 controller가 있다(worker 제출은 controller에 맡긴다).
+    - ``campaign_complete``: pending·claimed task가 없다. 결과 정리는 ``_finalize``로 한다.
+    - ``no_ready_task``: 지금 claim할 수 있는 band가 없다. claimed가 남아 있으면 죽은
+      worker의 claim일 수 있으므로 ``recover=True``로 다시 본다.
+    - ``band_limit``: 점유 allocation이 ``neb_runtime.maximum_active_band_jobs``에 닿았다.
+    - ``queue_limit``: 요청 queue에 자리가 없거나 우선순위가 더 높은 queue에 자리가 있다
+      (``selected_queue``가 그 queue다).
+
+    오류
+    ----
+    native(NEB)가 아닌 campaign, queue_plan에 없거나 꺼진 queue는 ``ValueError``.
+    ``submission.yaml``이 없으면 ``FileNotFoundError``. scheduler 거부·응답 유실은
+    ``_submit_native_worker``가 receipt를 남긴 뒤 그대로 올린다.
+
+    주의
+    ----
+    dry-run도 읽기 전용은 아니다. ``ready_count``의 blocked 전파, ``_native_occupied``의 끝난
+    receipt 갱신, ``recover=True``의 회수는 controller가 매 polling마다 하는 멱등 정리라서
+    그대로 일어난다. 같은 campaign에 이 함수를 동시에 둘 이상 실행하지 않는다.
+    """
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    runtime_snapshot_path, hpc_config_path = _current_runtime_paths(campaign)
+    config = load_campaign_tower_vasp_config(campaign, hpc_config_path=hpc_config_path)
+    if getattr(config, "neb", None) is None:
+        # static campaign의 controller 경로는 제출 receipt가 없어 중복 제출을 막을 근거가 없다.
+        raise ValueError("submit-worker supports native NEB campaigns only")
+    planned = [str(item["queue_name"]) for item in config.hpc.worker["queue_plan"]]
+    if queue_name not in planned or not config.hpc.queues[queue_name]["enabled"]:
+        raise ValueError(
+            f"queue {queue_name!r} is not an enabled worker queue_plan entry: {planned}"
+        )
+    result: dict[str, object] = {
+        "counts": None,
+        "ready": None,
+        "occupied": None,
+        "selected_queue": None,
+        "recovered": 0,
+        "worker_id": None,
+        "scheduler_job_id": None,
+        "reason": None,
+    }
+    try:
+        heartbeat, _metadata = _controller_heartbeat(
+            campaign / "queue/controller_claim"
+        )
+    except FileNotFoundError:
+        heartbeat = None
+    if heartbeat is not None and time.time() - heartbeat <= int(
+        config.hpc.controller["lease_s"]
+    ):
+        # 살아 있는 controller와 worker 번호·claim 회수가 겹치지 않게 controller에 맡긴다.
+        return {**result, "reason": "controller_active"}
+
+    scheduler = scheduler_for(config)
+    runtime = load_campaign_runtime_snapshot(
+        campaign,
+        runtime_snapshot_path=runtime_snapshot_path,
+        hpc_config_path=hpc_config_path,
+    )
+    verify_arcas_source_snapshot(str(runtime["arcas_source_directory"]))
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
+    )
+    if recover:
+        result["recovered"] = len(
+            recover_expired_claims(
+                campaign,
+                config,
+                queue,
+                VaspValidationRepository.open_existing(campaign),
+                scheduler,
+                runtime,
+            )
+        )
+    counts = queue.counts()
+    result["counts"] = counts
+    if counts["pending"] == 0 and counts["claimed"] == 0:
+        return {**result, "reason": "campaign_complete"}
+    ready = queue.ready_count()
+    worker_job_name = make_tower_vasp_job_name(
+        str(config.hpc.scheduler["worker_job_name_prefix"]),
+        config.campaign_id,
+        int(config.hpc.scheduler["job_name_maximum_length"]),
+    )
+    jobs = scheduler.query_jobs(runtime, user=getpass.getuser())
+    occupied = _native_occupied(
+        campaign, scheduler, runtime, jobs, queue, worker_job_name
+    )
+    selected = select_worker_queue(
+        jobs, config, worker_job_name=worker_job_name, controller_queue=None
+    )
+    result.update({"ready": ready, "occupied": occupied, "selected_queue": selected})
+    # controller 루프의 needed 계산과 같은 규칙: ready band 수와 band 상한의 여유 중 작은 값.
+    needed = min(
+        int(ready),
+        max(0, int(config.hpc.neb["maximum_active_band_jobs"]) - occupied),
+    )
+    if ready <= 0:
+        return {**result, "reason": "no_ready_task"}
+    if needed < 1:
+        return {**result, "reason": "band_limit"}
+    if selected != queue_name:
+        return {**result, "reason": "queue_limit"}
+    if dry_run:
+        return {**result, "worker_id": _next_worker_id(campaign)}
+    script, worker_id = _write_next_worker_script(
+        campaign, scheduler, queue_name, config, runtime
+    )
+    job_id = _submit_native_worker(
+        campaign,
+        scheduler,
+        runtime,
+        script,
+        worker_id,
+        queue_name,
+        submit_host=config.hpc.queues[queue_name].get("submit_host"),
+    )
+    return {**result, "worker_id": worker_id, "scheduler_job_id": job_id}
+
+
 __all__ = [
     "make_tower_vasp_job_name",
     "recover_expired_claims",
@@ -749,4 +950,5 @@ __all__ = [
     "resubmit_tower_vasp_controller_after_failure",
     "select_controller_queue",
     "select_worker_queue",
+    "submit_tower_vasp_worker",
 ]

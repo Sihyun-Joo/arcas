@@ -537,3 +537,78 @@ endpoint manifest로 Pt·Au·Pd·Cd·Ag·Cu·Hg·Ir·Ru campaign 생성. Pd·Cd�
   python·VASP를 절대경로로 쓰므로 모듈 경로만 YAML에서 바로잡는다. v3g는 Pd endpoint_final 1 step 뒤 취소돼 손실 없음.
 - 2026-11-06 VTST OUTCAR parser 수정: Au ordinary의 잔차 누락으로 CI가 차단된 원인을 바로잡음. 실제 힘 요약의 max atom과 moving TOTEN 기반 CI 추론(전체 밴드 최고점 검증 유지)을 반영한 commit: `3d01d3b3985d46045b41d5e084e405225281646f`. CAIMER multi 전체 테스트 875 passed, 2 skipped. 이후 사용자 제공 Au image 01 원본을 재판독해 ionic frame·잔차 이력 각 86개, 마지막 잔차 0.054868 eV/Å와 정상 수렴을 확인했다. 실제 최종 스텝 발췌를 회귀 fixture에 추가한 뒤 전체 테스트 876 passed, 2 skipped를 확인했으며, 전체 8-image 최대 잔차는 나머지 OUTCAR가 없어 아직 대조하지 않았다. 한강에서 8-image 전체로 재판독한 밴드 잔차는 step 86에서 0.092701 eV/Å(image 06)이다(2026-11-06).
 - 2026-11-08 v3h 미수렴 진단과 endpoint 변위 경고: Ag·Cd·Pd·Cu ordinary가 300 step에 미수렴한 원인은 코드가 아니라 FS 정의였다. 누리온 kit의 FS(predeclared path_01 O+OH)는 OH가 IS 자리에서 2.4–4.7 Å 떨어진 site에 있어 밴드가 O–O 절단과 표면 이동을 함께 담았고, 절단은 IS–image 1 사이로 빠져 image들이 IS 아래로 미끄러졌다(Pd는 H가 O에서 떨어져 표면 단독 흡착). 수렴한 Au는 1.9 Å. 입력 생성(INCAR·KPOINTS·고정 원자·IDPP·endpoint 에너지)은 일관성을 확인했다. 조치: `endpoint_mobile_displacement`(calculations.neb.validation)로 IS→FS 변위를 재어 `neb_cases.yaml`에 기록하고 `validation.maximum_endpoint_mobile_displacement_A`(기본 2.5 Å) 초과 시 `UserWarning`(거부 아님). EFIRST/ELAST는 국소 FS로 가면 VTST 기본 가정(endpoint가 이웃보다 낮음)이 맞으므로 넣지 않는다. 진단 그림: 프로젝트 `09_plots/02_neb_diagnosis_v3h`, `03_neb_structures_v3h`.
+
+## 13. worker-only 운용 (2026-11)
+
+- 작성: 2026-11-23. 기준 commit `6f1d825`(`feat/hangang-slurm`). WSL에서 구현·검증했고 한강 두 `multi` env 확인은 남아 있다.
+
+### 13.1 근거
+
+한강에서 controller는 CPU 파티션(`5thEx_cpu`, 공유 노드 1 core)에, worker는 GPU 파티션(`5thEx`, 2노드 exclusive)에 제출된다. `5thEx_cpu`는 노드가 40개뿐이라 controller가 오래 대기했다.
+
+| campaign | controller | 결과 |
+|---|---|---|
+| v4a (11-09) | 34 h 뒤 시작 | 그동안 직접 제출한 GPU worker가 먼저 계산 |
+| v4b (11-10) | 시작했으나 `squeue` socket timeout으로 FAILED | stale claim 1개 남음 |
+| v4c (11-22) | 15 h 넘게 PD, 한 번도 시작 못 함 | 직접 제출한 worker 1개가 task 10개를 모두 끝내 campaign 완료 |
+
+controller 없이도 campaign은 끝까지 돈다. file queue가 stage DAG(parent/`blocked_parent`), band owner lock, claim을 처리하고 commit은 worker가 한다. controller의 실제 역할은 셋뿐이다.
+
+| controller 역할 | worker-only 대체 수단 |
+|---|---|
+| worker 제출 (`select_worker_queue` → `_write_next_worker_script` → `_submit_native_worker`) | `submit-worker` (같은 함수를 같은 모듈에서 호출) |
+| 죽은 claim 회수 (`recover_expired`, `_recovery_audit`, `_claim_dead`) | `submit-worker --recover`, `resume-campaign --no-controller` (공용 helper `recover_expired_claims`) |
+| 자기 재제출 (walltime margin) | 없음 — 필요 없다 |
+
+이전에는 프로젝트 스크립트 `submit_direct_worker.py`가 controller의 private 함수를 import해 첫째 역할만 대신했다. 둘째 역할은 대체 수단이 없어 worker가 GPU 교착·walltime으로 죽으면 그 task가 claimed로 남고, band lock 때문에 같은 band의 다음 stage까지 막혔다. 이 스크립트는 이번 변경 뒤 쓰지 않는다.
+
+### 13.2 결정 (2026-11-23 사용자 승인)
+
+| 항목 | 결정 | 이유 |
+|---|---|---|
+| 제출 판단 | controller와 같은 `min(ready, maximum_active_band_jobs − occupied) ≥ 1`일 때만 제출. 그다음 `select_worker_queue(controller_queue=None)`가 요청 queue를 골라야 제출 | 수동 제출도 band 상한·사용자 한도를 controller와 같게 지킨다 |
+| 범위 | native(NEB) campaign 전용 | static 경로는 제출 receipt가 없어 중복 제출을 막을 근거가 없다 |
+| generation | 환경변수가 아니라 `submission.yaml`의 `latest_resume_receipt`에 기록된 `runtime_snapshot`·`hpc_config`를 쓴다(`_current_runtime_paths`) | loader 기본값은 job script가 export하는 환경변수이고 없으면 generation 1이다. 로그인 노드 명령은 resume한 새 코드 대신 옛 source로 worker script를 쓰게 된다. 거부된 resume도 generation 파일을 남기므로 디렉터리 최댓값은 쓰지 않는다 |
+| 살아 있는 controller | claim heartbeat가 controller `lease_s` 안이면 `controller_active`로 제출·회수하지 않는다(`_controller_heartbeat`, controller 시작 판정과 같은 helper) | worker 번호 충돌(script 쓰기의 `FileExistsError`가 controller를 실패시킴)과 동시 회수 방지. 아직 시작하지 않은 controller(v4a)는 claim이 없으므로 막지 않는다 |
+| 거부 이유 | `reason`: `controller_active`, `campaign_complete`, `no_ready_task`, `band_limit`, `queue_limit`, 제출하면 `None`. CLI exit code는 `reason`이 있으면 1 | 제출하지 않은 이유를 shell과 사람이 구분한다 |
+| queue | 요청 queue가 `worker.queue_plan`에 있고 enabled가 아니면 `ValueError`. queue_plan 앞 queue에 자리가 있으면 뒤 queue 요청은 `queue_limit`(controller 우선순위와 같음) | |
+| `--dry-run` | script·receipt·job을 만들지 않을 뿐 읽기 전용은 아니다. `ready_count`의 blocked 전파, `_native_occupied`의 끝난 receipt 갱신, `--recover`의 회수는 그대로 일어난다 | controller가 매 polling마다 하는 멱등 정리다 |
+| 상태 | `submission.yaml`의 `status`는 `submitted`·`worker_only`·`resumed`. `--no-controller` resume 뒤에도 `worker_only`(그때 `controller_job_id`는 null). 모드가 엇갈린 submit 재호출(worker-only에 controller, controller에 worker-only)은 거부하고 전환은 `resume-campaign`으로 한다 | `status == worker_only` ⇔ controller 없음 |
+| 이름 | `prepare_tower_vasp_campaign`, `submit_tower_vasp_worker`, `recover_expired_claims`, `_next_worker_id`, `_current_runtime_paths`, `_controller_heartbeat`, CLI `submit-worker`·`--no-controller`·`--recover`·`--dry-run` | 대원칙 [7] 이름 사전 상의 |
+
+### 13.3 잃는 것과 제약
+
+- 자동 worker 보충이 없다. 죽은 worker의 band는 다음 `submit-worker --recover`까지 막힌다.
+- controller 자기 재제출과 실패 감사(`controller_failures`)가 없다.
+- controller가 `complete`에서 부르던 `finalize_neb`가 돌지 않는다. 끝나면 `_finalize`를 직접 실행한다. finalize는 HPC 설정에서 shard 수만 쓰므로 generation과 무관하다.
+- `unknown` 제출 receipt(응답 유실)는 `_native_occupied`가 계속 band slot으로 센다. 정리 수단은 없다. 한강 YAML은 `submit_host: null`이라 로컬 `sbatch` 실패는 `rejected`로 남아 거의 생기지 않는다.
+- worker-only campaign을 controller로 되돌리는 `resume-campaign`은 그 campaign의 worker가 하나라도 실행·대기 중이면 거부된다.
+- 이미 만든 bundle은 commit이 다르면 `submit-bundle`이 거부하므로(`_verified_arcas_checkout`) `--no-controller`를 쓰려면 새 commit으로 bundle을 다시 만든다. 이미 돌고 있는 campaign에는 새 checkout의 `submit-worker`를 그대로 쓸 수 있다(campaign 파일만 읽고 worker는 campaign snapshot의 코드로 돈다).
+
+### 13.4 운용 규칙
+
+- 하루 한 번 `submit-worker --recover`를 사람이 실행한다. 자동 루프·cron·재제출 감시는 쓰지 않는다(한강 정책: 자동 재제출 금지). agent가 실행할 때는 sbatch와 같으므로 매번 사용자 확인을 받는다.
+- GPU worker는 glogin, CPU worker는 clogin에서 실행한다. clogin에서 GPU worker를 낼 때는 `ssh glogin01 '<aarch64 multi python> -m arcas.workflows.tower_vasp.entrypoint submit-worker --campaign <campaign> --queue 5thEx --recover'` 형태로 그대로 보인다.
+- 같은 campaign에 `submit-worker`를 동시에 둘 이상 실행하지 않는다.
+- 먼저 `--dry-run`으로 `ready`·`occupied`·`selected_queue`를 본 뒤 제출한다.
+
+```bash
+# clogin: bundle 검증·task 등록 (controller 없음)
+python -m arcas.workflows.tower_vasp.entrypoint submit-bundle --bundle <tgz> --campaign-parent <dir> --hpc-config <hpc.yaml> --no-controller
+# glogin: GPU worker 하나 (회수 포함)
+python -m arcas.workflows.tower_vasp.entrypoint submit-worker --campaign <campaign> --queue 5thEx --recover
+# 새 코드로 재개 (clogin, worker가 모두 끝난 뒤)
+python -m arcas.workflows.tower_vasp.entrypoint resume-campaign --campaign <campaign> --hpc-config <hpc.yaml> --expired-claim-action retry --no-controller
+# 끝난 뒤 결과 정리
+python -m arcas.workflows.tower_vasp.entrypoint _finalize <campaign>
+```
+
+### 13.5 검증
+
+| 항목 | 결과 |
+|---|---|
+| WSL `multi`(x86_64, ASE 3.26.0) 전체 | 858 passed, 2 skipped, 34 failed. 34건은 기준선 `6f1d825`와 같은 목록(ASE 3.27 guard·SevenNet 모델 파일 부재). 전체 실행 6회 중 4회는 정확히 이 결과였고, 2회는 수정하지 않은 모듈의 시간·동시성 테스트가 1건씩 더 실패했다(`test_task_queue::test_two_workers_cannot_claim_the_same_task`, `test_vasp_parser_runner::test_runner_stall_detection_counts_nested_output_as_progress`). 두 테스트는 단독 반복 30·40회에서 실패 0이고, 기준선 전체 실행 4회에서는 나오지 않았다 — 간헐 실패로 보며 한강 실행에서 다시 본다 |
+| 새 테스트 14개 | submit-worker (a) ready 0 (b) band 상한 (c) script·receipt와 `queue_limit` (d) dry-run (e) recover (f) 최신 generation·환경변수 무시 (g) 살아 있는 controller, 입력 검증; worker-only 제출 멱등·모드 엇갈림 거부; `--no-controller` resume; worker-only → controller resume; CLI 3종 |
+| 기존 테스트 | 수정 없이 통과(controller 모드·누리온 PBS 경로 포함). `test_submission.py`는 `ruff format`이 기존 한 줄도 함께 정렬했다 |
+| ruff 0.17.3 | 수정 파일 6개 check·format --check 통과 |
+| 남은 것 | 한강 두 `multi` env 전체 테스트, 실제 `submit-worker` 첫 제출(시험 campaign) |

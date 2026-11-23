@@ -71,6 +71,23 @@ workflows/tower_vasp/for_hangang/ slurm.py SlurmScheduler (KISTI 한강, Slurm 2
   `threads_per_rank`, `mpi_ranks`, `compute_architecture`, `compute_node_names`. MPI 정리 증거의
   `scope`는 adapter가 정한다(`pbs_allocation` / `slurm_allocation`). 한강은 `proctrack/cgroup`이라
   `squeue --steps`로 VASP step이 사라진 것을 확인한 뒤 증거를 남긴다.
+- controller 없이 운용(worker-only, 2026-11-23): controller job이 대기열에서 하루 넘게 시작하지 못하는
+  경우를 위해 native(NEB) campaign은 controller 없이도 돌릴 수 있다. file queue가 stage DAG·band lock·claim을,
+  worker가 commit을 맡으므로 controller의 몫은 worker 제출, 죽은 claim 회수, 자기 재제출뿐이고 앞의 둘을
+  아래 CLI가 대신한다(`python -m arcas.workflows.tower_vasp.entrypoint …`).
+
+  | CLI | 하는 일 |
+  |---|---|
+  | `submit-bundle … --no-controller` | bundle 검증·preflight·task 등록까지만(`prepare_tower_vasp_campaign`). controller job 없음 |
+  | `submit-worker --campaign C --queue Q [--recover] [--dry-run]` | controller와 같은 판단·함수로 worker 1개 제출(`submit_tower_vasp_worker`). `--recover`는 먼저 만료 claim을 `recover_expired_claims`로 회수. 제출하지 않으면 `reason`과 함께 exit 1 |
+  | `resume-campaign … --no-controller` | 새 runtime generation 고정과 만료 claim 회수까지만. controller 제출 생략 |
+
+  `submission.yaml`의 `status`는 `submitted`(controller 제출), `worker_only`(controller 없음,
+  `controller_job_id: null`), `resumed`(controller와 함께 resume) 중 하나다. `submit-worker`는 환경변수가
+  아니라 `latest_resume_receipt`에 기록된 generation의 snapshot·HPC YAML로 worker script를 쓴다. 살아 있는
+  controller가 있으면(claim heartbeat가 controller lease 안) 제출하지 않는다. controller가 없으므로 끝난 뒤
+  결과 정리는 `_finalize <campaign>`을 직접 실행한다. 운용 규칙과 근거:
+  `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §13.
 
 근거와 결정 기록: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`.
 

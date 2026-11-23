@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import yaml
+
 from arcas.config.loader import load_yaml_mapping
 from arcas.storage import write_atomic_yaml
 from arcas.workflows.tower_vasp.configuration import load_campaign_tower_vasp_config
@@ -18,6 +20,7 @@ from arcas.workflows.tower_vasp.energy_force.validation_results import (
 from arcas.workflows.tower_vasp.engine.controller import (
     resubmit_tower_vasp_controller_after_failure,
     run_tower_vasp_controller,
+    submit_tower_vasp_worker,
 )
 from arcas.workflows.tower_vasp.engine.scheduler import scheduler_for
 from arcas.workflows.tower_vasp.engine.submission import (
@@ -67,6 +70,27 @@ def main(argv: list[str] | None = None) -> int:
         submit_bundle.add_argument("--bundle", required=True)
         submit_bundle.add_argument("--campaign-parent", required=True)
         submit_bundle.add_argument("--hpc-config", required=True)
+        submit_bundle.add_argument(
+            "--no-controller",
+            action="store_true",
+            help="controller job 없이 검증·task 등록까지만 합니다(worker는 submit-worker로).",
+        )
+        submit_worker = subparsers.add_parser(
+            "submit-worker",
+            help="controller 없이 운용하는 NEB campaign에 worker job 하나를 제출합니다.",
+        )
+        submit_worker.add_argument("--campaign", required=True)
+        submit_worker.add_argument("--queue", required=True)
+        submit_worker.add_argument(
+            "--recover",
+            action="store_true",
+            help="제출 판단 전에 만료된 worker claim을 controller와 같은 규칙으로 회수합니다.",
+        )
+        submit_worker.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="판단 결과와 다음 worker ID만 출력하고 script·receipt·job을 만들지 않습니다.",
+        )
         resume = subparsers.add_parser(
             "resume-campaign",
             help="정지한 campaign을 새 runtime generation으로 재개합니다.",
@@ -78,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
             required=True,
             choices=("retry", "fail"),
             help="만료된 worker claim을 재시도하거나 실패 확정합니다.",
+        )
+        resume.add_argument(
+            "--no-controller",
+            action="store_true",
+            help="새 generation 고정과 claim 회수까지만 하고 controller를 제출하지 않습니다.",
         )
     arguments = parser.parse_args(arguments_list)
     if arguments.command == "create-bundle":
@@ -118,15 +147,27 @@ def main(argv: list[str] | None = None) -> int:
                 arguments.bundle,
                 arguments.campaign_parent,
                 arguments.hpc_config,
+                controller=not arguments.no_controller,
             )
         )
         return 0
+    if arguments.command == "submit-worker":
+        result = submit_tower_vasp_worker(
+            arguments.campaign,
+            arguments.queue,
+            recover=arguments.recover,
+            dry_run=arguments.dry_run,
+        )
+        print(yaml.safe_dump(result, sort_keys=False, allow_unicode=True), end="")
+        # 제출하지 않은 경우(reason 있음)는 non-zero로 끝내 shell에서 구분되게 한다.
+        return 0 if result["reason"] is None else 1
     if arguments.command == "resume-campaign":
         print(
             resume_tower_vasp_campaign(
                 arguments.campaign,
                 arguments.hpc_config,
                 expired_claim_action=arguments.expired_claim_action,
+                controller=not arguments.no_controller,
             )
         )
         return 0

@@ -450,7 +450,9 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
             site="nurion",
             kind="pbs",
             runtime={"potcar_root_environment_variable": "TEST_POTCAR_ROOT"},
-            queues={"q": {"enabled": True, "cpus_per_rank": 1, "runtime": queue_runtime}},
+            queues={
+                "q": {"enabled": True, "cpus_per_rank": 1, "runtime": queue_runtime}
+            },
             controller={"queue_priority": ["q"]},
             queue_runtime=lambda name: queue_runtime,
         ),
@@ -519,3 +521,210 @@ def test_preflight_pins_native_capability_file_bytes_only_for_native(
         assert "neb_capabilities_sha256" not in result
         assert "neb_capabilities_sha256" not in snapshot
         assert not proof_path.exists()
+
+
+# --- worker-only 운용 (controller=False) -------------------------------------------
+
+
+def test_worker_only_submission_registers_tasks_without_a_controller(
+    tmp_path, monkeypatch
+) -> None:
+    """controller=False는 preflight·task 등록까지만 하고 worker_only 상태를 멱등하게 남긴다."""
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    runtime = {
+        "qstat_executable": "/bin/true",
+        "qsub_executable": "/bin/true",
+        "python_executable": "/bin/true",
+        "arcas_source_directory": str(tmp_path / "arcas/src"),
+        "runtime_snapshot_path": str(campaign / "provenance/runtime_snapshot.yaml"),
+        "hpc_config_path": str(campaign / "runtime/hpc.yaml"),
+    }
+    monkeypatch.setattr(
+        energy_force_run,
+        "_hpc_preflight",
+        lambda campaign_path, root_config: runtime,
+    )
+
+    def scheduler_must_not_run(*args, **kwargs):
+        raise AssertionError("worker-only submission must not query or submit jobs")
+
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", scheduler_must_not_run)
+    monkeypatch.setattr(tower_vasp_pbs, "submit_pbs_job", scheduler_must_not_run)
+
+    for _ in range(2):
+        assert (
+            energy_force_run.submit_tower_vasp_campaign(campaign, controller=False)
+            == campaign
+        )
+    state = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert state["status"] == "worker_only"
+    assert state["controller_job_id"] is None
+    assert not tuple((campaign / "launchers").glob("controller-*.pbs"))
+    assert (
+        TowerVaspFileQueue(
+            campaign,
+            shard_count=int(config.hpc.worker["queue_state_shard_count"]),
+        ).counts()["total"]
+        == 1
+    )
+    # 운용 방식 전환은 resume-campaign만 한다.
+    with pytest.raises(RuntimeError, match="resume-campaign to attach"):
+        energy_force_run.submit_tower_vasp_campaign(campaign)
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {**state, "status": "submitted", "controller_job_id": "1.server"},
+        replace_existing=True,
+    )
+    with pytest.raises(RuntimeError, match="resume-campaign --no-controller"):
+        energy_force_run.submit_tower_vasp_campaign(campaign, controller=False)
+
+
+def _resume_ready_campaign(tmp_path, monkeypatch, config, *, status):
+    """만료 claim 하나와 generation 2 준비를 흉내 낸 resume 시험 campaign을 만든다."""
+
+    campaign = _campaign_with_bundled_configs(tmp_path, config)
+    queue = TowerVaspFileQueue(
+        campaign,
+        shard_count=int(config.hpc.worker["queue_state_shard_count"]),
+    )
+    energy_force_run._register_bundle_tasks(campaign, config)
+    reference = queue.claim("dead-worker")
+    claim_state = queue._claim_directory(reference.task_id) / "state.yaml"
+    state = yaml.safe_load(claim_state.read_text())
+    state["heartbeat_epoch_s"] = 0.0
+    write_atomic_yaml(claim_state, state, replace_existing=True)
+    write_atomic_yaml(
+        campaign / "provenance/runtime_snapshot.yaml",
+        {"schema_version": 3, "qstat_executable": "/bin/true"},
+        replace_existing=False,
+    )
+    write_atomic_yaml(
+        campaign / "submission.yaml",
+        {
+            "schema_version": 1,
+            "status": status,
+            "controller_job_id": "old" if status == "submitted" else None,
+        },
+        replace_existing=False,
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "_verified_recovery_checkout",
+        lambda _campaign: (
+            tmp_path,
+            {
+                "commit": "2" * 40,
+                "remote_url": "git@github.com:Sihyun-Joo/arcas.git",
+                "branch": "main",
+                "worktree_clean": True,
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        energy_force_run,
+        "load_campaign_runtime_snapshot",
+        lambda _campaign, **_kwargs: {"qstat_executable": "/bin/true"},
+    )
+    generation_runtime = {
+        "runtime_snapshot_path": str(
+            campaign / "provenance/runtime_generations/generation-0002.yaml"
+        ),
+        "hpc_config_path": str(
+            campaign / "runtime/hpc_config_generations/generation-0002.yaml"
+        ),
+    }
+    monkeypatch.setattr(
+        energy_force_run,
+        "_create_recovery_runtime_generation",
+        lambda *args: (2, config, generation_runtime),
+    )
+    monkeypatch.setattr(tower_vasp_pbs, "query_pbs_jobs", lambda *a, **k: ())
+    return campaign, queue
+
+
+def test_resume_without_controller_recovers_claim_and_records_worker_only(
+    tmp_path, monkeypatch
+) -> None:
+    """--no-controller resume은 generation 고정·claim 회수만 하고 controller를 내지 않는다."""
+
+    import arcas.workflows.tower_vasp.engine.controller as controller
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, queue = _resume_ready_campaign(
+        tmp_path, monkeypatch, config, status="submitted"
+    )
+
+    def controller_must_not_run(*args, **kwargs):
+        raise AssertionError(
+            "worker-only resume must not select or submit a controller"
+        )
+
+    monkeypatch.setattr(controller, "select_controller_queue", controller_must_not_run)
+    monkeypatch.setattr(controller, "_submit_next_controller", controller_must_not_run)
+
+    assert (
+        energy_force_run.resume_tower_vasp_campaign(
+            campaign,
+            config.hpc.source_path,
+            expired_claim_action="retry",
+            controller=False,
+        )
+        == campaign
+    )
+    counts = queue.counts()
+    assert (counts["pending"], counts["claimed"]) == (1, 0)
+    submission = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert submission["status"] == "worker_only"
+    assert submission["controller_job_id"] is None
+    assert submission["controller_queue"] is None
+    assert submission["latest_runtime_generation"] == 2
+    receipt = yaml.safe_load(
+        (campaign / submission["latest_resume_receipt"]).read_text()
+    )
+    assert receipt["status"] == "worker_only"
+    assert receipt["recovered_claim_count"] == 1
+    assert receipt["controller_queue"] is None
+    assert receipt["controller_job_id"] is None
+    # submit-worker가 이 receipt로 새 generation의 경로를 찾는다.
+    assert receipt["runtime_snapshot"] == (
+        "provenance/runtime_generations/generation-0002.yaml"
+    )
+
+
+def test_worker_only_campaign_can_resume_with_a_controller(
+    tmp_path, monkeypatch
+) -> None:
+    """worker-only campaign도 기본 resume으로 controller 운용에 돌아갈 수 있다."""
+
+    import arcas.workflows.tower_vasp.engine.controller as controller
+
+    config = TowerVaspConfig.from_yaml_paths()
+    campaign, _queue = _resume_ready_campaign(
+        tmp_path, monkeypatch, config, status="worker_only"
+    )
+    monkeypatch.setattr(
+        controller, "select_controller_queue", lambda _jobs, _config: "debug"
+    )
+    monkeypatch.setattr(
+        controller, "_submit_next_controller", lambda *a, **k: "new.server"
+    )
+
+    energy_force_run.resume_tower_vasp_campaign(
+        campaign,
+        config.hpc.source_path,
+        expired_claim_action="retry",
+    )
+
+    submission = yaml.safe_load((campaign / "submission.yaml").read_text())
+    assert submission["status"] == "resumed"
+    assert submission["controller_job_id"] == "new.server"
+    assert submission["controller_queue"] == "debug"
+    receipt = yaml.safe_load(
+        (campaign / submission["latest_resume_receipt"]).read_text()
+    )
+    assert (receipt["status"], receipt["controller_job_id"]) == (
+        "submitted",
+        "new.server",
+    )

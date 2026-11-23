@@ -539,8 +539,55 @@ def _register_bundle_tasks(campaign: Path, config: TowerVaspConfig) -> None:
     queue.register(references)
 
 
-def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
-    """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다."""
+def prepare_tower_vasp_campaign(campaign_directory: str | Path) -> dict[str, Any]:
+    """controller 유무와 무관한 제출 준비(preflight와 task 등록)만 한다.
+
+    입력값
+    ------
+    campaign_directory
+        bundle을 풀고 HPC YAML snapshot을 고정한 campaign.
+
+    기능
+    ----
+    runtime·POTCAR·scheduler 신원을 검사해 snapshot으로 고정하고(``_hpc_preflight``), 입력
+    task를 file queue에 등록한다(``_register_bundle_tasks``). 두 단계 모두 기존 snapshot·등록과
+    같으면 그대로 통과하므로 여러 번 불러도 결과가 같다.
+
+    반환값
+    ------
+    preflight가 고정한 runtime snapshot mapping(``runtime_snapshot_path``·``hpc_config_path``
+    포함).
+
+    주의
+    ----
+    controller 제출과 분리한 이유는 controller job 없이 worker만 수동으로 내는 운용
+    (worker-only)도 같은 검사·등록을 거쳐야 하기 때문이다.
+    """
+
+    campaign = Path(campaign_directory).expanduser().resolve()
+    config = load_campaign_tower_vasp_config(campaign)
+    runtime = _hpc_preflight(campaign, config)
+    _register_bundle_tasks(campaign, config)
+    return runtime
+
+
+def submit_tower_vasp_campaign(
+    campaign_directory: str | Path,
+    *,
+    controller: bool = True,
+) -> Path:
+    """검증된 ARCAS checkout에서 preflight 후 controller를 정확히 한 번 제출한다.
+
+    ``controller=False``이면 preflight와 task 등록까지만 하고 ``submission.yaml``을
+    ``status: worker_only``(``controller_job_id: null``)로 남긴다. worker는
+    ``submit-worker``로 하나씩 수동 제출한다. 다시 불러도 결과가 같다.
+
+    오류
+    ----
+    이미 controller로 제출한 campaign을 worker-only로, worker-only campaign을 controller로
+    다시 제출하면 ``RuntimeError``다. 운용 방식 전환은 ``resume-campaign``이 새 runtime
+    generation과 함께 기록한다.
+    """
 
     from arcas.workflows.tower_vasp.engine.controller import (
         make_tower_vasp_job_name,
@@ -550,9 +597,32 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
     campaign = Path(campaign_directory).expanduser().resolve()
     config = load_campaign_tower_vasp_config(campaign)
     scheduler = scheduler_for(config)
-    runtime = _hpc_preflight(campaign, config)
-    _register_bundle_tasks(campaign, config)
+    runtime = prepare_tower_vasp_campaign(campaign)
     submission_path = campaign / "submission.yaml"
+    if not controller:
+        if submission_path.is_file():
+            state = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                raise ValueError("invalid Tower VASP submission state")
+            if state.get("status") == "worker_only":
+                return campaign
+            raise RuntimeError(
+                "campaign was already submitted with a controller "
+                f"(status={state.get('status')}); use resume-campaign --no-controller"
+            )
+        # resume·수동 worker 제출이 이 파일을 읽으므로 controller가 없어도 남긴다.
+        write_atomic_yaml(
+            submission_path,
+            {
+                "schema_version": 1,
+                "status": "worker_only",
+                "campaign_id": config.campaign_id,
+                "controller_queue": None,
+                "controller_job_id": None,
+            },
+            replace_existing=False,
+        )
+        return campaign
     maximum_name = int(config.hpc.scheduler["job_name_maximum_length"])
     job_name = make_tower_vasp_job_name(
         str(config.hpc.scheduler["controller_job_name_prefix"]),
@@ -599,6 +669,11 @@ def submit_tower_vasp_campaign(campaign_directory: str | Path) -> Path:
                         "refusing duplicate submission"
                     )
                 time.sleep(interval)
+        if state.get("status") == "worker_only":
+            raise RuntimeError(
+                "worker-only campaign has no controller; "
+                "use resume-campaign to attach one"
+            )
         raise RuntimeError(
             f"Tower VASP submission is not resumable: {state.get('status')}"
         )
@@ -662,11 +737,18 @@ def resume_tower_vasp_campaign(
     hpc_config_path: str | Path,
     *,
     expired_claim_action: Literal["retry", "fail"],
+    controller: bool = True,
 ) -> Path:
     """멈춘 campaign을 새 runtime generation으로 안전하게 재개한다.
 
     ``retry``는 만료 claim을 새 attempt로 되돌리고, ``fail``은 사용자가 포기한 인프라
     실패로 확정합니다. 기존 source/config/runtime snapshot은 수정하지 않습니다.
+
+    ``controller=False``이면 새 generation 고정과 만료 claim 회수까지만 하고 controller를
+    제출하지 않습니다. receipt의 ``controller_queue``·``controller_job_id``는 null이고
+    ``submission.yaml``의 status는 ``worker_only``가 됩니다. 이후 worker는 ``submit-worker``가
+    이 generation(``latest_resume_receipt``)으로 냅니다. worker-only campaign을 기본값
+    (controller 있음)으로 resume해 controller 운용으로 되돌릴 수도 있습니다.
     """
 
     from arcas.workflows.tower_vasp.engine.controller import (
@@ -765,15 +847,19 @@ def resume_tower_vasp_campaign(
                     "native worker allocation or submission remains active/unknown; "
                     "refusing duplicate resume"
                 )
-        selected_queue = select_controller_queue(jobs, config)
-        if selected_queue is None:
-            raise RuntimeError("no configured queue has room for resumed controller")
+        selected_queue = None
+        if controller:
+            selected_queue = select_controller_queue(jobs, config)
+            if selected_queue is None:
+                raise RuntimeError(
+                    "no configured queue has room for resumed controller"
+                )
         receipt_root = campaign / "provenance/resume_submissions"
         receipt_root.mkdir(parents=True, exist_ok=True)
         receipt_path = receipt_root / f"generation-{generation:04d}.yaml"
         receipt = {
             "schema_version": 1,
-            "status": "submitting",
+            "status": "submitting" if controller else "worker_only",
             "runtime_generation": generation,
             "expired_claim_action": expired_claim_action,
             "recovered_claim_count": len(recovered),
@@ -786,29 +872,37 @@ def resume_tower_vasp_campaign(
             .as_posix(),
             "controller_queue": selected_queue,
         }
-        write_atomic_yaml(receipt_path, receipt, replace_existing=False)
-        job_id = _submit_next_controller(
-            campaign,
-            selected_queue,
-            config,
-            runtime,
-            automatic_restart_count=0,
+        # controller 모드 receipt는 기존 형식 그대로 두고, worker-only만 null을 명시한다.
+        write_atomic_yaml(
+            receipt_path,
+            receipt if controller else {**receipt, "controller_job_id": None},
+            replace_existing=False,
         )
-        completed_receipt = {
-            **receipt,
-            "status": "submitted",
-            "controller_job_id": job_id,
-        }
-        write_atomic_yaml(receipt_path, completed_receipt, replace_existing=True)
+        job_id = None
+        if controller:
+            job_id = _submit_next_controller(
+                campaign,
+                selected_queue,
+                config,
+                runtime,
+                automatic_restart_count=0,
+            )
+            completed_receipt = {
+                **receipt,
+                "status": "submitted",
+                "controller_job_id": job_id,
+            }
+            write_atomic_yaml(receipt_path, completed_receipt, replace_existing=True)
         submission_path = campaign / "submission.yaml"
         previous = yaml.safe_load(submission_path.read_text(encoding="utf-8"))
         if not isinstance(previous, dict):
             raise ValueError("invalid Tower VASP submission state")
+        # submit-worker는 latest_resume_receipt로 이 generation의 source·YAML을 찾는다.
         write_atomic_yaml(
             submission_path,
             {
                 **previous,
-                "status": "resumed",
+                "status": "resumed" if controller else "worker_only",
                 "latest_runtime_generation": generation,
                 "controller_job_id": job_id,
                 "controller_queue": selected_queue,
@@ -825,11 +919,14 @@ def run_tower_vasp_campaign(
     bundle_path: str | Path,
     campaign_parent_directory: str | Path,
     hpc_config_path: str | Path,
+    *,
+    controller: bool = True,
 ) -> Path:
-    """누리온에서 bundle·외부 runtime YAML·Git을 검증하고 controller를 제출한다.
+    """HPC 로그인 노드에서 bundle·외부 runtime YAML·Git을 검증하고 controller를 제출한다.
 
-    반환 시점은 비동기 PBS controller가 제출된 시점입니다. 최종 result tgz는 controller가
-    모든 task를 terminal로 확인한 뒤 별도로 생성합니다.
+    반환 시점은 비동기 controller가 제출된 시점입니다. 최종 결과 정리는 controller가 모든
+    task를 terminal로 확인한 뒤 별도로 합니다. ``controller=False``이면 task 등록까지만 하고
+    (``submit_tower_vasp_campaign`` 참고) 결과 정리(``_finalize``)도 사용자가 직접 실행합니다.
     """
 
     source_config = HpcConfig.from_yaml(hpc_config_path)
@@ -840,7 +937,9 @@ def run_tower_vasp_campaign(
     )
     _verified_arcas_checkout(campaign)
     _snapshot_hpc_config(campaign, source_config)
-    return submit_tower_vasp_campaign(campaign)
+    if controller:
+        return submit_tower_vasp_campaign(campaign)
+    return submit_tower_vasp_campaign(campaign, controller=False)
 
 
 def submit_energy_force_validation_campaign(campaign_directory: str | Path) -> Path:
@@ -885,6 +984,7 @@ def run_energy_force_validation(
 __all__ = [
     "load_campaign_runtime_snapshot",
     "load_campaign_tower_vasp_config",
+    "prepare_tower_vasp_campaign",
     "run_energy_force_validation",
     "run_tower_vasp_campaign",
     "resume_energy_force_validation_campaign",

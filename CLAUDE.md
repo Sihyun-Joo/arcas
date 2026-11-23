@@ -347,6 +347,21 @@ runtime snapshot schema 3(queue별 pin), VTST manifest schema 2, provenance 열 
 `configs/nurion_template.yaml`→`hpc_template.yaml`. 근거·결정: `docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md`,
 구조: `docs/architecture/TOWER_VASP_NEB.md`의 "HPC site와 scheduler adapter" 절.
 
+### 2026-11-23 Tower VASP worker-only 운용 추가 후 (WSL에서 구현, 한강 두 env 확인 전)
+
+```text
+tests/  858 passed + 2 skipped + 34 failed (WSL multi, x86_64, ASE 3.26.0)
+        34 failed는 기준선 6f1d825와 같은 목록(ASE 3.27 guard·SevenNet 모델 파일 부재)
+        전체 6회 중 2회는 수정하지 않은 시간·동시성 테스트 1건씩 간헐 실패(§13.5)
+        새 테스트 14개: test_controller 8 · test_submission 3 · test_entrypoint 3
+```
+
+controller job 없이 native campaign을 운용하는 CLI 세 가지(`submit-bundle --no-controller`,
+`submit-worker`, `resume-campaign --no-controller`)와 공개 함수 `prepare_tower_vasp_campaign`,
+`submit_tower_vasp_worker`, `recover_expired_claims`(controller 루프·resume·submit-worker 공용 회수 helper).
+worker·scheduler adapter·물리·queue 계약은 바꾸지 않았다. 근거·운용 규칙:
+`docs/decisions/HANGANG_SLURM_SUPPORT_PLAN.md` §13.
+
 ### 대원칙 준수 현황 — 감사 결과
 
 | 대원칙 | 상태 | 근거 |
