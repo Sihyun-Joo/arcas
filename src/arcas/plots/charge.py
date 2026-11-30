@@ -22,7 +22,12 @@ from arcas.plots.plot_config import (
     RenderConfig,
     SheetConfig,
 )
-from arcas.plots.render import ATOM_ZORDER_BASE, draw_structure, prepare_view
+from arcas.plots.render import (
+    ATOM_ZORDER_BASE,
+    atom_table,
+    draw_structure,
+    prepare_view,
+)
 from arcas.plots.sheet import (
     PlotSheet,
     format_description,
@@ -31,20 +36,6 @@ from arcas.plots.sheet import (
     style_context,
 )
 from arcas.properties.charge import ChargeProfile
-
-
-def _atom_table(view, extra: dict) -> pa.Table:
-    return pa.table(
-        {
-            "atom_index": list(range(len(view.symbols))),
-            "element": list(view.symbols),
-            **extra,
-            "x_A": view.positions_A[:, 0].tolist(),
-            "y_A": view.positions_A[:, 1].tolist(),
-            "z_A": view.positions_A[:, 2].tolist(),
-            "color": list(view.colors),
-        }
-    )
 
 
 def plot_bader_charges(
@@ -131,7 +122,7 @@ def plot_bader_charges(
     )
     return replace(
         sheet,
-        table=_atom_table(view, {"net_charge_e": charges.tolist()}),
+        table=atom_table(view, {"net_charge_e": charges.tolist()}),
         description=description,
         metadata={**metadata, "charge_limit_e": limit, "colormap": config.colormap},
     )

@@ -491,6 +491,37 @@ def element_legend(ax, view: StructureView, sheet_config: SheetConfig):
     )
 
 
+def atom_table(view: StructureView, extra: dict | None = None) -> pa.Table:
+    """구조 그림의 재현용 원자 표를 만든다. 원자구조를 그리는 모든 sheet가 이 표를 쓴다.
+
+    입력값
+    ------
+    view
+        :func:`prepare_view` 결과.
+    extra
+        원자별 값 열 ``{열 이름: 원자 수 길이의 목록}``(예: Bader ``net_charge_e``). 원소 열 뒤에 놓는다.
+
+    반환값
+    ------
+    ``atom_index``, ``element``, (extra), ``x_A``, ``y_A``, ``z_A``, ``color`` 열의 pyarrow 표.
+
+    오류
+    ----
+    extra 열 길이가 원자 수와 다르면 pyarrow가 ``ValueError``를 낸다.
+    """
+    return pa.table(
+        {
+            "atom_index": list(range(len(view.symbols))),
+            "element": list(view.symbols),
+            **(extra or {}),
+            "x_A": view.positions_A[:, 0].tolist(),
+            "y_A": view.positions_A[:, 1].tolist(),
+            "z_A": view.positions_A[:, 2].tolist(),
+            "color": list(view.colors),
+        }
+    )
+
+
 def render_structure(
     structure,
     *,
@@ -528,16 +559,7 @@ def render_structure(
         )
         if config.show_legend and not view.custom_colors:
             element_legend(ax, view, sheet_config)
-    table = pa.table(
-        {
-            "atom_index": list(range(len(view.symbols))),
-            "element": list(view.symbols),
-            "x_A": view.positions_A[:, 0].tolist(),
-            "y_A": view.positions_A[:, 1].tolist(),
-            "z_A": view.positions_A[:, 2].tolist(),
-            "color": list(view.colors),
-        }
-    )
+    table = atom_table(view)
     description = format_description(
         f"원자구조 ({view.role}, {metadata['mode']} mode)",
         "원자와 격자를 함께 강체 회전해 a를 화면 기준 x, a×b(표면 법선)를 z로 맞춘 뒤 정사영으로 "
