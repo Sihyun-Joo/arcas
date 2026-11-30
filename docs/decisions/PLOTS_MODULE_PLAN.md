@@ -240,6 +240,34 @@ render_structure(structure, *, mode=None, view=None, colors=None, config=None) -
 SCALAR kit을 `webgl_kit/`으로 **가져올지(vendor)**, 외부 경로와 hash만 `render.yaml`에
 기록할지는 §12에서 결정한다. 권장은 vendor다(ARCAS commit 하나로 렌더링 코드가 고정됨).
 
+#### 결합 끄기와 a·b 경계 원자 (2026-11-30)
+
+slab unit 스키매틱(slab unit → tile → stack → slab)을 ARCAS API만으로 그리려고 표시 옵션 두 개를 넣었다.
+기본값(`show_bonds: true`, `show_boundary_atoms: false`)에서는 그림이 바뀌지 않는다.
+
+| 옵션 | 동작 |
+|---|---|
+| `show_bonds` (기존) | 이제 webgl도 따른다. false면 kit이 빈 결합 graph(`StructureGraph.from_empty_graph`)를 쓰므로 결합과 셀 밖 결합 원자가 모두 사라진다 |
+| `show_boundary_atoms`, `boundary_atom_tolerance` | 표면 역할에서 a·b 분율이 0 쪽(≤ tol)이면 +1, 1 쪽(≥ 1 − tol)이면 −1 칸 복제한다. 셀 모서리 원자는 a, b, a+b 세 개. c 방향은 만들지 않는다. bulk 역할에는 쓰지 않는다 |
+
+- **규칙은 한 곳:** `render.boundary_images(view, config)`가 (원자 번호, 표시 좌표, 격자 이동)을 만든다. light는
+  이 목록을 원래 원자와 같은 깊이 정렬에 넣고, webgl은 같은 목록을 request(`boundary_images`)로 kit에 넘긴다.
+  kit(`export_structure.py --boundary-images`)은 판정하지 않고 graph 인스턴스의 `_get_sites_to_draw`를
+  감싸 Crystal Toolkit 기본 결과(셀 안 원자 + 셀 밖 결합 원자)에 이 목록만 더한다.
+- **Crystal Toolkit 고정값 0.05를 쓰지 않는 이유:** `_get_sites_to_draw`는 셀 면에서 분율 0.05 안의 원자를
+  c 방향까지 복제한다. 진공 slab의 바닥층이 0.05 안에 들면 c 방향 이미지가 생겨 kit의 `image[2] == 0` 검사에서
+  멈추고, 0.05보다 큰 판정 폭은 고를 수 없었다.
+- **표:** 원자구조를 그리는 sheet(`render_structure`, Bader)는 `render.atom_table`을 쓴다. 경계 이미지도 한
+  행씩 넣고 `image_a`, `image_b`(격자 이동, 원래 원자는 0)를 둔다. 등치면 그림의 깊이 틈 계산도 경계 이미지를 넣는다.
+- **두 mode의 남은 차이:** 결합을 켜고 경계 원자도 켜면 light는 원래 원자끼리만 결합을 그리고, webgl은
+  그려진 두 원자를 잇는 결합(경계 이미지 포함)을 그린다. bulk에서는 webgl만 Crystal Toolkit 규칙(0.05, c 포함)으로
+  이미지 원자를 그린다.
+- **알려진 한계:** kit은 a·b 감싸기 1e-10, 결합 반지름 0.1, VESTA 색을 고정해 두어 `wrap_tolerance`,
+  `bond_radius_A`, `color_scheme`, cell 스타일이 webgl에 전달되지 않는다. `wrap_tolerance`를 바꾸면 경계 이미지
+  위치가 어긋날 수 있다. 별도 작업으로 정리한다.
+- kit의 원자별 재색칠은 원자 번호 기준이므로 경계 이미지는 원래 원자와 같은 색이다. 원래 원자와 이미지를
+  다른 색으로 칠하는 그림(예: 강조 칸)은 프로젝트 스크립트에서 처리한다.
+
 ### 6.3 `electrocatalysis.py`
 
 | 함수(초안) | 입력 | 내용 |

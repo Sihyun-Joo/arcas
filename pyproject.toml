@@ -117,7 +117,7 @@ addopts = "-ra --import-mode=importlib"
 [tool.ruff]
 target-version = "py311"
 # SCALAR rendering kit 원본 복사본(출처·hash: src/arcas/plots/webgl_kit/SOURCE_SHA256.txt).
-# 원본과 byte 단위로 같게 두기 위해 형식 검사에서 뺀다. ARCAS가 쓴 arcas_webgl.py는 검사한다.
+# 원본 형식을 유지하려고 형식 검사에서 뺀다(ARCAS 수정 내역은 SOURCE_SHA256.txt). ARCAS가 쓴 arcas_webgl.py는 검사한다.
 force-exclude = true
 extend-exclude = [
   "src/arcas/plots/webgl_kit/camera.py",

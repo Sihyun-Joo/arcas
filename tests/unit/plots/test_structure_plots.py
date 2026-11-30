@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from ase import Atoms
 from ase.build import add_adsorbate, fcc111
+from matplotlib.patches import Circle
 
 from arcas.plots.plot_config import RenderConfig
 from arcas.properties.charge import (
@@ -27,6 +32,20 @@ def slab() -> Atoms:
     atoms = fcc111("Pt", (2, 2, 3), vacuum=6.0)
     add_adsorbate(atoms, "O", 1.2, "fcc")
     return atoms
+
+
+@pytest.fixture(scope="module")
+def boundary_config() -> RenderConfig:
+    """경계 이미지를 켜고 결합을 끈 설정(slab unit 스키매틱과 같은 표시 옵션)."""
+    return replace(RenderConfig.from_yaml(), show_bonds=False, show_boundary_atoms=True)
+
+
+#: Pt(111) 2×2×3 + O slab에서 a·b 셀 면 위 원자가 만드는 경계 이미지 수(모서리 원자 1개 → 3, 면 원자 2개 → 1씩).
+SLAB_IMAGE_COUNT = 5
+
+
+def _circles(ax) -> list[Circle]:
+    return [patch for patch in ax.patches if isinstance(patch, Circle)]
 
 
 def test_prepare_view_aligns_surface_and_wraps_only_ab(slab) -> None:
@@ -91,6 +110,157 @@ def test_webgl_requires_python(slab, monkeypatch) -> None:
     view = render.prepare_view(slab)
     with pytest.raises(RuntimeError, match="SCALAR rendering Python"):
         render.render_webgl_png(view)
+
+
+def test_boundary_settings_are_validated() -> None:
+    config = RenderConfig.from_yaml()
+    # 기본값은 이전 그림과 같게 둔다.
+    assert config.show_boundary_atoms is False
+    assert config.show_bonds is True
+    assert config.boundary_atom_tolerance == pytest.approx(1e-3)
+    for bad in (0.0, -1e-3, 0.5, True, float("nan")):
+        with pytest.raises(ValueError, match="boundary_atom_tolerance"):
+            replace(config, boundary_atom_tolerance=bad)
+    with pytest.raises(ValueError, match="show_boundary_atoms"):
+        replace(config, show_boundary_atoms="yes")
+
+
+def test_boundary_images_rule(boundary_config) -> None:
+    cell = np.diag([4.0, 4.0, 15.0])
+    atoms = Atoms(
+        "Cu5",
+        scaled_positions=[
+            [0.0, 0.5, 0.3],  # a 면 → +a 1개
+            [0.0, 0.0, 0.4],  # 모서리 → +a, +b, +a+b
+            [0.9995, 0.5, 0.5],  # 1 쪽 a 면 → −a 1개
+            [0.5, 0.5, 0.0],  # c 면 → 복제하지 않음
+            [0.5, 0.5, 0.6],  # 안쪽 → 없음
+        ],
+        cell=cell,
+        pbc=True,
+    )
+    view = render.prepare_view(atoms, role="slab", config=boundary_config)
+    indices, positions, shifts = render.boundary_images(view, boundary_config)
+    found = [(int(i), tuple(s)) for i, s in zip(indices, shifts.tolist(), strict=True)]
+    assert found == [
+        (0, (1, 0, 0)),
+        (1, (1, 0, 0)),
+        (1, (0, 1, 0)),
+        (1, (1, 1, 0)),
+        (2, (-1, 0, 0)),
+    ]
+    assert positions[-1] == pytest.approx(view.positions_A[2] - view.cell_A[0])
+    # 꺼져 있거나 bulk 역할이면 비어 있되 이어 붙일 수 있는 모양이다.
+    for config, role in (
+        (replace(boundary_config, show_boundary_atoms=False), "slab"),
+        (boundary_config, "bulk"),
+    ):
+        empty = render.boundary_images(
+            render.prepare_view(atoms, role=role, config=config), config
+        )
+        assert [array.shape for array in empty] == [(0,), (0, 3), (0, 3)]
+
+
+def test_light_boundary_images_and_tables(slab, boundary_config, font_ready) -> None:
+    plain = render.render_structure(slab, role="slab", mode="light")
+    assert len(_circles(plain.axes[0])) == len(slab)
+    assert set(plain.table.column("image_a").to_pylist()) == {0}
+    assert plain.metadata["boundary_image_count"] == 0
+
+    sheet = render.render_structure(
+        slab, role="slab", mode="light", config=boundary_config
+    )
+    spheres = len(slab) + SLAB_IMAGE_COUNT
+    assert len(_circles(sheet.axes[0])) == spheres
+    assert sheet.metadata["boundary_image_count"] == SLAB_IMAGE_COUNT
+    assert sheet.metadata["bond_count"] == 0
+    assert "막대" not in sheet.description
+    table = sheet.table.to_pylist()
+    assert len(table) == spheres
+    colors = {row["atom_index"]: row["color"] for row in table[: len(slab)]}
+    for row in table[len(slab) :]:
+        assert (row["image_a"], row["image_b"]) != (0, 0)
+        assert row["color"] == colors[row["atom_index"]]
+
+    # Bader 표도 같은 표 함수를 써서 이미지 행에 원래 원자의 q를 그대로 싣는다.
+    charges = np.linspace(-1.0, 1.0, len(slab))
+    bader = charge.plot_bader_charges(slab, charges, render_config=boundary_config)
+    rows = bader.table.to_pylist()
+    assert len(rows) == spheres
+    assert len(_circles(bader.axes[0])) == spheres
+    for row in rows:
+        assert row["net_charge_e"] == pytest.approx(charges[row["atom_index"]])
+
+
+def test_webgl_request_carries_display_options(
+    slab, boundary_config, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv(render.WEBGL_PYTHON_ENV, sys.executable)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, "", "stopped by test")
+
+    monkeypatch.setattr(render.subprocess, "run", fake_run)
+    view = render.prepare_view(slab, role="slab", config=boundary_config)
+    with pytest.raises(RuntimeError, match="stopped by test"):
+        render.render_webgl_png(view, config=boundary_config, workdir=tmp_path / "w")
+    request = json.loads((tmp_path / "w_request.json").read_text())
+    assert request["show_bonds"] is False
+    assert request["show_boundary_atoms"] is True
+    assert request["boundary_atom_tolerance"] == boundary_config.boundary_atom_tolerance
+    indices, _, shifts = render.boundary_images(view, boundary_config)
+    assert request["boundary_images"] == [
+        [index, shift]
+        for index, shift in zip(indices.tolist(), shifts.tolist(), strict=True)
+    ]
+    assert len(request["boundary_images"]) == SLAB_IMAGE_COUNT
+    assert calls[0][1].endswith("arcas_webgl.py")
+
+
+@pytest.mark.skipif(
+    not os.environ.get(render.WEBGL_PYTHON_ENV),
+    reason="set ARCAS_WEBGL_PYTHON to the SCALAR rendering Python to run",
+)
+def test_webgl_boundary_images_without_bonds(
+    slab, boundary_config, font_ready, tmp_path
+) -> None:
+    workdir = tmp_path / "webgl"
+    sheet = render.render_structure(
+        slab, role="slab", mode="webgl", config=boundary_config, workdir=workdir
+    )
+    assert sheet.metadata["webgl_manifest"]["boundary_image_count"] == SLAB_IMAGE_COUNT
+    scene = json.loads((workdir / "scene" / "sample.scene.json").read_text())
+    metadata = json.loads((workdir / "scene" / "sample.metadata.json").read_text())
+    kinds: dict[str, int] = {}
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if "type" in node:
+                kinds[node["type"]] = kinds.get(node["type"], 0) + 1
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(scene)
+    # 결합이 없으므로 원기둥(결합)은 0개이고, 구는 원래 원자 + 경계 이미지다.
+    assert kinds.get("cylinders", 0) == 0
+    assert kinds["spheres"] == len(slab) + SLAB_IMAGE_COUNT
+    shown = {
+        (index, tuple(image))
+        for index, image in metadata["displayed_source_indices_and_lattice_images"]
+    }
+    assert all(image[2] == 0 for _, image in shown)
+    view = render.prepare_view(slab, role="slab", config=boundary_config)
+    indices, _, shifts = render.boundary_images(view, boundary_config)
+    expected = {(index, (0, 0, 0)) for index in range(len(slab))} | {
+        (index, tuple(shift))
+        for index, shift in zip(indices.tolist(), shifts.tolist(), strict=True)
+    }
+    assert shown == expected
 
 
 def test_bader_charges_and_coloring(slab, font_ready) -> None:

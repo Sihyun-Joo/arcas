@@ -606,6 +606,8 @@ class RenderConfig:
     atom_edge_width: float
     show_legend: bool
     wrap_tolerance: float
+    show_boundary_atoms: bool
+    boundary_atom_tolerance: float
     views: dict[str, ViewSpec]
     webgl_python: str | None
     webgl_port: int
@@ -632,8 +634,14 @@ class RenderConfig:
         if self.color_scheme not in ("VESTA", "Jmol"):
             raise ValueError("color_scheme must be 'VESTA' or 'Jmol'")
         _require_text("cell_color", self.cell_color)
-        for name in ("show_cell", "show_bonds", "show_legend"):
+        for name in ("show_cell", "show_bonds", "show_legend", "show_boundary_atoms"):
             _require_bool(name, getattr(self, name))
+        # 0.5 미만이어야 한 원자가 0 쪽과 1 쪽에 동시에 들지 않는다(복제 방향이 하나로 정해짐).
+        if (
+            not _is_real(self.boundary_atom_tolerance)
+            or not 0 < self.boundary_atom_tolerance < 0.5
+        ):
+            raise ValueError("boundary_atom_tolerance must be in (0, 0.5)")
         if not self.views or not all(
             isinstance(view, ViewSpec) for view in self.views.values()
         ):

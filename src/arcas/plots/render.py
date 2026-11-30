@@ -9,13 +9,17 @@
 - 색: pymatgen ``ElementColorSchemes.yaml``의 VESTA 색. 원자별 색(``colors``)을 주면 그 색을 쓴다
   (예: :mod:`arcas.plots.charge`의 Bader 전하 색칠).
 - 크기: 모든 원자 같은 표시 반지름 0.8 Å(물리적 반지름 아님), 결합 0.1 Å.
+- 결합 표시: ``show_bonds``가 false면 두 mode 모두 결합을 그리지 않는다.
+- 경계 원자: ``show_boundary_atoms``가 참이면 surface 역할에서 a·b 셀 면 위 원자를 반대편 면에도
+  복제해 그린다(:func:`boundary_images`). webgl mode도 이 목록을 그대로 받아 그린다.
 
 mode 차이
 ---------
 - ``light``: matplotlib로 원·결합·cell을 깊이 순서대로 그린 **벡터** 그림. 기본 의존성만 쓴다.
-  결합은 공유결합 반지름 합 × ``bond_cutoff_scale`` 이하이고 같은 cell 안의 쌍만 그린다.
+  결합은 공유결합 반지름 합 × ``bond_cutoff_scale`` 이하이고 같은 cell 안의 원래 원자 쌍만 그린다.
 - ``webgl``: SCALAR kit(``webgl_kit/``)을 별도 Python으로 실행해 Crystal Toolkit WebGL 화면을
-  캡처한 **raster** 그림. 결합은 CrystalNN이다. 논문 그림용이며 수 초 이상 걸린다.
+  캡처한 **raster** 그림. 결합은 CrystalNN이고 셀 밖 결합 원자도 그린다. 그려진 두 원자를 잇는
+  결합은 경계 이미지에도 그린다. 논문 그림용이며 수 초 이상 걸린다.
 
 이 모듈은 구조를 바꾸지 않는다. slab 생성·완화·대칭화는 ``structures``와 계산 계층의 몫이다.
 """
@@ -233,6 +237,55 @@ def prepare_view(
     )
 
 
+def boundary_images(
+    view: StructureView, config: RenderConfig
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """a·b 셀 면 위 원자(경계 원자)의 반대편 면 복제(경계 이미지)를 계산한다. 두 mode의 공통 규칙.
+
+    입력값
+    ------
+    view
+        :func:`prepare_view` 결과(a·b를 감싼 표시 좌표).
+    config
+        ``show_boundary_atoms``와 ``boundary_atom_tolerance``를 읽는다.
+
+    기능
+    ----
+    a·b 분율 f가 ``f ≤ tol``이면 +1, ``f ≥ 1 − tol``이면 −1 칸 방향으로 복제한다. 한 축만 면 위면
+    그 축으로 1개, 두 축 모두 면 위(셀 모서리)면 a, b, a+b로 3개를 만든다. c 방향은 만들지 않는다
+    (진공 slab의 바닥층을 위로 복제하지 않기 위해).
+
+    반환값
+    ------
+    ``(atom_indices, positions_A, images)``: 원래 원자 번호 (M,), 표시 좌표 (M, 3) Å, 격자 이동
+    (M, 3) 정수(c 성분은 항상 0). 옵션이 꺼져 있거나 surface 역할이 아니면 M = 0이다.
+
+    주의
+    ----
+    webgl mode는 이 목록을 그대로 kit에 넘긴다. 두 mode가 같은 복제를 그리게 하는 유일한 규칙이므로
+    kit에 판정 규칙을 따로 두지 않는다.
+    """
+    indices: list[int] = []
+    images: list[tuple[int, int, int]] = []
+    if config.show_boundary_atoms and view.view.surface:
+        tolerance = config.boundary_atom_tolerance
+        # 역행렬 반올림으로 0이 1e-16 수준의 음수가 되어도 0 쪽(≤ tol)으로 판정된다.
+        fractional = (view.positions_A @ np.linalg.inv(view.cell_A))[:, :2]
+        sides = np.where(
+            fractional <= tolerance, 1, np.where(fractional >= 1 - tolerance, -1, 0)
+        )
+        for index, (da, db) in enumerate(sides.tolist()):
+            # 한 축만 면 위면 세 후보 중 0 이동과 겹치는 것을 빼 하나만 남는다. dict로 순서를 지킨다.
+            candidates = ((da, 0, 0), (0, db, 0), (da, db, 0))
+            for image in dict.fromkeys(c for c in candidates if c != (0, 0, 0)):
+                indices.append(index)
+                images.append(image)
+    atom_indices = np.asarray(indices, dtype=int)
+    shifts = np.asarray(images, dtype=int).reshape(-1, 3)
+    positions = view.positions_A[atom_indices] + shifts @ view.cell_A
+    return atom_indices, positions, shifts
+
+
 def _bond_pairs(view: StructureView, config: RenderConfig) -> list[tuple[int, int]]:
     """light mode 결합: 같은 cell 안에서 공유결합 반지름 합 × 배율 이하인 원자 쌍."""
     atoms = Atoms(
@@ -252,8 +305,16 @@ def _darken(color: str, factor: float) -> tuple[float, float, float]:
 
 
 def _draw_light(ax, view: StructureView, config: RenderConfig) -> dict[str, Any]:
-    """원·결합·cell을 화면 투영 좌표(Å)에 깊이 순서대로 그린다."""
-    projected = view.positions_A @ view.basis.T  # 열: right, up, eye(관찰자 쪽이 큼)
+    """원·결합·cell을 화면 투영 좌표(Å)에 깊이 순서대로 그린다.
+
+    구는 원래 원자 다음에 경계 이미지(:func:`boundary_images`)를 이어 붙인 목록이다. 앞 N개가 원래
+    원자이므로 결합 반쪽은 원래 원자 번호로 그대로 깊이 순위를 찾는다.
+    """
+    image_owner, image_positions, _ = boundary_images(view, config)
+    # 구마다 색을 가져올 원래 원자 번호. 경계 이미지는 원래 원자의 색을 쓴다.
+    owner = np.concatenate([np.arange(len(view.symbols)), image_owner])
+    sphere_positions = np.concatenate([view.positions_A, image_positions])
+    projected = sphere_positions @ view.basis.T  # 열: right, up, eye(관찰자 쪽이 큼)
     order = np.argsort(projected[:, 2], kind="stable")
     rank = np.empty(len(order), dtype=int)
     rank[order] = np.arange(len(order))
@@ -298,7 +359,7 @@ def _draw_light(ax, view: StructureView, config: RenderConfig) -> dict[str, Any]
                 )
             )
     for index in order:
-        color = view.colors[index]
+        color = view.colors[owner[index]]
         ax.add_patch(
             Circle(
                 projected[index, :2],
@@ -349,11 +410,17 @@ def render_webgl_png(
 
     반환값
     ------
-    ``(PNG 경로, kit 캡처 manifest)``.
+    ``(PNG 경로, kit 캡처 manifest)``. manifest에는 ``show_bonds``, ``show_boundary_atoms``,
+    ``boundary_atom_tolerance``, ``boundary_image_count``를 더해 돌려준다.
 
     오류
     ----
     kit 실행이 실패하거나 시간을 넘기면 ``RuntimeError``. 대체 렌더러로 조용히 바꾸지 않는다.
+
+    주의
+    ----
+    경계 이미지는 kit이 다시 판정하지 않는다. :func:`boundary_images`의 (원자 번호, 격자 이동)
+    목록을 request에 넣어 넘긴다. kit은 같은 a·b 감싸기를 하므로 원자 번호와 이동이 그대로 맞는다.
     """
     config = config or RenderConfig.from_yaml()
     from pymatgen.io.ase import AseAtomsAdaptor
@@ -364,6 +431,12 @@ def render_webgl_png(
         if workdir is None
         else Path(workdir).expanduser().resolve()
     )
+    image_owner, _, image_shifts = boundary_images(view, config)
+    display = {
+        "show_bonds": config.show_bonds,
+        "show_boundary_atoms": config.show_boundary_atoms,
+        "boundary_atom_tolerance": config.boundary_atom_tolerance,
+    }
     request = {
         "structure": AseAtomsAdaptor.get_structure(view.source).as_dict(),
         "role": view.role,
@@ -376,6 +449,13 @@ def render_webgl_png(
         },
         "colors": list(view.colors) if view.custom_colors else None,
         "port": config.webgl_port,
+        **display,
+        "boundary_images": [
+            [index, shift]
+            for index, shift in zip(
+                image_owner.tolist(), image_shifts.tolist(), strict=True
+            )
+        ],
     }
     request_file = output.parent / f"{output.name}_request.json"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -407,6 +487,7 @@ def render_webgl_png(
         )
     png = output / "render" / "sample.png"
     manifest = json.loads((output / "render" / "manifest.json").read_text())
+    manifest.update(display, boundary_image_count=len(image_owner))
     return png, manifest
 
 
@@ -428,7 +509,8 @@ def draw_structure(
 
     반환값
     ------
-    출처 기록용 metadata(mode, 시점, 결합 규칙 또는 webgl PNG·manifest).
+    출처 기록용 metadata(mode, 시점, 결합·경계 원자 표시 설정과 경계 이미지 수, 결합 규칙 또는
+    webgl PNG·manifest).
 
     주의
     ----
@@ -447,6 +529,10 @@ def draw_structure(
             "azimuth_deg": view.azimuth_deg,
             "yaw_deg": view.view.yaw_deg,
         },
+        "show_bonds": config.show_bonds,
+        "show_boundary_atoms": config.show_boundary_atoms,
+        "boundary_atom_tolerance": config.boundary_atom_tolerance,
+        "boundary_image_count": len(boundary_images(view, config)[0]),
     }
     if mode == "light":
         metadata.update(_draw_light(ax, view, config))
@@ -491,33 +577,61 @@ def element_legend(ax, view: StructureView, sheet_config: SheetConfig):
     )
 
 
-def atom_table(view: StructureView, extra: dict | None = None) -> pa.Table:
+def atom_table(
+    view: StructureView, config: RenderConfig, extra: dict | None = None
+) -> pa.Table:
     """구조 그림의 재현용 원자 표를 만든다. 원자구조를 그리는 모든 sheet가 이 표를 쓴다.
 
     입력값
     ------
     view
         :func:`prepare_view` 결과.
+    config
+        그림에 쓴 설정. 경계 이미지(:func:`boundary_images`)를 그렸으면 그 행도 넣는다.
     extra
         원자별 값 열 ``{열 이름: 원자 수 길이의 목록}``(예: Bader ``net_charge_e``). 원소 열 뒤에 놓는다.
 
+    기능
+    ----
+    그린 구 하나가 한 행이다. 원래 원자 행 뒤에 경계 이미지 행을 붙인다. 이미지 행의 원자 번호·원소·
+    extra 값·색은 원래 원자의 값이고, 좌표만 격자 이동만큼 옮긴 표시 좌표다. 그래서 이 표만으로 같은
+    그림을 다시 그릴 수 있다(MANUAL Plot [3]).
+
     반환값
     ------
-    ``atom_index``, ``element``, (extra), ``x_A``, ``y_A``, ``z_A``, ``color`` 열의 pyarrow 표.
+    ``atom_index``, ``element``, (extra), ``x_A``, ``y_A``, ``z_A``, ``color``, ``image_a``,
+    ``image_b`` 열의 pyarrow 표.
 
     오류
     ----
-    extra 열 길이가 원자 수와 다르면 pyarrow가 ``ValueError``를 낸다.
+    extra 열 길이가 원자 수와 다르면 ``ValueError``.
     """
+    count = len(view.symbols)
+    image_owner, image_positions, image_shifts = boundary_images(view, config)
+    owner = np.concatenate([np.arange(count), image_owner]).tolist()
+    positions = np.concatenate([view.positions_A, image_positions])
+    shifts = np.concatenate([np.zeros((count, 3), dtype=int), image_shifts])
+
+    def per_sphere(name: str, values) -> list:
+        # 원자별 값을 구별 값으로 펼친다. 길이가 다르면 다른 구조의 값이 섞인 것이므로 멈춘다.
+        values = list(values)
+        if len(values) != count:
+            raise ValueError(f"{name} must contain one entry per atom")
+        return [values[index] for index in owner]
+
     return pa.table(
         {
-            "atom_index": list(range(len(view.symbols))),
-            "element": list(view.symbols),
-            **(extra or {}),
-            "x_A": view.positions_A[:, 0].tolist(),
-            "y_A": view.positions_A[:, 1].tolist(),
-            "z_A": view.positions_A[:, 2].tolist(),
-            "color": list(view.colors),
+            "atom_index": owner,
+            "element": per_sphere("element", view.symbols),
+            **{
+                name: per_sphere(name, values) for name, values in (extra or {}).items()
+            },
+            "x_A": positions[:, 0].tolist(),
+            "y_A": positions[:, 1].tolist(),
+            "z_A": positions[:, 2].tolist(),
+            "color": per_sphere("color", view.colors),
+            "image_a": shifts[:, 0].tolist(),
+            "image_b": shifts[:, 1].tolist(),
         }
     )
 
@@ -546,7 +660,7 @@ def render_structure(
 
     반환값
     ------
-    그림, 원자 표(원소·표시 좌표·색), 설명을 담은 :class:`PlotSheet`.
+    그림, 원자 표(:func:`atom_table`), 설명을 담은 :class:`PlotSheet`.
     """
     config = config or RenderConfig.from_yaml()
     sheet_config = sheet_config or SheetConfig.from_yaml()
@@ -559,40 +673,60 @@ def render_structure(
         )
         if config.show_legend and not view.custom_colors:
             element_legend(ax, view, sheet_config)
-    table = atom_table(view)
-    description = format_description(
-        f"원자구조 ({view.role}, {metadata['mode']} mode)",
-        "원자와 격자를 함께 강체 회전해 a를 화면 기준 x, a×b(표면 법선)를 z로 맞춘 뒤 정사영으로 "
-        f"그렸다. 시점: elevation {view.view.elevation_deg:g}°, frame {view.view.frame}, "
-        f"azimuth {view.azimuth_deg:.3f}°.",
-        [
+    table = atom_table(view, config)
+    marks = [
+        (
+            "구",
+            f"원자. 표시 반지름 {config.display_radius_A:g} Å(모든 원소 동일, 물리 반지름 아님)",
+        ),
+        (
+            "색",
+            "원자별 지정 색"
+            if view.custom_colors
+            else f"{config.color_scheme} 원소 색",
+        ),
+    ]
+    if metadata["boundary_image_count"]:
+        marks.append(
             (
-                "구",
-                f"원자. 표시 반지름 {config.display_radius_A:g} Å(모든 원소 동일, 물리 반지름 아님)",
-            ),
-            (
-                "색",
-                "원자별 지정 색"
-                if view.custom_colors
-                else f"{config.color_scheme} 원소 색",
-            ),
+                "경계 이미지",
+                f"a·b 분율이 셀 면에서 {config.boundary_atom_tolerance:g} 안인 원자를 반대편 면에도 "
+                f"같은 색으로 그린 복제 {metadata['boundary_image_count']}개(c 방향 없음)",
+            )
+        )
+    if config.show_bonds:
+        marks.append(
             (
                 "막대",
                 "CrystalNN 연결(webgl)"
                 if metadata["mode"] == "webgl"
                 else f"공유결합 반지름 합 × {config.bond_cutoff_scale:g} 이하, 같은 cell 안의 쌍",
-            ),
-            ("선", "unit cell"),
-        ],
+            )
+        )
+    marks.append(("선", "unit cell"))
+    description = format_description(
+        f"원자구조 ({view.role}, {metadata['mode']} mode)",
+        "원자와 격자를 함께 강체 회전해 a를 화면 기준 x, a×b(표면 법선)를 z로 맞춘 뒤 정사영으로 "
+        f"그렸다. 시점: elevation {view.view.elevation_deg:g}°, frame {view.view.frame}, "
+        f"azimuth {view.azimuth_deg:.3f}°.",
+        marks,
         [
             ("atom_index", "입력 구조의 원자 번호"),
             ("element", "원소"),
             ("x_A, y_A, z_A", "정렬·a·b 감싸기 후 표시 좌표 (Å)"),
             ("color", "그린 색(hex)"),
+            (
+                "image_a, image_b",
+                "표시용 a·b 격자 이동(칸). 0, 0이면 원래 원자, 아니면 경계 이미지",
+            ),
         ],
         [
-            "결합 막대는 표시 규칙이며 결합 차수나 반응 경로의 근거가 아니다.",
-            "구조 좌표는 바꾸지 않았다. a·b 주기 이동만 표시용으로 했다.",
+            *(
+                ["결합 막대는 표시 규칙이며 결합 차수나 반응 경로의 근거가 아니다."]
+                if config.show_bonds
+                else []
+            ),
+            "구조 좌표는 바꾸지 않았다. a·b 주기 이동과 경계 이미지는 표시용이다.",
         ],
     )
     metadata.update(

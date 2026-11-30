@@ -25,6 +25,7 @@ from arcas.plots.plot_config import (
 from arcas.plots.render import (
     ATOM_ZORDER_BASE,
     atom_table,
+    boundary_images,
     draw_structure,
     prepare_view,
 )
@@ -109,12 +110,27 @@ def plot_bader_charges(
                 f"표시 반지름 {render_config.display_radius_A:g} Å(물리 반지름 아님)",
             ),
             ("시점", f"{role}, {metadata['mode']} mode"),
+            *(
+                [
+                    (
+                        "경계 이미지",
+                        "셀 면 위 원자를 반대편 면에도 같은 색으로 그린 복제 "
+                        f"{metadata['boundary_image_count']}개",
+                    )
+                ]
+                if metadata["boundary_image_count"]
+                else []
+            ),
         ],
         [
             ("atom_index, element", "원자 번호와 원소"),
             ("net_charge_e", "q = ZVAL − N (e)"),
             ("x_A, y_A, z_A", "표시 좌표 (Å)"),
             ("color", "그린 색(hex)"),
+            (
+                "image_a, image_b",
+                "표시용 a·b 격자 이동(칸). 0, 0이면 원래 원자, 아니면 경계 이미지(원래 원자와 같은 q)",
+            ),
         ],
         [
             "Bader 분할은 밀도 격자와 core 보정(AECCAR 합산 여부)에 민감하다. 출처 기록을 확인한다."
@@ -122,7 +138,7 @@ def plot_bader_charges(
     )
     return replace(
         sheet,
-        table=atom_table(view, {"net_charge_e": charges.tolist()}),
+        table=atom_table(view, render_config, {"net_charge_e": charges.tolist()}),
         description=description,
         metadata={**metadata, "charge_limit_e": limit, "colormap": config.colormap},
     )
@@ -250,7 +266,12 @@ def plot_charge_isosurface(
         surfaces.append((sign, color, cartesian[faces]))
     if not surfaces:
         raise ValueError("no isosurface at the requested iso value")
-    atom_depth = np.sort((view.positions_A @ view.basis.T)[:, 2])
+    # light mode가 그리는 구 전부(원래 원자 + 경계 이미지)의 깊이. render의 zorder 순위와 같은 목록이어야
+    # 삼각형이 원자 사이 올바른 틈에 들어간다.
+    spheres = np.concatenate(
+        [view.positions_A, boundary_images(view, render_config)[1]]
+    )
+    atom_depth = np.sort((spheres @ view.basis.T)[:, 2])
     rows = []
     with style_context(sheet_config):
         sheet = new_sheet(sheet_config, config.width, 1, 1, height_mm=config.height_mm)

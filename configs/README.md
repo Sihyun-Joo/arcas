@@ -25,6 +25,8 @@ configs/
 - `reaction_path.yaml`: NEB 경로·수렴·반응 에너지 도식 스타일(경로·최고점 색, TS 포물선 표본 수 등).
 - `render.yaml`: 원자구조 렌더링. 기본 mode(light | webgl), 역할별 시점(slab·slab_unit 16°/b-edge/yaw 5°,
   top 90°, bulk 35.26°/45°), 표시 반지름 0.8 Å, 결합 0.1 Å, VESTA 색, cell 색, webgl Python 경로.
+  결합 표시(`show_bonds`, 두 mode 공통)와 a·b 경계 원자 복제(`show_boundary_atoms`, 판정
+  `boundary_atom_tolerance` 1e-3 분율, 표면 역할만·c 방향 없음).
 - `electronic_structure.yaml`: DOS(에너지 창, 총 DOS 색, spin-down 음수 표시), band structure, 위아래로 쌓은
   pDOS(`dos_stack`: 패널 높이, 패널 사이 간격, 패널별 y 범위, 제목·범례 위치) 스타일.
 - `charge.yaml`: Bader 색 지도, Δρ(z) 그래프, Δρ 등치면 값·색(노랑 증가 / 청록 감소).

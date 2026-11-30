@@ -5,3 +5,7 @@
 1b2b774a1b06ef3caaf6f9149339a14e5dc78b0b9eef373d4bb4676d86116e7d  export_structure.py
 94e877bd3a585ca42fb9415754eeffe653d46389c6a13275db31018567d71502  requirements.txt
 058f6bc3cd77f62bd29a58b4ea677d5dcfb4357f7e3105036a4a72cd15db37d4  STRUCTURE_RENDERING_GUIDE.md
+# ARCAS에서 수정(2026-11-30): export_structure.py에 --no-bonds(결합 끄기)와 --boundary-images
+# (ARCAS render.boundary_images가 정한 a·b 경계 이미지 그리기)를 더했다. 위 export_structure.py hash는
+# SCALAR 원본 값이며 수정본과 다르다. 이유: render.yaml의 show_bonds·show_boundary_atoms를 webgl mode도
+# light mode와 같은 규칙으로 따르게 하려고(docs/decisions/PLOTS_MODULE_PLAN.md §6.2). 수정 줄은 "ARCAS 추가" 주석으로 표시했다.

@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 CODE = HERE if (HERE / 'native_scene.py').exists() else HERE.parent / 'figure1' / 'code'
 sys.path.insert(0, str(CODE))
 import numpy as np
+from pymatgen.analysis.graphs import StructureGraph
 from pymatgen.core import Structure
 from native_scene import canonical_scene_kind, canonical_structure, crystalnn_graph, export_scene, write_json
 
@@ -25,6 +26,12 @@ def main():
                    default='slab',
                    help='Input structure role; primitive is a legacy alias for slab_unit.')
     p.add_argument('--radius', type=float, default=.8)
+    # ARCAS 추가(2026-11-30): 결합 끄기와 a·b 경계 이미지. 둘 다 없으면 원본과 같은 scene을 만든다.
+    p.add_argument('--no-bonds', action='store_true',
+                   help='ARCAS: draw no bonds (empty graph), hence no bonded atoms outside the cell.')
+    p.add_argument('--boundary-images', type=Path,
+                   help='ARCAS: JSON [[atom index, [ia, ib, 0]], ...] of extra a/b lattice images '
+                        'to draw for a surface role (from arcas.plots.render.boundary_images).')
     args = p.parse_args()
     if args.radius <= 0:
         p.error('--radius must be positive')
@@ -52,7 +59,40 @@ def main():
                               to_unit_cell=False, site_properties=structure.site_properties)
         assert np.array_equal(structure.frac_coords[:, 2], source.frac_coords[:, 2])
     aligned, rotation = canonical_structure(structure)
-    graph, graph_info = crystalnn_graph(aligned, exclude_c_images=surface)
+    # ARCAS 추가: 빈 graph면 결합도, 결합을 따라 붙는 셀 밖 원자도 생기지 않는다.
+    if args.no_bonds:
+        graph = StructureGraph.from_empty_graph(aligned)
+        graph_info = {'algorithm': 'none: bonds disabled (ARCAS --no-bonds)',
+                      'edge_count_after_display_filter': 0}
+    else:
+        graph, graph_info = crystalnn_graph(aligned, exclude_c_images=surface)
+    draw_image_atoms = not surface
+    if args.boundary_images is not None:
+        # ARCAS 추가: 경계 판정은 ARCAS(render.boundary_images)가 하고 여기서는 받은 목록만 그린다.
+        # 두 mode가 같은 복제를 그리게 하려고 규칙을 이 파일에 두지 않는다. 잘못된 목록은 그리지 않고 멈춘다.
+        if not surface:
+            p.error('--boundary-images is only for surface roles (slab_unit, slab, top)')
+        extra = set()
+        for index, image in json.loads(args.boundary_images.read_text()):
+            # JSON의 list·실수를 Crystal Toolkit이 비교하는 (int, (int, int, int)) 꼴로 맞춘다.
+            index, image = int(index), tuple(int(value) for value in image)
+            if (not 0 <= index < len(aligned) or len(image) != 3 or image[2] != 0
+                    or image == (0, 0, 0)):
+                p.error(f'invalid boundary image {index} {image}: need an atom index and '
+                        'a nonzero a/b lattice shift')
+            extra.add((index, image))
+        original = graph._get_sites_to_draw
+
+        def sites_to_draw(draw_image_atoms=True, bonded_sites_outside_unit_cell=False):
+            # Crystal Toolkit의 이미지 판정(셀 면 0.05 고정, c 포함)은 쓰지 않는다. 셀 안 원자와
+            # 셀 밖 결합 원자(결합을 켰을 때)에 ARCAS 목록만 더한다.
+            return original(draw_image_atoms=False,
+                            bonded_sites_outside_unit_cell=bonded_sites_outside_unit_cell) | extra
+
+        # get_scene과 export_scene이 self._get_sites_to_draw로 부르므로 인스턴스 속성이 먼저 쓰인다.
+        graph._get_sites_to_draw = sites_to_draw
+        graph_info['arcas_boundary_images'] = len(extra)
+        draw_image_atoms = True
     args.output.mkdir(parents=True, exist_ok=False)
     provenance = dict(source_file=str(args.input.resolve()),
                       source_sha256=hashlib.sha256(args.input.read_bytes()).hexdigest(),
@@ -63,7 +103,7 @@ def main():
     entry = export_scene(graph, graph_info, identifier='sample',
                          label=f'{source.composition.reduced_formula} | {role}',
                          kind=role, output_dir=args.output, provenance=provenance,
-                         radius=args.radius, scalar=surface, draw_image_atoms=not surface)
+                         radius=args.radius, scalar=surface, draw_image_atoms=draw_image_atoms)
     view = ({'elevation':35.26438968, 'frame':'custom', 'azimuth':45, 'yaw':0}
             if not surface else
             {'elevation':90 if role == 'top' else 16, 'frame':'b_edge',

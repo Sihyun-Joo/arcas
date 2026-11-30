@@ -7,13 +7,18 @@ import하지 않는다. ``arcas.plots.render``가 경로로 찾아 subprocess로
 ------
 --request
     JSON 파일. ``structure``(pymatgen ``Structure.as_dict()``), ``role``, ``radius_A``,
-    ``view``(elevation_deg, frame, azimuth_deg, yaw_deg), ``colors``(원자별 hex 또는 null), ``port``.
+    ``view``(elevation_deg, frame, azimuth_deg, yaw_deg), ``colors``(원자별 hex 또는 null), ``port``,
+    ``show_bonds``, ``show_boundary_atoms``, ``boundary_atom_tolerance``, ``boundary_images``
+    (``[[원자 번호, [ia, ib, 0]], ...]``, ARCAS ``render.boundary_images``가 만든 목록).
 --output
     새로 만들 작업 디렉터리. 이미 있으면 덮어쓰지 않고 멈춘다.
 
 기능
 ----
 1. kit의 ``export_structure.py``로 scene을 만든다(a·b만 감싸기, a→x·a×b→z 강체 회전, CrystalNN).
+   ``show_bonds``가 false면 ``--no-bonds``를 넘긴다. ``boundary_images``가 비어 있지 않으면
+   ``<output>/boundary_images.json``으로 쓰고 ``--boundary-images``로 넘긴다. 경계 판정은 ARCAS가
+   이미 했으므로 여기서 다시 하지 않는다. 기본 설정(결합 켬, 목록 없음)의 실행 인자는 이전과 같다.
 2. ``colors``가 있으면 scene 구의 tooltip ``index:N``으로 원자를 찾아 색만 바꾼다. 좌표·반지름은
    그대로다. 바꾼 뒤 scene SHA-256을 manifest에 다시 쓴다.
 3. manifest의 ``review_camera``를 요청 시점으로 바꾸고 kit의 ``capture_family_review.py``로 캡처한다.
@@ -21,6 +26,7 @@ import하지 않는다. ``arcas.plots.render``가 경로로 찾아 subprocess로
 출력
 ----
 ``<output>/scene/``(scene·metadata·manifest), ``<output>/render/sample.png``와 ``manifest.json``.
+경계 이미지가 있으면 ``<output>/boundary_images.json``(kit에 넘긴 목록 그대로).
 """
 
 from __future__ import annotations
@@ -70,20 +76,25 @@ def main() -> None:
     structure_file.write_text(json.dumps(request["structure"]))
     scene_dir = args.output / "scene"
     render_dir = args.output / "render"
-    subprocess.run(
-        [
-            sys.executable,
-            str(KIT / "export_structure.py"),
-            str(structure_file),
-            "--role",
-            request["role"],
-            "--output",
-            str(scene_dir),
-            "--radius",
-            str(request["radius_A"]),
-        ],
-        check=True,
-    )
+    export = [
+        sys.executable,
+        str(KIT / "export_structure.py"),
+        str(structure_file),
+        "--role",
+        request["role"],
+        "--output",
+        str(scene_dir),
+        "--radius",
+        str(request["radius_A"]),
+    ]
+    # 기본값(결합 켬, 경계 이미지 없음)에서는 인자를 더하지 않아 이전과 같은 scene이 나온다.
+    if not request["show_bonds"]:
+        export.append("--no-bonds")
+    if request["boundary_images"]:
+        images_file = args.output / "boundary_images.json"
+        images_file.write_text(json.dumps(request["boundary_images"]))
+        export += ["--boundary-images", str(images_file)]
+    subprocess.run(export, check=True)
     manifest_path = scene_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     (entry,) = manifest["entries"]
