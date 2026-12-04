@@ -262,11 +262,29 @@ slab unit 스키매틱(slab unit → tile → stack → slab)을 ARCAS API만으
 - **두 mode의 남은 차이:** 결합을 켜고 경계 원자도 켜면 light는 원래 원자끼리만 결합을 그리고, webgl은
   그려진 두 원자를 잇는 결합(경계 이미지 포함)을 그린다. bulk에서는 webgl만 Crystal Toolkit 규칙(0.05, c 포함)으로
   이미지 원자를 그린다.
-- **알려진 한계:** kit은 a·b 감싸기 1e-10, 결합 반지름 0.1, VESTA 색을 고정해 두어 `wrap_tolerance`,
-  `bond_radius_A`, `color_scheme`, cell 스타일이 webgl에 전달되지 않는다. `wrap_tolerance`를 바꾸면 경계 이미지
-  위치가 어긋날 수 있다. 별도 작업으로 정리한다.
 - kit의 원자별 재색칠은 원자 번호 기준이므로 경계 이미지는 원래 원자와 같은 색이다. 원래 원자와 이미지를
   다른 색으로 칠하는 그림(예: 강조 칸)은 프로젝트 스크립트에서 처리한다.
+
+#### webgl이 render.yaml 스타일을 따르게 함 (2026-12-01)
+
+kit 원본은 a·b 감싸기 1e-10, VESTA 색표, 결합 반지름 0.1, cell 선 색 `#102332`를 고정해 두어 `render.yaml`을
+바꿔도 webgl 그림은 그대로였다. 이제 light와 같은 값을 따른다. 기본값에서는 그림이 바뀌지 않는다(구·결합·cell
+primitive가 이전과 같음을 순서와 무관하게 비교해 확인).
+
+| `render.yaml` | webgl 처리 |
+|---|---|
+| `color_scheme`, 원자별 `colors` | `render_webgl_png`가 원자별 색(`StructureView.colors`)을 항상 넘긴다. `arcas_webgl.py`가 구는 tooltip `index:N`으로, 결합 반쪽은 시작점과 같은 자리의 구 색으로 칠한다(light의 결합 반쪽과 같은 규칙). Crystal Toolkit과 pymatgen의 VESTA·Jmol 색표는 109개 원소 모두 같다 |
+| `bond_radius_A` | `arcas_webgl.py`가 결합 원기둥 반지름을 바꾼다 |
+| `wrap_tolerance` | `export_structure.py --wrap-tolerance`. 경계 이미지 (원자 번호, 이동) 목록이 kit에서도 같은 원자를 가리킨다 |
+| `show_cell` | cell 선을 첫 원자 중심의 길이 0 선 하나로 바꾼다. 선을 지우면 캡처의 화면 맞춤이 무한대 bounding box로, 그룹을 지우면 캡처의 cell 검사로 멈추기 때문이다 |
+| `cell_color` | `capture_family_review.py --cell-color`. native app이 URL 값으로 cell 선 색을 칠한다 |
+| `cell_radius_A` (webgl 전용, 기본 `null`) | 숫자를 주면 `arcas_webgl.py`가 cell 선 12개를 그 반지름(Å)의 `cell_color` 원기둥으로 바꾼다. WebGL 선은 브라우저가 1 px로 고정하므로 굵기는 원기둥으로만 줄 수 있다. `null`이면 1 px 선 그대로다 |
+| `cell_line_width`, `atom_edge_*`, `bond_cutoff_scale` | light 전용. `cell_line_width`는 그림 위 선 굵기(pt)라 3차원 장면의 Å 반지름과 바꿀 수 없어 webgl은 `cell_radius_A`를 따로 둔다. webgl 결합은 CrystalNN이며 구 테두리가 없다 |
+
+- 결합을 켠 webgl 그림에 원자별 색을 주면(예: Bader) 이제 결합 반쪽도 원자 색을 따른다. 이전에는 결합만
+  VESTA 원소 색으로 남아 light 그림과 달랐다.
+- 결합 반쪽의 시작점은 Crystal Toolkit이 구 중심과 같은 site 좌표로 쓰므로 float가 정확히 같다(slab 276개,
+  bulk 480개 반쪽 모두 확인). 맞는 구가 없으면 추정하지 않고 멈춘다.
 
 ### 6.3 `electrocatalysis.py`
 

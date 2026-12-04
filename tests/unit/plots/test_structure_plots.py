@@ -48,6 +48,20 @@ def _circles(ax) -> list[Circle]:
     return [patch for patch in ax.patches if isinstance(patch, Circle)]
 
 
+def _scene_primitives(node, kind: str) -> list[dict]:
+    """Crystal Toolkit scene JSON에서 ``type``이 ``kind``인 primitive를 모두 모은다."""
+    found = []
+    if isinstance(node, dict):
+        if node.get("type") == kind:
+            found.append(node)
+        for value in node.values():
+            found += _scene_primitives(value, kind)
+    elif isinstance(node, list):
+        for value in node:
+            found += _scene_primitives(value, kind)
+    return found
+
+
 def test_prepare_view_aligns_surface_and_wraps_only_ab(slab) -> None:
     shifted = slab.copy()
     shifted.positions[0] += shifted.cell[0]  # a 방향으로 한 cell 밖
@@ -110,6 +124,15 @@ def test_webgl_requires_python(slab, monkeypatch) -> None:
     view = render.prepare_view(slab)
     with pytest.raises(RuntimeError, match="SCALAR rendering Python"):
         render.render_webgl_png(view)
+
+
+def test_cell_radius_setting() -> None:
+    config = RenderConfig.from_yaml()
+    assert config.cell_radius_A is None  # 기본: webgl도 지금처럼 1 px 선
+    assert replace(config, cell_radius_A=0.04).cell_radius_A == pytest.approx(0.04)
+    for bad in (0.0, -0.04, True):
+        with pytest.raises(ValueError, match="cell_radius_A"):
+            replace(config, cell_radius_A=bad)
 
 
 def test_boundary_settings_are_validated() -> None:
@@ -210,6 +233,13 @@ def test_webgl_request_carries_display_options(
     assert request["show_bonds"] is False
     assert request["show_boundary_atoms"] is True
     assert request["boundary_atom_tolerance"] == boundary_config.boundary_atom_tolerance
+    # light mode와 같은 render.yaml 스타일 값도 kit에 넘긴다(kit 원본은 고정값).
+    assert request["wrap_tolerance"] == boundary_config.wrap_tolerance
+    assert request["bond_radius_A"] == boundary_config.bond_radius_A
+    assert request["show_cell"] is boundary_config.show_cell
+    assert request["cell_color"] == "#102332"
+    assert request["cell_radius_A"] is None  # 기본은 1 px 선
+    assert request["colors"] == list(view.colors)
     indices, _, shifts = render.boundary_images(view, boundary_config)
     assert request["boundary_images"] == [
         [index, shift]
@@ -227,28 +257,23 @@ def test_webgl_boundary_images_without_bonds(
     slab, boundary_config, font_ready, tmp_path
 ) -> None:
     workdir = tmp_path / "webgl"
+    # cell 숨김도 함께 확인한다(webgl 렌더는 느리므로 한 번에).
+    config = replace(boundary_config, show_cell=False)
     sheet = render.render_structure(
-        slab, role="slab", mode="webgl", config=boundary_config, workdir=workdir
+        slab, role="slab", mode="webgl", config=config, workdir=workdir
     )
-    assert sheet.metadata["webgl_manifest"]["boundary_image_count"] == SLAB_IMAGE_COUNT
+    manifest = sheet.metadata["webgl_manifest"]
+    assert manifest["boundary_image_count"] == SLAB_IMAGE_COUNT
+    assert manifest["entries"][0]["hidden_cell_lines"] == 12
     scene = json.loads((workdir / "scene" / "sample.scene.json").read_text())
     metadata = json.loads((workdir / "scene" / "sample.metadata.json").read_text())
-    kinds: dict[str, int] = {}
-
-    def walk(node) -> None:
-        if isinstance(node, dict):
-            if "type" in node:
-                kinds[node["type"]] = kinds.get(node["type"], 0) + 1
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(scene)
     # 결합이 없으므로 원기둥(결합)은 0개이고, 구는 원래 원자 + 경계 이미지다.
-    assert kinds.get("cylinders", 0) == 0
-    assert kinds["spheres"] == len(slab) + SLAB_IMAGE_COUNT
+    assert _scene_primitives(scene, "cylinders") == []
+    assert len(_scene_primitives(scene, "spheres")) == len(slab) + SLAB_IMAGE_COUNT
+    # cell 그룹은 캡처 검사 때문에 남기되, 선은 원자 중심의 길이 0 선 하나로 바꿔 보이지 않게 한다.
+    for lines in _scene_primitives(scene, "lines"):
+        start, end = lines["positions"]
+        assert start == end
     shown = {
         (index, tuple(image))
         for index, image in metadata["displayed_source_indices_and_lattice_images"]
@@ -261,6 +286,51 @@ def test_webgl_boundary_images_without_bonds(
         for index, shift in zip(indices.tolist(), shifts.tolist(), strict=True)
     }
     assert shown == expected
+
+
+@pytest.mark.skipif(
+    not os.environ.get(render.WEBGL_PYTHON_ENV),
+    reason="set ARCAS_WEBGL_PYTHON to the SCALAR rendering Python to run",
+)
+def test_webgl_follows_render_style(slab, font_ready, tmp_path) -> None:
+    config = replace(
+        RenderConfig.from_yaml(),
+        color_scheme="Jmol",
+        bond_radius_A=0.15,
+        cell_color="#AA3300",
+        cell_radius_A=0.05,
+    )
+    workdir = tmp_path / "webgl"
+    sheet = render.render_structure(
+        slab, role="slab", mode="webgl", config=config, workdir=workdir
+    )
+    scene = json.loads((workdir / "scene" / "sample.scene.json").read_text())
+    jmol = render.element_colors(slab.get_chemical_symbols(), "Jmol")
+    # 구: light mode와 같은 Jmol 원소 색(Crystal Toolkit 기본 VESTA가 아님).
+    atom_colors = {}
+    for sphere in _scene_primitives(scene, "spheres"):
+        index = int(sphere["tooltip"].split("index:")[1].split()[0])
+        assert sphere["color"] == jmol[index]
+        for position in sphere["positions"]:
+            atom_colors[tuple(position)] = sphere["color"]
+    groups = {group["name"]: group for group in scene["contents"]}
+    # 결합 반쪽: 시작 원자의 색, render.yaml의 반지름.
+    cylinders = _scene_primitives(groups["bonds"], "cylinders")
+    assert cylinders
+    for cylinder in cylinders:
+        assert cylinder["radius"] == pytest.approx(0.15)
+        for pair in cylinder["positionPairs"]:
+            assert cylinder["color"] == atom_colors[tuple(pair[0])]
+    # cell: 1 px 선 대신 cell_radius_A 반지름의 cell_color 원기둥 12개.
+    assert _scene_primitives(groups["unit_cell"], "lines") == []
+    (edges,) = _scene_primitives(groups["unit_cell"], "cylinders")
+    assert len(edges["positionPairs"]) == 12
+    assert edges["radius"] == pytest.approx(0.05)
+    assert edges["color"] == "#aa3300"
+    entry = sheet.metadata["webgl_manifest"]["entries"][0]
+    assert entry["recolored_bond_halves"] > 0  # O는 VESTA와 Jmol 색이 다르다
+    assert entry["cell_cylinder_edges"] == 12
+    assert entry["cell_color"] == "#aa3300"
 
 
 def test_bader_charges_and_coloring(slab, font_ready) -> None:

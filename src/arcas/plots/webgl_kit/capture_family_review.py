@@ -132,7 +132,7 @@ async def capture(context, entry, args):
     metadata = json.loads(scene_path(args, entry, 'metadata_file').read_text())
     chosen = requested_camera(args, entry, metadata)
     query = dict(scene=sid, capture=1, elev=chosen['elevation'], az=chosen['azimuth'], zoom=1,
-                 frame=chosen['frame'], yaw=chosen['yaw'], cell_color='102332')
+                 frame=chosen['frame'], yaw=chosen['yaw'], cell_color=args.cell_color)  # ARCAS 수정: 원본은 '102332' 고정
     try:
         await page.goto(f'http://127.0.0.1:{args.port}/?' + urlencode(query), wait_until='domcontentloaded', timeout=90000)
         await page.wait_for_function("s=>document.querySelector('#status')?.textContent.startsWith('Scene: '+s)", arg=sid, timeout=90000)
@@ -214,7 +214,7 @@ async def capture(context, entry, args):
             'camera': {**chosen, 'resolved':view, 'native':native},
             'crop':crop, 'nonwhite_bounds':bounds, 'size':list(img.crop(crop).size),
             'capture':'Official CT WebGL renderScene + native canvas PNG, DPR2, no upscale; native 48/24 review mesh',
-            'polyhedra':False, 'cell_color':'#102332', 'page_errors':errors,
+            'polyhedra':False, 'cell_color':'#'+args.cell_color, 'page_errors':errors,
             'native_prefit':prefit, 'timing_seconds':{'page_and_native_scene':ready_seconds,
                 'png_passes':png_passes, 'total':time.monotonic()-started}}
         print(json.dumps({'ready':sid, 'preset':PRESET, 'png':str(output), 'seconds':record['timing_seconds'], 'size':record['size']}), flush=True)
@@ -345,7 +345,13 @@ if __name__ == '__main__':
     parser.add_argument('--azimuth', type=float, help='Custom-frame azimuth in degrees (default 0; ignored by b_edge orientation).')
     parser.add_argument('--serve', action='store_true')
     parser.add_argument('--figure1-code', type=Path, default=FIGURE1_CODE)
+    # ARCAS 추가(2026-12-01): cell 선 색을 render.yaml의 cell_color로 받는다. 기본값은 원본 kit의 값이다.
+    # native_app은 잘못된 색을 조용히 무시하므로 여기서 6자리 hex인지 먼저 확인한다.
+    parser.add_argument('--cell-color', default='102332',
+                        help='ARCAS: unit-cell line color as six hex digits without #.')
     args = parser.parse_args()
+    if len(args.cell_color) != 6 or any(c not in '0123456789abcdefABCDEF' for c in args.cell_color):
+        parser.error('--cell-color must be six hex digits without #')
     args.scene_dir = args.scene_dir.resolve()
     args.output = args.output.resolve()
     args.figure1_code = args.figure1_code.resolve()

@@ -410,8 +410,9 @@ def render_webgl_png(
 
     반환값
     ------
-    ``(PNG 경로, kit 캡처 manifest)``. manifest에는 ``show_bonds``, ``show_boundary_atoms``,
-    ``boundary_atom_tolerance``, ``boundary_image_count``를 더해 돌려준다.
+    ``(PNG 경로, kit 캡처 manifest)``. manifest에는 kit에 넘긴 표시 설정(``show_bonds``,
+    ``show_boundary_atoms``, ``boundary_atom_tolerance``, ``wrap_tolerance``, ``bond_radius_A``,
+    ``show_cell``, ``cell_color``, ``cell_radius_A``)과 ``boundary_image_count``를 더해 돌려준다.
 
     오류
     ----
@@ -420,7 +421,10 @@ def render_webgl_png(
     주의
     ----
     경계 이미지는 kit이 다시 판정하지 않는다. :func:`boundary_images`의 (원자 번호, 격자 이동)
-    목록을 request에 넣어 넘긴다. kit은 같은 a·b 감싸기를 하므로 원자 번호와 이동이 그대로 맞는다.
+    목록을 request에 넣어 넘긴다. kit도 같은 ``wrap_tolerance``로 a·b를 감싸므로 원자 번호와 이동이
+    그대로 맞는다. 색은 원자별 색(:attr:`StructureView.colors`)을 넘겨 구와 결합 반쪽에 칠한다.
+    ``cell_line_width``, ``atom_edge_*``, ``bond_cutoff_scale``은 light 전용이다(WebGL 선 굵기 한계,
+    webgl 결합은 CrystalNN). webgl의 cell 굵기는 ``cell_radius_A``(Å, 원기둥 반지름)로 정한다.
     """
     config = config or RenderConfig.from_yaml()
     from pymatgen.io.ase import AseAtomsAdaptor
@@ -432,10 +436,17 @@ def render_webgl_png(
         else Path(workdir).expanduser().resolve()
     )
     image_owner, _, image_shifts = boundary_images(view, config)
+    # light mode와 같은 render.yaml 값을 kit에 넘긴다. kit 원본은 이 값들을 고정해 두었다.
     display = {
         "show_bonds": config.show_bonds,
         "show_boundary_atoms": config.show_boundary_atoms,
         "boundary_atom_tolerance": config.boundary_atom_tolerance,
+        "wrap_tolerance": config.wrap_tolerance,
+        "bond_radius_A": config.bond_radius_A,
+        "show_cell": config.show_cell,
+        # 'black' 같은 matplotlib 색 이름도 kit이 받는 hex로 바꾼다.
+        "cell_color": to_hex(config.cell_color),
+        "cell_radius_A": config.cell_radius_A,
     }
     request = {
         "structure": AseAtomsAdaptor.get_structure(view.source).as_dict(),
@@ -447,7 +458,9 @@ def render_webgl_png(
             "azimuth_deg": view.view.azimuth_deg,
             "yaw_deg": view.view.yaw_deg,
         },
-        "colors": list(view.colors) if view.custom_colors else None,
+        # 원소 색표(color_scheme)든 원자별 지정 색이든 light와 같은 원자별 색을 항상 넘긴다.
+        # kit은 이 색으로 구와 결합 반쪽을 칠하므로 Crystal Toolkit의 VESTA 고정 색표를 쓰지 않는다.
+        "colors": list(view.colors),
         "port": config.webgl_port,
         **display,
         "boundary_images": [

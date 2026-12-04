@@ -11,8 +11,11 @@ render:
   bond_radius_A: 0.1
   color_scheme: VESTA           # pymatgen vis/ElementColorSchemes.yaml의 이름(VESTA | Jmol)
   show_cell: true
-  cell_color: '#102332'
-  cell_line_width: 0.4
+  cell_color: '#102332'           # 두 mode 공통
+  cell_line_width: 0.4            # light 전용. 그림 위 선 굵기(pt)
+  # webgl 전용 cell 굵기. WebGL 선은 브라우저가 1 px로 고정하므로 숫자를 주면 cell 모서리를 이 반지름(Å)의
+  # 원기둥으로 그린다(예: 0.04). null이면 1 px 선.
+  cell_radius_A: null
   # 결합 막대 표시. 두 mode가 따른다. false면 webgl은 결합과 셀 밖 결합 원자를 모두 그리지 않는다.
   show_bonds: true
   # light mode 결합 판정: 두 원자 사이 거리 ≤ (공유결합 반지름 합) × 이 값. 표시용이며 결합 차수가 아니다.

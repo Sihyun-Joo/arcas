@@ -32,9 +32,15 @@ def main():
     p.add_argument('--boundary-images', type=Path,
                    help='ARCAS: JSON [[atom index, [ia, ib, 0]], ...] of extra a/b lattice images '
                         'to draw for a surface role (from arcas.plots.render.boundary_images).')
+    # ARCAS 추가(2026-12-01): a·b 감싸기 오차. ARCAS는 render.yaml의 wrap_tolerance를 항상 넘겨 두 mode가
+    # 같은 감싸기를 하게 한다(경계 이미지의 원자 번호·이동이 맞아야 하므로). 기본값은 원본 kit의 값이다.
+    p.add_argument('--wrap-tolerance', type=float, default=1e-10,
+                   help='ARCAS: a/b fractions this close to an integer are snapped before wrapping.')
     args = p.parse_args()
     if args.radius <= 0:
         p.error('--radius must be positive')
+    if not args.wrap_tolerance > 0:
+        p.error('--wrap-tolerance must be positive')
     # Preserve the caller's explicit JSON cell/coordinates. CIF loading may
     # expand symmetry; record both file hash and the parsed structure.
     if args.input.suffix.lower() == '.json':
@@ -53,7 +59,8 @@ def main():
         frac = structure.frac_coords.copy()
         ab = frac[:, :2].copy()
         nearest = np.rint(ab)
-        ab[np.abs(ab-nearest) <= 1e-10] = nearest[np.abs(ab-nearest) <= 1e-10]
+        snap = np.abs(ab-nearest) <= args.wrap_tolerance  # ARCAS 수정: 원본은 1e-10 고정
+        ab[snap] = nearest[snap]
         frac[:, :2] = np.mod(ab, 1.)
         structure = Structure(structure.lattice, structure.species, frac,
                               to_unit_cell=False, site_properties=structure.site_properties)
