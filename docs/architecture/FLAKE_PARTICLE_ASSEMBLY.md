@@ -21,7 +21,7 @@ Slab/SlabUnit + Flake | Particle | Slab → add_on_*(…, Placement) → Heteros
 | `flake_builder`, `particle_builder` | 자르기 |
 | `heterostructure` | `Placement`, `AssemblyKind`, `Heterostructure` |
 | `assembly` | add_on 3종, `rotate_overlayer`, `size_substrate` |
-| `coincidence` | 정합 supercell 탐색(HNF), 극분해, 행렬 주제곱근 |
+| `coincidence` | 정합 supercell 탐색(HNF): 가장 작은 cell(`find_coincidence_cell`), 면적–변형 Pareto 후보 전부(`list_coincidence_cells`), 극분해, 행렬 주제곱근 |
 | `substitution`, `shape_assessment` | 무작위 치환, 모양 지표 |
 
 ## 1. 두께 단위: 주기 slice와 층

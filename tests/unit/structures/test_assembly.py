@@ -25,6 +25,7 @@ from arcas.structures.bulk import Bulk
 from arcas.structures.coincidence import (
     find_coincidence_cell,
     hnf_matrices,
+    list_coincidence_cells,
     matrix_sqrt_2x2,
 )
 from arcas.structures.flake_builder import build_flake
@@ -667,3 +668,28 @@ def test_uvw_alignment_fixes_the_parallel_orientation_of_a_particle():
     assert np.allclose(relation, np.round(relation), atol=1e-6)
     assert Placement(align_substrate=[1, 1]).align_substrate == (1, 1)
     hash(Placement(align_substrate=[1, 1]))
+
+
+def test_list_coincidence_cells_returns_area_strain_pareto_front():
+    """b = 8a/7 육각, 허용 3%: 가장 작은 cell(7×7 = 6×6, 2.08%)부터 정확한 8×8 = 7×7까지 변형이 줄어드는 후보만."""
+
+    over = HEX * 8.0 / 7.0
+    limits = dict(max_area_A2=100 * abs(np.linalg.det(HEX)), max_strain=0.03, max_rotation_deg=1e-6)
+    front = list_coincidence_cells(HEX, over, **limits)
+    assert front[0].substrate_matrix.tolist() == find_coincidence_cell(HEX, over, **limits).substrate_matrix.tolist()
+    assert abs(round(np.linalg.det(front[0].substrate_matrix))) == 49
+    assert front[0].max_abs_strain == pytest.approx(1.0 / 48.0)
+    exact = front[-1]
+    assert abs(round(np.linalg.det(exact.substrate_matrix))) == 64
+    assert abs(round(np.linalg.det(exact.overlayer_matrix))) == 49
+    assert exact.max_abs_strain < 1e-9
+    strains = [c.max_abs_strain for c in front]
+    areas = [c.area_A2 for c in front]
+    assert strains == sorted(strains, reverse=True) and len(set(strains)) == len(strains)
+    assert areas == sorted(areas)
+
+
+def test_list_coincidence_cells_raises_like_find_when_nothing_fits():
+    with pytest.raises(ValueError, match="no coincidence supercell"):
+        list_coincidence_cells(HEX, HEX * 1.3, max_area_A2=5 * abs(np.linalg.det(HEX)), max_strain=1e-3,
+                               max_rotation_deg=1e-6)
