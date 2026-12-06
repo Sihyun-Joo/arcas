@@ -1,0 +1,23 @@
+schema_version: 1
+
+particle:
+  # 자르는 면을 원자면 틈 가운데로 옮길 때 틈으로 인정하는 최소 간격 (Angstrom)
+  plane_gap_tolerance_A: 0.05
+
+  # 면 원자 판정: 면 법선 방향 가장 바깥 원자에서 이 거리 안이면 그 면 위 원자 (Angstrom). 기본 접촉면 선택에 쓴다
+  facet_tolerance_A: 0.5
+
+  # 자를 점을 만들 때 외접 반지름 바깥으로 더 둘 여유 (Angstrom)
+  reach_margin_A: 3.0
+
+  # ASE natural cutoff 배율 (배위수 판정)
+  bond_scale: 1.2
+
+  # 화학식 단위 묶음 거리 상한 (Angstrom)
+  max_unit_radius_A: 4.0
+
+  # 입자를 담는 상자의 전체 여유 (Angstrom)
+  box_vacuum_A: 15.0
+
+  # true면 각 면을 가장 가까운 원자면 틈 가운데로 옮겨 완전한 원자면으로 끝나게 한다
+  snap_planes: true

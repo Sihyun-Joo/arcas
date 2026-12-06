@@ -156,3 +156,80 @@ def enumerate_symmetrically_distinct_millers(
         else:
             conventional_representatives.append(reduced)
     return tuple(conventional_representatives)
+
+
+def miller_normal(miller, lattice_matrix) -> np.ndarray:
+    """격자 행렬(행 = a, b, c) 기준 Miller 면 ``(hkl)``의 직교좌표 단위 법선.
+
+    역격자 벡터 g = h·b₁ + k·b₂ + l·b₃(행렬로 ``(hkl) @ inv(lattice).T``)를 정규화한다. 반환값: 길이 1인
+    ``(3,)`` 벡터. 오류: (000)이면 ``ValueError``.
+    """
+
+    reciprocal = np.linalg.inv(np.asarray(lattice_matrix, dtype=float)).T
+    normal = np.asarray(miller, dtype=float) @ reciprocal
+    norm = float(np.linalg.norm(normal))
+    if norm == 0.0:
+        raise ValueError("Miller index must not be (0, 0, 0)")
+    return normal / norm
+
+
+def equivalent_millers(bulk: Bulk, miller, *, symmetry: str = "point_group") -> tuple[tuple[int, int, int], ...]:
+    """Miller family를 펼친 면 목록(작업 conventional cell 기준, 정렬).
+
+    입력값
+    ------
+    bulk
+        ARCAS ``Bulk``(primitive·conventional 모두 가능).
+    miller
+        작업 conventional cell 기준 ``(h, k, l)``.
+    symmetry
+        ``"point_group"``(기본): 결정 점군(원자 배치 포함). 실제로 같은 면만 모은다. 극성 점군(예: Pca2₁)에서는
+        (hkl)과 (−h−k−l)이 같은 family가 아니다.
+        ``"lattice"``: 격자(holohedry) 역격자 대칭. ARCAS Wulff(:mod:`arcas.properties.wulff`, pymatgen
+        ``WulffShape``)와 :func:`enumerate_symmetrically_distinct_millers`가 family를 정하는 방식과 같다
+        (R-trigonal은 primitive 격자 대칭). 점군보다 넓을 수 있다(예: pyrite Pa-3의 (210)과 (120)).
+
+    반환값
+    ------
+    정렬한 Miller tuple.
+
+    오류
+    ----
+    ``bulk``가 Bulk가 아니면 ``TypeError``. Miller가 정수 3개가 아니거나 (000)이거나 ``symmetry``가 잘못되면
+    ``ValueError``.
+    """
+
+    if not isinstance(bulk, Bulk):
+        raise TypeError("bulk must be an ARCAS Bulk")
+    h = np.asarray(miller, dtype=int)
+    if h.shape != (3,) or not np.any(h):
+        raise ValueError(f"invalid Miller index {miller}")
+    working_bulk = bulk.to_conventional()
+    structure = AseAtomsAdaptor.get_structure(working_bulk.to_atoms(copy=False))
+    analyzer = make_spacegroup_analyzer(structure, config=working_bulk.config)
+    if symmetry == "point_group":
+        found = {
+            tuple(int(v) for v in np.rint(h @ operation.rotation_matrix))
+            for operation in analyzer.get_symmetry_operations(cartesian=False)
+        }
+    elif symmetry == "lattice":
+        # enumerate_symmetrically_distinct_millers와 같은 기저: R-trigonal은 primitive 격자 대칭을 쓴다.
+        # Miller는 격자 벡터와 같은 행렬로 변한다(P = T·C이면 h_p = T·h_c). 부호를 지켜야 하므로 정수비 정규화
+        # (transform_miller_index)를 쓰지 않고 실수로 옮긴 뒤 되돌려 반올림한다.
+        if analyzer.get_crystal_system() == "trigonal":
+            to_primitive = np.asarray(analyzer.get_conventional_to_primitive_transformation_matrix(), dtype=float)
+            operations = analyzer.get_primitive_standard_structure().lattice.get_recp_symmetry_operation()
+        else:
+            to_primitive = np.eye(3)
+            operations = structure.lattice.get_recp_symmetry_operation()
+        back = np.linalg.inv(to_primitive)
+        start = to_primitive @ h
+        found = set()
+        for operation in operations:
+            image = back @ np.asarray(operation.operate(start), dtype=float)
+            rounded = np.rint(image)
+            if np.allclose(image, rounded, atol=1e-6):
+                found.add(tuple(int(v) for v in rounded))
+    else:
+        raise ValueError("symmetry must be 'point_group' or 'lattice'")
+    return tuple(sorted(found))

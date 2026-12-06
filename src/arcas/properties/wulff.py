@@ -54,7 +54,7 @@ from pymatgen.analysis.wulff import WulffShape
 from pymatgen.core import Lattice
 
 from arcas.properties.property_config import WulffConfig
-from arcas.structures.millers import transform_miller_index
+from arcas.structures.millers import miller_normal, transform_miller_index
 from arcas.structures.structure_identifiers import miller_text
 
 #: 유한한 γ가 하나도 없어 대표를 고를 수 없다.
@@ -334,9 +334,8 @@ def is_surface_on_wulff(gamma_above_hull: Any, *, tolerance: float) -> Any:
 
 
 def _cartesian_normal(lattice_matrix: np.ndarray, miller) -> np.ndarray:
-    reciprocal = np.linalg.inv(lattice_matrix).T
-    normal = np.asarray(miller, dtype=float) @ reciprocal
-    return normal / float(np.linalg.norm(normal))
+    # 구조 패키지와 같은 법선 계산을 쓴다(입자 자르기와 Wulff 그림이 같은 면을 가리키도록)
+    return miller_normal(miller, lattice_matrix)
 
 
 def _gamma_hull(points: np.ndarray, lattice_matrix: np.ndarray, miller) -> float:
