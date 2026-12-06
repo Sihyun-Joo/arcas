@@ -12,3 +12,6 @@
 # ARCAS에서 수정(2026-12-01): export_structure.py에 --wrap-tolerance(원본 1e-10 고정 대신 render.yaml의 wrap_tolerance),
 # capture_family_review.py에 --cell-color(원본 '102332' 고정 대신 render.yaml의 cell_color)를 더했다. 위
 # capture_family_review.py hash도 SCALAR 원본 값이다. 두 인자의 기본값은 원본 값이라 인자 없이 실행하면 원본과 같다.
+# ARCAS에서 수정(2026-12-05): export_structure.py의 --boundary-images를 bulk 역할(a·b·c 이동)에도 받게 하고, 목록이
+# 주어지면 비어 있어도 Crystal Toolkit의 자체 복제(0.05 규칙)를 쓰지 않게 했다. --no-outside-atoms(결합을 따라 붙는
+# 셀 밖 원자를 그리지 않음)를 더했다. 인자 없이 실행하면 여전히 원본과 같다.

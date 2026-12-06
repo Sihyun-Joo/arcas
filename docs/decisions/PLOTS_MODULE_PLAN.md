@@ -248,7 +248,7 @@ slab unit 스키매틱(slab unit → tile → stack → slab)을 ARCAS API만으
 | 옵션 | 동작 |
 |---|---|
 | `show_bonds` (기존) | 이제 webgl도 따른다. false면 kit이 빈 결합 graph(`StructureGraph.from_empty_graph`)를 쓰므로 결합과 셀 밖 결합 원자가 모두 사라진다 |
-| `show_boundary_atoms`, `boundary_atom_tolerance` | 표면 역할에서 a·b 분율이 0 쪽(≤ tol)이면 +1, 1 쪽(≥ 1 − tol)이면 −1 칸 복제한다. 셀 모서리 원자는 a, b, a+b 세 개. c 방향은 만들지 않는다. bulk 역할에는 쓰지 않는다 |
+| `show_boundary_atoms`, `boundary_atom_tolerance` | 표면 역할에서 a·b 분율이 0 쪽(≤ tol)이면 +1, 1 쪽(≥ 1 − tol)이면 −1 칸 복제한다. 셀 모서리 원자는 a, b, a+b 세 개. c 방향은 만들지 않는다. (2026-12-05부터 bulk 역할은 a·b·c, 아래 절) |
 
 - **규칙은 한 곳:** `render.boundary_images(view, config)`가 (원자 번호, 표시 좌표, 격자 이동)을 만든다. light는
   이 목록을 원래 원자와 같은 깊이 정렬에 넣고, webgl은 같은 목록을 request(`boundary_images`)로 kit에 넘긴다.
@@ -260,10 +260,32 @@ slab unit 스키매틱(slab unit → tile → stack → slab)을 ARCAS API만으
 - **표:** 원자구조를 그리는 sheet(`render_structure`, Bader)는 `render.atom_table`을 쓴다. 경계 이미지도 한
   행씩 넣고 `image_a`, `image_b`(격자 이동, 원래 원자는 0)를 둔다. 등치면 그림의 깊이 틈 계산도 경계 이미지를 넣는다.
 - **두 mode의 남은 차이:** 결합을 켜고 경계 원자도 켜면 light는 원래 원자끼리만 결합을 그리고, webgl은
-  그려진 두 원자를 잇는 결합(경계 이미지 포함)을 그린다. bulk에서는 webgl만 Crystal Toolkit 규칙(0.05, c 포함)으로
-  이미지 원자를 그린다.
+  그려진 두 원자를 잇는 결합(경계 이미지 포함)을 그린다. (2026-12-05: bulk의 Crystal Toolkit 0.05 복제 차이는
+  아래 절에서 없앴다.)
 - kit의 원자별 재색칠은 원자 번호 기준이므로 경계 이미지는 원래 원자와 같은 색이다. 원래 원자와 이미지를
   다른 색으로 칠하는 그림(예: 강조 칸)은 프로젝트 스크립트에서 처리한다.
+
+#### bulk 경계 원자와 cell 밖 원자 스위치 (2026-12-05)
+
+CeO₂ fluorite 단위 cell(원자 12개)을 일곱 가지로 렌더해 비교한 뒤 정했다(사용자 선택 "A + cell 밖 원자 스위치").
+
+| 경우 | 그려진 구 |
+|---|---:|
+| 이전 webgl bulk 기본(Crystal Toolkit 0.05 복제 + 그 복제의 결합 이웃) | 78 |
+| 지금 webgl bulk 기본(복제 없음, cell 밖 결합 원자는 그림) | 38 |
+| light, 경계 원자 켬 | 22 (Ce 14 + O 8, VESTA식 대칭 입방체) |
+| webgl, 경계 원자 켬 + `show_outside_atoms: false` | 22 |
+
+- **bulk도 같은 규칙:** `boundary_images`가 bulk 역할에서는 a·b·c를 모두 본다. 판정은 면까지의 거리
+  (`|f| ≤ tol`이면 +1, `|f − 1| ≤ tol`이면 −1)다. bulk는 좌표를 감싸지 않으므로 cell 밖 원자를 면 위로 보지
+  않게 하려는 것이다. 감싼 표면 좌표에서는 이전 규칙(`f ≤ tol`, `f ≥ 1 − tol`)과 결과가 같다. 꼭짓점 원자는 7개 복제.
+- **A: 끄면 두 mode 모두 복제 없음.** `arcas_webgl.py`가 경계 이미지 목록을 비어 있어도 항상 넘기고, kit은
+  목록이 오면 Crystal Toolkit의 자체 복제를 쓰지 않는다. 그래서 webgl bulk 기본 그림이 바뀌었다(위 표 78 → 38).
+  표면 역할의 기본 그림은 이전과 같다.
+- **`show_outside_atoms`(기본 true):** webgl은 결합을 따라 cell 밖 이웃 원자를 그린다. 결합을 켠 bulk에서는
+  이 원자들이 복제될 원자를 이미 포함해서, 경계 원자를 켜도 그림이 그대로였다(38). false면 그려진 원자끼리의
+  결합만 남아(Crystal Toolkit `hide_incomplete_edges`) light와 같은 방식이 된다. kit 인자는 `--no-outside-atoms`.
+- 표에 `image_c` 열을 더했다(표면 역할은 항상 0).
 
 #### webgl이 render.yaml 스타일을 따르게 함 (2026-12-01)
 

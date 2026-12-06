@@ -6,20 +6,22 @@
   분수좌표는 그대로다. surface 역할은 a·b 분수좌표만 [0, 1)로 감싸고 c는 감싸지 않는다.
 - 시점: 정사영. ``configs/plots/render.yaml``의 역할별 elevation·frame·yaw. ``b_edge`` frame은
   b 벡터가 화면에서 거의 수평이 되도록 azimuth를 구조마다 계산한다.
-- 색: pymatgen ``ElementColorSchemes.yaml``의 VESTA 색. 원자별 색(``colors``)을 주면 그 색을 쓴다
-  (예: :mod:`arcas.plots.charge`의 Bader 전하 색칠).
+- 색: ``render.yaml``의 ``color_scheme``(pymatgen ``ElementColorSchemes.yaml``의 VESTA 또는 Jmol).
+  원자별 색(``colors``)을 주면 그 색을 쓴다(예: :mod:`arcas.plots.charge`의 Bader 전하 색칠).
 - 크기: 모든 원자 같은 표시 반지름 0.8 Å(물리적 반지름 아님), 결합 0.1 Å.
 - 결합 표시: ``show_bonds``가 false면 두 mode 모두 결합을 그리지 않는다.
-- 경계 원자: ``show_boundary_atoms``가 참이면 surface 역할에서 a·b 셀 면 위 원자를 반대편 면에도
-  복제해 그린다(:func:`boundary_images`). webgl mode도 이 목록을 그대로 받아 그린다.
+- 경계 원자: ``show_boundary_atoms``가 참이면 셀 면 위 원자를 반대편 면에도 복제해 그린다
+  (:func:`boundary_images`). 표면 역할은 a·b, bulk 역할은 a·b·c 방향이다. webgl mode도 이 목록을
+  그대로 받아 그리고, 꺼져 있으면 두 mode 모두 복제하지 않는다.
 
 mode 차이
 ---------
 - ``light``: matplotlib로 원·결합·cell을 깊이 순서대로 그린 **벡터** 그림. 기본 의존성만 쓴다.
   결합은 공유결합 반지름 합 × ``bond_cutoff_scale`` 이하이고 같은 cell 안의 원래 원자 쌍만 그린다.
 - ``webgl``: SCALAR kit(``webgl_kit/``)을 별도 Python으로 실행해 Crystal Toolkit WebGL 화면을
-  캡처한 **raster** 그림. 결합은 CrystalNN이고 셀 밖 결합 원자도 그린다. 그려진 두 원자를 잇는
-  결합은 경계 이미지에도 그린다. 논문 그림용이며 수 초 이상 걸린다.
+  캡처한 **raster** 그림. 결합은 CrystalNN이다. ``show_outside_atoms``가 참(기본)이면 결합을 따라
+  cell 밖 이웃 원자도 그리고, 거짓이면 그려진 원자끼리의 결합만 남는다(light와 같은 방식).
+  논문 그림용이며 수 초 이상 걸린다.
 
 이 모듈은 구조를 바꾸지 않는다. slab 생성·완화·대칭화는 ``structures``와 계산 계층의 몫이다.
 """
@@ -32,6 +34,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -240,46 +243,55 @@ def prepare_view(
 def boundary_images(
     view: StructureView, config: RenderConfig
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """a·b 셀 면 위 원자(경계 원자)의 반대편 면 복제(경계 이미지)를 계산한다. 두 mode의 공통 규칙.
+    """셀 면 위 원자(경계 원자)의 반대편 면 복제(경계 이미지)를 계산한다. 두 mode의 공통 규칙.
 
     입력값
     ------
     view
-        :func:`prepare_view` 결과(a·b를 감싼 표시 좌표).
+        :func:`prepare_view` 결과(표면 역할은 a·b를 감싼 표시 좌표, bulk 역할은 입력 그대로).
     config
         ``show_boundary_atoms``와 ``boundary_atom_tolerance``를 읽는다.
 
     기능
     ----
-    a·b 분율 f가 ``f ≤ tol``이면 +1, ``f ≥ 1 − tol``이면 −1 칸 방향으로 복제한다. 한 축만 면 위면
-    그 축으로 1개, 두 축 모두 면 위(셀 모서리)면 a, b, a+b로 3개를 만든다. c 방향은 만들지 않는다
-    (진공 slab의 바닥층을 위로 복제하지 않기 위해).
+    분율 f가 0 면에서 ``tol`` 안(``|f| ≤ tol``)이면 +1, 1 면에서 ``tol`` 안(``|f − 1| ≤ tol``)이면
+    −1 칸 방향으로 복제한다. 면 위인 축들의 모든 조합으로 만든다: 한 축이면 1개, 두 축(모서리)이면
+    3개, 세 축(꼭짓점)이면 7개. 표면 역할(``surface: true``)은 a·b만 보고 c 방향은 만들지 않는다
+    (진공 slab의 바닥층을 위로 복제하지 않기 위해). bulk 역할은 a·b·c를 모두 본다.
 
     반환값
     ------
     ``(atom_indices, positions_A, images)``: 원래 원자 번호 (M,), 표시 좌표 (M, 3) Å, 격자 이동
-    (M, 3) 정수(c 성분은 항상 0). 옵션이 꺼져 있거나 surface 역할이 아니면 M = 0이다.
+    (M, 3) 정수. 표면 역할이면 c 성분은 항상 0이다. 옵션이 꺼져 있으면 M = 0이다.
 
     주의
     ----
     webgl mode는 이 목록을 그대로 kit에 넘긴다. 두 mode가 같은 복제를 그리게 하는 유일한 규칙이므로
-    kit에 판정 규칙을 따로 두지 않는다.
+    kit에 판정 규칙을 따로 두지 않는다(Crystal Toolkit의 0.05 규칙도 쓰지 않는다).
     """
     indices: list[int] = []
     images: list[tuple[int, int, int]] = []
-    if config.show_boundary_atoms and view.view.surface:
+    if config.show_boundary_atoms:
         tolerance = config.boundary_atom_tolerance
-        # 역행렬 반올림으로 0이 1e-16 수준의 음수가 되어도 0 쪽(≤ tol)으로 판정된다.
-        fractional = (view.positions_A @ np.linalg.inv(view.cell_A))[:, :2]
+        axes = (0, 1) if view.view.surface else (0, 1, 2)
+        fractional = view.positions_A @ np.linalg.inv(view.cell_A)
+        # 면까지의 거리로 판정한다. bulk는 감싸지 않은 좌표이므로 cell 밖 원자(예: f = −0.3)를 면 위로
+        # 보지 않게 하려는 것이다. 역행렬 반올림으로 0이 1e-16 수준의 음수가 되어도 0 면으로 판정된다.
         sides = np.where(
-            fractional <= tolerance, 1, np.where(fractional >= 1 - tolerance, -1, 0)
+            np.abs(fractional) <= tolerance,
+            1,
+            np.where(np.abs(fractional - 1) <= tolerance, -1, 0),
         )
-        for index, (da, db) in enumerate(sides.tolist()):
-            # 한 축만 면 위면 세 후보 중 0 이동과 겹치는 것을 빼 하나만 남는다. dict로 순서를 지킨다.
-            candidates = ((da, 0, 0), (0, db, 0), (da, db, 0))
-            for image in dict.fromkeys(c for c in candidates if c != (0, 0, 0)):
-                indices.append(index)
-                images.append(image)
+        for index, side in enumerate(sides.tolist()):
+            on_faces = [axis for axis in axes if side[axis]]
+            # 축 하나씩, 두 개씩, 세 개씩 순서로 만든다(표면 역할이면 a, b, a+b 순서).
+            for count in range(1, len(on_faces) + 1):
+                for chosen in combinations(on_faces, count):
+                    image = [0, 0, 0]
+                    for axis in chosen:
+                        image[axis] = side[axis]
+                    indices.append(index)
+                    images.append(tuple(image))
     atom_indices = np.asarray(indices, dtype=int)
     shifts = np.asarray(images, dtype=int).reshape(-1, 3)
     positions = view.positions_A[atom_indices] + shifts @ view.cell_A
@@ -411,8 +423,9 @@ def render_webgl_png(
     반환값
     ------
     ``(PNG 경로, kit 캡처 manifest)``. manifest에는 kit에 넘긴 표시 설정(``show_bonds``,
-    ``show_boundary_atoms``, ``boundary_atom_tolerance``, ``wrap_tolerance``, ``bond_radius_A``,
-    ``show_cell``, ``cell_color``, ``cell_radius_A``)과 ``boundary_image_count``를 더해 돌려준다.
+    ``show_outside_atoms``, ``show_boundary_atoms``, ``boundary_atom_tolerance``,
+    ``wrap_tolerance``, ``bond_radius_A``, ``show_cell``, ``cell_color``, ``cell_radius_A``)과
+    ``boundary_image_count``를 더해 돌려준다.
 
     오류
     ----
@@ -421,8 +434,9 @@ def render_webgl_png(
     주의
     ----
     경계 이미지는 kit이 다시 판정하지 않는다. :func:`boundary_images`의 (원자 번호, 격자 이동)
-    목록을 request에 넣어 넘긴다. kit도 같은 ``wrap_tolerance``로 a·b를 감싸므로 원자 번호와 이동이
-    그대로 맞는다. 색은 원자별 색(:attr:`StructureView.colors`)을 넘겨 구와 결합 반쪽에 칠한다.
+    목록을 request에 넣어 넘기고, 목록이 비어도 kit은 Crystal Toolkit의 자체 복제(0.05 규칙)를
+    쓰지 않는다. kit도 같은 ``wrap_tolerance``로 a·b를 감싸므로 원자 번호와 이동이 그대로 맞는다.
+    ``show_outside_atoms``가 false면 결합을 따라 붙는 cell 밖 원자를 그리지 않는다. 색은 원자별 색(:attr:`StructureView.colors`)을 넘겨 구와 결합 반쪽에 칠한다.
     ``cell_line_width``, ``atom_edge_*``, ``bond_cutoff_scale``은 light 전용이다(WebGL 선 굵기 한계,
     webgl 결합은 CrystalNN). webgl의 cell 굵기는 ``cell_radius_A``(Å, 원기둥 반지름)로 정한다.
     """
@@ -439,6 +453,7 @@ def render_webgl_png(
     # light mode와 같은 render.yaml 값을 kit에 넘긴다. kit 원본은 이 값들을 고정해 두었다.
     display = {
         "show_bonds": config.show_bonds,
+        "show_outside_atoms": config.show_outside_atoms,
         "show_boundary_atoms": config.show_boundary_atoms,
         "boundary_atom_tolerance": config.boundary_atom_tolerance,
         "wrap_tolerance": config.wrap_tolerance,
@@ -613,7 +628,7 @@ def atom_table(
     반환값
     ------
     ``atom_index``, ``element``, (extra), ``x_A``, ``y_A``, ``z_A``, ``color``, ``image_a``,
-    ``image_b`` 열의 pyarrow 표.
+    ``image_b``, ``image_c`` 열의 pyarrow 표. 표면 역할이면 ``image_c``는 항상 0이다.
 
     오류
     ----
@@ -645,6 +660,7 @@ def atom_table(
             "color": per_sphere("color", view.colors),
             "image_a": shifts[:, 0].tolist(),
             "image_b": shifts[:, 1].tolist(),
+            "image_c": shifts[:, 2].tolist(),
         }
     )
 
@@ -703,8 +719,9 @@ def render_structure(
         marks.append(
             (
                 "경계 이미지",
-                f"a·b 분율이 셀 면에서 {config.boundary_atom_tolerance:g} 안인 원자를 반대편 면에도 "
-                f"같은 색으로 그린 복제 {metadata['boundary_image_count']}개(c 방향 없음)",
+                f"분율이 셀 면에서 {config.boundary_atom_tolerance:g} 안인 원자를 반대편 면에도 "
+                f"같은 색으로 그린 복제 {metadata['boundary_image_count']}개"
+                + ("(a·b 방향만)" if view.view.surface else "(a·b·c 방향)"),
             )
         )
     if config.show_bonds:
@@ -729,8 +746,8 @@ def render_structure(
             ("x_A, y_A, z_A", "정렬·a·b 감싸기 후 표시 좌표 (Å)"),
             ("color", "그린 색(hex)"),
             (
-                "image_a, image_b",
-                "표시용 a·b 격자 이동(칸). 0, 0이면 원래 원자, 아니면 경계 이미지",
+                "image_a, image_b, image_c",
+                "표시용 격자 이동(칸). 모두 0이면 원래 원자, 아니면 경계 이미지",
             ),
         ],
         [

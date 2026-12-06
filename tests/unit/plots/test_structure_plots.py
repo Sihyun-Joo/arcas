@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from ase import Atoms
-from ase.build import add_adsorbate, fcc111
+from ase.build import add_adsorbate, bulk, fcc111
 from matplotlib.patches import Circle
 
 from arcas.plots.plot_config import RenderConfig
@@ -40,8 +40,17 @@ def boundary_config() -> RenderConfig:
     return replace(RenderConfig.from_yaml(), show_bonds=False, show_boundary_atoms=True)
 
 
+@pytest.fixture(scope="module")
+def ceo2() -> Atoms:
+    """CeO2 fluorite conventional cell(원자 12개): Ce가 꼭짓점·면 중심에 있다."""
+    return bulk("CeO2", "fluorite", a=5.41, cubic=True)
+
+
 #: Pt(111) 2×2×3 + O slab에서 a·b 셀 면 위 원자가 만드는 경계 이미지 수(모서리 원자 1개 → 3, 면 원자 2개 → 1씩).
 SLAB_IMAGE_COUNT = 5
+
+#: CeO2 conventional cell(bulk 역할)의 경계 이미지 수(꼭짓점 Ce → 7, 면 중심 Ce 3개 → 1씩).
+CEO2_IMAGE_COUNT = 10
 
 
 def _circles(ax) -> list[Circle]:
@@ -173,15 +182,44 @@ def test_boundary_images_rule(boundary_config) -> None:
         (2, (-1, 0, 0)),
     ]
     assert positions[-1] == pytest.approx(view.positions_A[2] - view.cell_A[0])
-    # 꺼져 있거나 bulk 역할이면 비어 있되 이어 붙일 수 있는 모양이다.
-    for config, role in (
-        (replace(boundary_config, show_boundary_atoms=False), "slab"),
-        (boundary_config, "bulk"),
-    ):
+    # bulk 역할은 c 면 위 원자(3번)도 +c로 복제한다.
+    bulk_view = render.prepare_view(atoms, role="bulk", config=boundary_config)
+    indices, _, shifts = render.boundary_images(bulk_view, boundary_config)
+    assert [
+        (int(i), tuple(s)) for i, s in zip(indices, shifts.tolist(), strict=True)
+    ] == found[:4] + [(2, (-1, 0, 0)), (3, (0, 0, 1))]
+    # 꺼져 있으면 역할과 관계없이 비어 있되 이어 붙일 수 있는 모양이다.
+    off = replace(boundary_config, show_boundary_atoms=False)
+    for role in ("slab", "bulk"):
         empty = render.boundary_images(
-            render.prepare_view(atoms, role=role, config=config), config
+            render.prepare_view(atoms, role=role, config=off), off
         )
         assert [array.shape for array in empty] == [(0,), (0, 3), (0, 3)]
+
+
+def test_bulk_boundary_images(ceo2, font_ready) -> None:
+    on = replace(RenderConfig.from_yaml(), show_boundary_atoms=True)
+    view = render.prepare_view(ceo2, role="bulk", config=on)
+    indices, _, shifts = render.boundary_images(view, on)
+    # 꼭짓점 Ce(0번)는 7개, 면 중심 Ce 3개는 1개씩 → 10개. O(1/4 자리)는 면 위가 아니다.
+    assert len(indices) == CEO2_IMAGE_COUNT
+    assert (indices == 0).sum() == 7
+    assert {tuple(s) for s in shifts[indices == 0].tolist()} == {
+        (1, 0, 0),
+        (0, 1, 0),
+        (0, 0, 1),
+        (1, 1, 0),
+        (1, 0, 1),
+        (0, 1, 1),
+        (1, 1, 1),
+    }
+    plain = render.render_structure(ceo2, role="bulk", mode="light")
+    assert len(_circles(plain.axes[0])) == len(ceo2)
+    sheet = render.render_structure(ceo2, role="bulk", mode="light", config=on)
+    assert len(_circles(sheet.axes[0])) == len(ceo2) + CEO2_IMAGE_COUNT
+    assert "a·b·c 방향" in sheet.description
+    # 표의 image_c 열로 c 방향 복제도 다시 그릴 수 있다.
+    assert set(sheet.table.column("image_c").to_pylist()) == {0, 1}
 
 
 def test_light_boundary_images_and_tables(slab, boundary_config, font_ready) -> None:
@@ -231,6 +269,7 @@ def test_webgl_request_carries_display_options(
         render.render_webgl_png(view, config=boundary_config, workdir=tmp_path / "w")
     request = json.loads((tmp_path / "w_request.json").read_text())
     assert request["show_bonds"] is False
+    assert request["show_outside_atoms"] is True  # 기본: cell 밖 결합 원자도 그림
     assert request["show_boundary_atoms"] is True
     assert request["boundary_atom_tolerance"] == boundary_config.boundary_atom_tolerance
     # light mode와 같은 render.yaml 스타일 값도 kit에 넘긴다(kit 원본은 고정값).
@@ -331,6 +370,48 @@ def test_webgl_follows_render_style(slab, font_ready, tmp_path) -> None:
     assert entry["recolored_bond_halves"] > 0  # O는 VESTA와 Jmol 색이 다르다
     assert entry["cell_cylinder_edges"] == 12
     assert entry["cell_color"] == "#aa3300"
+
+
+@pytest.mark.skipif(
+    not os.environ.get(render.WEBGL_PYTHON_ENV),
+    reason="set ARCAS_WEBGL_PYTHON to the SCALAR rendering Python to run",
+)
+def test_webgl_bulk_boundary_and_outside_atoms(ceo2, font_ready, tmp_path) -> None:
+    base = RenderConfig.from_yaml()
+
+    def shown(workdir):
+        metadata = json.loads((workdir / "scene" / "sample.metadata.json").read_text())
+        return {
+            (index, tuple(image))
+            for index, image in metadata["displayed_source_indices_and_lattice_images"]
+        }
+
+    originals = {(index, (0, 0, 0)) for index in range(len(ceo2))}
+    # 경계 원자를 끄면 webgl bulk도 Crystal Toolkit의 0.05 복제를 쓰지 않는다(결합도 끄면 cell 안 원자만).
+    render.render_structure(
+        ceo2,
+        role="bulk",
+        mode="webgl",
+        config=replace(base, show_bonds=False),
+        workdir=tmp_path / "off",
+    )
+    assert shown(tmp_path / "off") == originals
+    # 켜고 cell 밖 결합 원자를 끄면 light와 같은 22개(대칭 입방체)에 그려진 원자끼리의 결합만 남는다.
+    config = replace(base, show_boundary_atoms=True, show_outside_atoms=False)
+    render.render_structure(
+        ceo2, role="bulk", mode="webgl", config=config, workdir=tmp_path / "on"
+    )
+    view = render.prepare_view(ceo2, role="bulk", config=config)
+    indices, _, shifts = render.boundary_images(view, config)
+    images = {
+        (index, tuple(shift))
+        for index, shift in zip(indices.tolist(), shifts.tolist(), strict=True)
+    }
+    assert shown(tmp_path / "on") == originals | images
+    assert len(images) == CEO2_IMAGE_COUNT
+    scene = json.loads((tmp_path / "on" / "scene" / "sample.scene.json").read_text())
+    groups = {group["name"]: group for group in scene["contents"]}
+    assert _scene_primitives(groups["bonds"], "cylinders")
 
 
 def test_bader_charges_and_coloring(slab, font_ready) -> None:

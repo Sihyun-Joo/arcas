@@ -602,6 +602,7 @@ class RenderConfig:
     cell_line_width: float
     cell_radius_A: float | None
     show_bonds: bool
+    show_outside_atoms: bool
     bond_cutoff_scale: float
     atom_edge_darken: float
     atom_edge_width: float
@@ -637,7 +638,13 @@ class RenderConfig:
         _require_text("cell_color", self.cell_color)
         if self.cell_radius_A is not None:
             _require_positive("cell_radius_A", self.cell_radius_A)
-        for name in ("show_cell", "show_bonds", "show_legend", "show_boundary_atoms"):
+        for name in (
+            "show_cell",
+            "show_bonds",
+            "show_outside_atoms",
+            "show_legend",
+            "show_boundary_atoms",
+        ):
             _require_bool(name, getattr(self, name))
         # 0.5 미만이어야 한 원자가 0 쪽과 1 쪽에 동시에 들지 않는다(복제 방향이 하나로 정해짐).
         if (

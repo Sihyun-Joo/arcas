@@ -8,8 +8,8 @@ import하지 않는다. ``arcas.plots.render``가 경로로 찾아 subprocess로
 --request
     JSON 파일. ``structure``(pymatgen ``Structure.as_dict()``), ``role``, ``radius_A``,
     ``view``(elevation_deg, frame, azimuth_deg, yaw_deg), ``colors``(원자별 hex), ``port``,
-    ``show_bonds``, ``show_boundary_atoms``, ``boundary_atom_tolerance``, ``boundary_images``
-    (``[[원자 번호, [ia, ib, 0]], ...]``, ARCAS ``render.boundary_images``가 만든 목록),
+    ``show_bonds``, ``show_outside_atoms``, ``show_boundary_atoms``, ``boundary_atom_tolerance``,
+    ``boundary_images``(``[[원자 번호, [ia, ib, ic]], ...]``, ARCAS ``render.boundary_images``가 만든 목록),
     ``wrap_tolerance``, ``bond_radius_A``, ``show_cell``, ``cell_color``(``#rrggbb``),
     ``cell_radius_A``(Å 또는 null). 모두 ARCAS ``render.yaml`` 값이다.
 --output
@@ -18,9 +18,10 @@ import하지 않는다. ``arcas.plots.render``가 경로로 찾아 subprocess로
 기능
 ----
 1. kit의 ``export_structure.py``로 scene을 만든다(a·b만 감싸기, a→x·a×b→z 강체 회전, CrystalNN).
-   ``--wrap-tolerance``로 ARCAS와 같은 감싸기 오차를 쓴다. ``show_bonds``가 false면 ``--no-bonds``를
-   넘긴다. ``boundary_images``가 비어 있지 않으면 ``<output>/boundary_images.json``으로 쓰고
-   ``--boundary-images``로 넘긴다. 경계 판정은 ARCAS가 이미 했으므로 여기서 다시 하지 않는다.
+   ``--wrap-tolerance``로 ARCAS와 같은 감싸기 오차를 쓴다. ``show_bonds``가 false면 ``--no-bonds``,
+   ``show_outside_atoms``가 false면 ``--no-outside-atoms``를 넘긴다. ``boundary_images``는 비어 있어도
+   ``<output>/boundary_images.json``으로 쓰고 ``--boundary-images``로 넘긴다. 경계 판정은 ARCAS가 이미
+   했으므로 여기서 다시 하지 않고, Crystal Toolkit의 자체 복제도 쓰지 않는다.
 2. scene을 render.yaml 값으로 다시 꾸민다. 좌표는 바꾸지 않는다.
    - 구: tooltip ``index:N``으로 원자를 찾아 ``colors``의 색을 칠한다(원소 색표 또는 원자별 색).
    - 결합: Crystal Toolkit은 결합 하나를 두 원자에서 시작하는 반쪽 원기둥 두 개로 그린다. 반쪽마다
@@ -35,7 +36,7 @@ import하지 않는다. ``arcas.plots.render``가 경로로 찾아 subprocess로
 출력
 ----
 ``<output>/scene/``(scene·metadata·manifest), ``<output>/render/sample.png``와 ``manifest.json``.
-경계 이미지가 있으면 ``<output>/boundary_images.json``(kit에 넘긴 목록 그대로).
+``<output>/boundary_images.json``(kit에 넘긴 경계 이미지 목록 그대로, 비어 있을 수 있음).
 """
 
 from __future__ import annotations
@@ -200,13 +201,15 @@ def main() -> None:
         "--wrap-tolerance",
         repr(request["wrap_tolerance"]),
     ]
-    # 결합을 켜고 경계 이미지가 없으면 인자를 더하지 않아 이전과 같은 scene이 나온다.
     if not request["show_bonds"]:
         export.append("--no-bonds")
-    if request["boundary_images"]:
-        images_file = args.output / "boundary_images.json"
-        images_file.write_text(json.dumps(request["boundary_images"]))
-        export += ["--boundary-images", str(images_file)]
+    if not request["show_outside_atoms"]:
+        export.append("--no-outside-atoms")
+    # 경계 이미지는 비어 있어도 항상 넘긴다. 그래야 kit이 Crystal Toolkit의 자체 복제(0.05 규칙, bulk에서
+    # 켜져 있음)를 쓰지 않고 두 mode가 같은 원자를 그린다. 표면 역할의 기본 scene은 이전과 같다.
+    images_file = args.output / "boundary_images.json"
+    images_file.write_text(json.dumps(request["boundary_images"]))
+    export += ["--boundary-images", str(images_file)]
     subprocess.run(export, check=True)
     manifest_path = scene_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())

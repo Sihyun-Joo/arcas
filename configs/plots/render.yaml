@@ -18,6 +18,9 @@ render:
   cell_radius_A: null
   # 결합 막대 표시. 두 mode가 따른다. false면 webgl은 결합과 셀 밖 결합 원자를 모두 그리지 않는다.
   show_bonds: true
+  # webgl: 결합을 따라 cell 밖 이웃 원자도 그린다. false면 그려진 원자(cell 안 + 경계 이미지)끼리의 결합만
+  # 남아 light와 같은 방식이 된다. light는 원래 cell 밖 원자를 그리지 않는다.
+  show_outside_atoms: true
   # light mode 결합 판정: 두 원자 사이 거리 ≤ (공유결합 반지름 합) × 이 값. 표시용이며 결합 차수가 아니다.
   bond_cutoff_scale: 1.15
   atom_edge_darken: 0.55        # light mode 원 테두리 색 = 원자 색 × 이 값
@@ -25,10 +28,11 @@ render:
   show_legend: true             # 구조에 실제 있는 원소만 색 chip으로 표시
   # a·b 분수좌표를 [0, 1)로 감쌀 때 정수로 간주하는 오차. c 좌표는 감싸지 않는다.
   wrap_tolerance: 1.0e-10
-  # 표면 역할(surface: true)에서 a·b 셀 면 위 원자(경계 원자)를 반대편 면에도 복제해 그린다(경계 이미지).
-  # c 방향은 복제하지 않는다. 표시 규칙이며 구조는 바꾸지 않는다. bulk 역할에는 쓰지 않는다.
+  # 셀 면 위 원자(경계 원자)를 반대편 면에도 복제해 그린다(경계 이미지). 표면 역할(surface: true)은 a·b만
+  # 보고 c 방향은 복제하지 않는다. bulk 역할은 a·b·c를 모두 본다(꼭짓점 원자는 7개 복제).
+  # 표시 규칙이며 구조는 바꾸지 않는다. 끄면 두 mode 모두 복제하지 않는다(webgl bulk도 Crystal Toolkit의 복제를 쓰지 않음).
   show_boundary_atoms: false
-  # 경계 원자 판정: a·b 분율이 0 쪽(≤ 값)이면 +1, 1 쪽(≥ 1 − 값)이면 −1 칸 복제한다. 분율 단위(Å 아님), 0 < 값 < 0.5.
+  # 경계 원자 판정: 분율이 0 면에서 이 값 안이면 +1, 1 면에서 이 값 안이면 −1 칸 복제한다. 분율 단위(Å 아님), 0 < 값 < 0.5.
   # Crystal Toolkit의 고정값 0.05 대신 쓴다(진공 slab의 바닥층이 0.05 안에 들어 c 방향으로 복제되던 문제).
   boundary_atom_tolerance: 1.0e-3
 

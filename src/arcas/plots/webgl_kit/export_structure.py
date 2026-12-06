@@ -30,8 +30,12 @@ def main():
     p.add_argument('--no-bonds', action='store_true',
                    help='ARCAS: draw no bonds (empty graph), hence no bonded atoms outside the cell.')
     p.add_argument('--boundary-images', type=Path,
-                   help='ARCAS: JSON [[atom index, [ia, ib, 0]], ...] of extra a/b lattice images '
-                        'to draw for a surface role (from arcas.plots.render.boundary_images).')
+                   help='ARCAS: JSON [[atom index, [ia, ib, ic]], ...] of the only lattice images to draw '
+                        '(from arcas.plots.render.boundary_images; ic is 0 for surface roles). '
+                        'Crystal Toolkit\'s own 0.05 image rule is then not used, even for an empty list.')
+    # ARCAS 추가(2026-12-05): 결합을 따라 붙는 셀 밖 원자를 그리지 않는다(render.yaml show_outside_atoms: false).
+    p.add_argument('--no-outside-atoms', action='store_true',
+                   help='ARCAS: keep bonds only between drawn atoms; draw no bonded atoms outside the cell.')
     # ARCAS 추가(2026-12-01): a·b 감싸기 오차. ARCAS는 render.yaml의 wrap_tolerance를 항상 넘겨 두 mode가
     # 같은 감싸기를 하게 한다(경계 이미지의 원자 번호·이동이 맞아야 하므로). 기본값은 원본 kit의 값이다.
     p.add_argument('--wrap-tolerance', type=float, default=1e-10,
@@ -74,32 +78,34 @@ def main():
     else:
         graph, graph_info = crystalnn_graph(aligned, exclude_c_images=surface)
     draw_image_atoms = not surface
-    if args.boundary_images is not None:
+    if args.boundary_images is not None or args.no_outside_atoms:
         # ARCAS 추가: 경계 판정은 ARCAS(render.boundary_images)가 하고 여기서는 받은 목록만 그린다.
         # 두 mode가 같은 복제를 그리게 하려고 규칙을 이 파일에 두지 않는다. 잘못된 목록은 그리지 않고 멈춘다.
-        if not surface:
-            p.error('--boundary-images is only for surface roles (slab_unit, slab, top)')
+        # 표면 역할은 진공 slab을 c로 복제하지 않으므로 c 이동이 0이어야 한다. bulk 역할은 a·b·c 모두 받는다.
         extra = set()
-        for index, image in json.loads(args.boundary_images.read_text()):
+        listed = [] if args.boundary_images is None else json.loads(args.boundary_images.read_text())
+        for index, image in listed:
             # JSON의 list·실수를 Crystal Toolkit이 비교하는 (int, (int, int, int)) 꼴로 맞춘다.
             index, image = int(index), tuple(int(value) for value in image)
-            if (not 0 <= index < len(aligned) or len(image) != 3 or image[2] != 0
-                    or image == (0, 0, 0)):
-                p.error(f'invalid boundary image {index} {image}: need an atom index and '
-                        'a nonzero a/b lattice shift')
+            if (not 0 <= index < len(aligned) or len(image) != 3 or image == (0, 0, 0)
+                    or (surface and image[2] != 0)):
+                p.error(f'invalid boundary image {index} {image}: need an atom index and a nonzero '
+                        'lattice shift (no c shift for surface roles)')
             extra.add((index, image))
         original = graph._get_sites_to_draw
+        outside = not args.no_outside_atoms
 
         def sites_to_draw(draw_image_atoms=True, bonded_sites_outside_unit_cell=False):
             # Crystal Toolkit의 이미지 판정(셀 면 0.05 고정, c 포함)은 쓰지 않는다. 셀 안 원자와
-            # 셀 밖 결합 원자(결합을 켰을 때)에 ARCAS 목록만 더한다.
+            # 셀 밖 결합 원자(결합을 켜고 outside일 때)에 ARCAS 목록만 더한다.
             return original(draw_image_atoms=False,
-                            bonded_sites_outside_unit_cell=bonded_sites_outside_unit_cell) | extra
+                            bonded_sites_outside_unit_cell=bonded_sites_outside_unit_cell and outside) | extra
 
         # get_scene과 export_scene이 self._get_sites_to_draw로 부르므로 인스턴스 속성이 먼저 쓰인다.
         graph._get_sites_to_draw = sites_to_draw
         graph_info['arcas_boundary_images'] = len(extra)
-        draw_image_atoms = True
+        graph_info['arcas_outside_atoms'] = outside
+        draw_image_atoms = bool(extra)
     args.output.mkdir(parents=True, exist_ok=False)
     provenance = dict(source_file=str(args.input.resolve()),
                       source_sha256=hashlib.sha256(args.input.read_bytes()).hexdigest(),
