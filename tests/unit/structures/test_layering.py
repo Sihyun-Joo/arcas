@@ -40,6 +40,8 @@ ALLOWED_FACADE_PAIRS = {
     ("arcas.structures.bulk", "arcas.structures.orientation"),
     # OrientedBulk.build_terminations() → terminations.build_terminations()
     ("arcas.structures.oriented_bulk", "arcas.structures.terminations"),
+    # SlabUnit.build_flake()       →  flake_builder.build_flake()
+    ("arcas.structures.flake_builder", "arcas.structures.slab_unit"),
 }
 
 
@@ -189,6 +191,20 @@ def test_no_true_import_cycle_at_module_level() -> None:
         "arcas.structures.transforms",
         "arcas.structures.orientation",
         "arcas.structures.terminations",
+        "arcas.structures.formula_units",
+        "arcas.structures.inplane_frames",
+        "arcas.structures.slicing",
+        "arcas.structures.flake_shapes",
+        "arcas.structures.flake",
+        "arcas.structures.flake_builder",
+        "arcas.structures.particle_shapes",
+        "arcas.structures.particle",
+        "arcas.structures.particle_builder",
+        "arcas.structures.heterostructure",
+        "arcas.structures.coincidence",
+        "arcas.structures.assembly",
+        "arcas.structures.substitution",
+        "arcas.structures.shape_assessment",
     ],
 )
 def test_each_module_imports_standalone(module: str) -> None:

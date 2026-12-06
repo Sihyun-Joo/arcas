@@ -46,6 +46,11 @@ configs/
 - `equivalence.yaml`: 구조 동등성 판정 tolerance와 면내 정수 변환 탐색 범위
 - `structure_validation.yaml`: SlabUnit의 PBC·정준 좌표계와 천장 여유 상한 (`max_top_gap_fraction`) 등 불변조건
 - `identity.yaml`: 구조 ID 생성 규칙
+- `flake.yaml`: flake 자르기. 주기 slice를 찾는 순수 병진 허용오차, 모양 경계 여유, 결합 판정 배율,
+  화학식 단위 거리 상한, 상자 여유, slice별 중심 맞춤
+- `particle.yaml`: 입자 자르기. 대칭 동등면 허용오차, 원자면 틈 판정, 면 위치를 원자면 틈에 맞출지
+- `assembly.yaml`: add_on 조립. 기본 원자 간 간격, 계면 원자 판정 폭, 면내 image 간격, vacuum,
+  slab_on_slab 변형·면적·추가 회전 한도, 기판 회전 대칭 허용오차
 
 흡착 구조 생성 설정 — `adsorption/`
 

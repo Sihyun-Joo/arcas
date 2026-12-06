@@ -52,6 +52,9 @@ where = ["src"]
   "configs/structures/surface_tagging.yaml",
   "configs/structures/termination.yaml",
   "configs/structures/structure_validation.yaml",
+  "configs/structures/flake.yaml",
+  "configs/structures/particle.yaml",
+  "configs/structures/assembly.yaml",
 ]
 "share/arcas/configs/adsorption" = [
   "configs/adsorption/anomalies.yaml",

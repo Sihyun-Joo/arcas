@@ -11,6 +11,50 @@ from ase import Atoms
 from ase.io import write
 
 
+# --------------------------------------------------------------------------- 원소 치환 공통 도우미
+def composition_of(symbols) -> dict[str, int]:
+    """원소별 개수(plain ``str`` key, 알파벳 순)."""
+
+    unique, counts = np.unique(np.asarray(symbols, dtype=str), return_counts=True)
+    return {str(s): int(c) for s, c in zip(unique, counts, strict=True)}
+
+
+def replace_symbols(
+    atoms: Atoms, symbols, metadata: Mapping[str, Any], update: Mapping[str, Any] | None
+) -> tuple[Atoms, dict]:
+    """원소만 바꾼 ``Atoms``와, ``composition``을 다시 계산한 metadata(``with_symbols`` 공통 도우미).
+
+    입력값
+    ------
+    atoms
+        원래 원자(복사해서 쓴다).
+    symbols
+        원자 순서대로 새 원소 기호.
+    metadata, update
+        원래 metadata와 그 위에 덮어쓸 항목(``None`` 가능).
+
+    반환값
+    ------
+    ``(새 Atoms, 새 metadata dict)``. 위치·원자 배열·cell은 그대로다. metadata에 ``composition``이 있으면
+    다시 계산한다.
+
+    오류
+    ----
+    ``symbols`` 길이가 원자 수와 다르면 ``ValueError``.
+    """
+
+    symbols = [str(s) for s in symbols]
+    if len(symbols) != len(atoms):
+        raise ValueError("symbols must have one entry per atom")
+    new = atoms.copy()
+    new.set_chemical_symbols(symbols)
+    merged = dict(metadata)
+    merged.update(update or {})
+    if "composition" in merged:
+        merged["composition"] = composition_of(symbols)
+    return new, merged
+
+
 class AtomicStructure:
     """ASE ``Atoms``를 안전하게 감싸는 ARCAS 원자구조 기본 클래스.
 

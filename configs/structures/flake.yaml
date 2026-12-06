@@ -1,0 +1,32 @@
+schema_version: 1
+
+flake:
+  # SlabUnit 안의 순수 병진(centering 포함)을 찾는 길이 허용오차 (Angstrom).
+  # 두께 단위인 "주기 slice"를 정한다. 유사 대칭 구조에서 가짜 병진을 잡지 않도록 작게 둔다.
+  translation_symprec_A: 0.01
+
+  # 모양 경계 여유 = 이 값 × 가장 가까운 기준 원자 사이 거리.
+  # 격자 찌그러짐 때문에 경계 위 원자가 빠지는 것을 막는다. 0.5 미만이어야 다음 껍질이 들어오지 않는다.
+  boundary_tolerance_fraction: 0.25
+
+  # ASE natural cutoff 배율. 배위수와 vdW 층 연결 판정에 쓴다.
+  bond_scale: 1.2
+
+  # 화학식 단위 묶음에서 기준 원자-구성 원자 거리 상한 (Angstrom). 넘으면 오류.
+  max_unit_radius_A: 4.0
+
+  # 자유 flake 상자에서 원자 범위 바깥에 둘 전체 여유 (Angstrom)
+  box_vacuum_A: 15.0
+
+  # 모양 지표의 가장자리 판정: 같은 slice 단위 중심 사이 거리 < 이 값 × 최근접 거리면 이웃
+  edge_neighbor_factor: 1.2
+
+  # flake 원자 배치의 회전 대칭(atomic_rotational_order) 판정 허용오차 (Angstrom)
+  symmetry_tolerance_A: 0.3
+
+  # 여러 slice의 모양 중심 규칙(build_flake 기본값)
+  #   translate:   slice k = slice 0을 주기 병진 k·t만큼 옮긴 모양. slice끼리 합동(slice마다 조성·개수 같음),
+  #                옆면이 항상 격자면이다. 모양 중심이 slice마다 옆으로 밀려 축이 비스듬히 기운다
+  #   common_axis: 모든 slice를 같은 축 중심으로 자른다. 면 법선이 대칭축이면 flake 전체가 축 대칭을 갖지만,
+  #                t의 면내 성분이 크면(o-HfO2(111) 4.1 A) 위 slice가 작아진다(경고)
+  slice_alignment: translate

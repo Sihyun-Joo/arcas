@@ -150,8 +150,22 @@ class SlabUnit(AtomicStructure):
         )
 
 
+    def build_flake(self, shape: "FlakeShape", **options: Any) -> "Flake":
+        """이 SlabUnit에서 유한 크기 flake를 자른다.
+
+        :func:`arcas.structures.flake_builder.build_flake`에 인자를 그대로 넘기는 편의 메서드다.
+        ``shape``는 :mod:`arcas.structures.flake_shapes`의 모양 객체, ``options``는 두께·조성·뒤집기 등이다.
+        """
+
+        from arcas.structures.flake_builder import build_flake
+
+        return build_flake(self, shape, **options)
+
+
 
 if TYPE_CHECKING:
+    from arcas.structures.flake import Flake
+    from arcas.structures.flake_shapes import FlakeShape
     from arcas.structures.slab import Slab, SlabPurpose
     from arcas.structures.structure_config import (
         SlabBuildConfig,

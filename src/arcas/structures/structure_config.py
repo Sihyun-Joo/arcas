@@ -619,3 +619,239 @@ class StructureConfig:
             return value
 
         return plain(self)
+
+
+# --------------------------------------------------------------------------- flake·particle·assembly
+# 아래 세 설정은 ``StructureConfig`` 묶음에 넣지 않는다. 묶음에 넣으면 기존 provenance snapshot
+# (``StructureConfig.from_dict``)이 새 section을 요구해 과거 기록을 읽지 못하게 된다.
+# 각 builder가 필요할 때 ``from_yaml()``로 따로 읽는다.
+
+SLICE_ALIGNMENTS = ("translate", "common_axis")
+
+
+def _config_values(path: str | Path | None, relative: str, section: str) -> tuple[Mapping[str, Any], Path]:
+    from arcas.config import default_config_path
+
+    source = default_config_path(relative) if path is None else Path(path)
+    return _section(source, section), source
+
+
+def _numbers(values: Mapping[str, Any], keys: tuple[str, ...], source: Path) -> dict[str, float]:
+    missing = [key for key in keys if key not in values]
+    if missing:
+        raise ValueError(f"Missing config keys {missing}: {source}")
+    try:
+        return {key: float(values[key]) for key in keys}
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"config values {list(keys)} must be numbers: {source}") from exc
+
+
+def _require_positive(config: Any, names: tuple[str, ...]) -> None:
+    for name in names:
+        if getattr(config, name) <= 0.0:
+            raise ValueError(f"{name} must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class FlakeConfig:
+    """SlabUnit에서 유한 크기 flake를 자를 때 쓰는 허용오차와 기본값.
+
+    입력값
+    ------
+    translation_symprec_A
+        SlabUnit 안의 순수 병진(centering 포함)을 찾는 길이 허용오차(Å). 두께 단위인 주기 slice를 정한다.
+        유사 대칭 구조에서 가짜 병진을 잡지 않도록 bulk 공간군 판정보다 작게 둔다.
+    boundary_tolerance_fraction
+        모양 경계 여유 = 이 값 × 기준 원소 최근접 거리. 격자 찌그러짐 때문에 경계 위 원자가 빠지는 것을 막는다.
+    bond_scale
+        ASE natural cutoff 배율. 배위수·vdW 층 연결 판정에 쓴다.
+    max_unit_radius_A
+        화학식 단위 묶음에서 단위 중심-구성 원자 거리 상한(Å). 넘으면 묶음이 물리적이지 않아 오류를 낸다.
+    box_vacuum_A
+        자유 flake 상자에서 원자 범위 바깥에 둘 전체 여유(Å).
+    edge_neighbor_factor
+        모양 지표의 가장자리 판정: 같은 slice 단위 중심 사이 거리 < 이 값 × 최근접 거리면 이웃.
+    symmetry_tolerance_A
+        flake 원자 배치의 회전 대칭(``atomic_rotational_order``) 판정 허용오차(Å).
+    slice_alignment
+        여러 slice의 모양 중심 규칙(``build_flake``의 기본값). ``"translate"``(YAML 기본): slice k는
+        slice 0을 주기 병진 k·t만큼 옮긴 것과 같은 모양(slice끼리 합동, 축은 비스듬히 기운다).
+        ``"common_axis"``: 모든 slice가 같은 축을 중심으로 잘린다(축 둘레 대칭 유지, slice마다 개수는
+        다를 수 있음).
+    """
+
+    translation_symprec_A: float
+    boundary_tolerance_fraction: float
+    bond_scale: float
+    max_unit_radius_A: float
+    box_vacuum_A: float
+    edge_neighbor_factor: float
+    symmetry_tolerance_A: float
+    slice_alignment: str
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "FlakeConfig":
+        """``configs/structures/flake.yaml``의 ``flake`` 항목을 읽는다."""
+
+        values, source = _config_values(path, "structures/flake.yaml", "flake")
+        numbers = _numbers(
+            values,
+            (
+                "translation_symprec_A",
+                "boundary_tolerance_fraction",
+                "bond_scale",
+                "max_unit_radius_A",
+                "box_vacuum_A",
+                "edge_neighbor_factor",
+                "symmetry_tolerance_A",
+            ),
+            source,
+        )
+        if "slice_alignment" not in values:
+            raise ValueError(f"Missing config keys ['slice_alignment']: {source}")
+        return cls(**numbers, slice_alignment=str(values["slice_alignment"]))
+
+    def __post_init__(self) -> None:
+        _require_positive(
+            self,
+            (
+                "translation_symprec_A",
+                "bond_scale",
+                "max_unit_radius_A",
+                "box_vacuum_A",
+                "edge_neighbor_factor",
+                "symmetry_tolerance_A",
+            ),
+        )
+        if not 0.0 <= self.boundary_tolerance_fraction < 0.5:
+            raise ValueError("boundary_tolerance_fraction must be in [0, 0.5)")
+        if self.slice_alignment not in SLICE_ALIGNMENTS:
+            raise ValueError(f"slice_alignment must be one of {SLICE_ALIGNMENTS}")
+
+
+@dataclass(frozen=True, slots=True)
+class ParticleConfig:
+    """Bulk에서 입자(구, 다면체, Wulff)를 자를 때 쓰는 설정.
+
+    대칭 동등면을 펼칠 때의 공간군 허용오차는 ARCAS 공통 :class:`BulkConfig`를 쓴다.
+
+    입력값
+    ------
+    plane_gap_tolerance_A
+        면 위치를 원자면 사이 틈 가운데로 옮길 때 "틈"으로 인정하는 최소 간격(Å).
+    facet_tolerance_A
+        면 원자 판정: 그 면 법선 방향으로 가장 바깥 원자에서 이 거리(Å) 안의 원자를 그 면 위 원자로 센다.
+        기본 접촉면(가장 넓은 면) 선택에 쓴다.
+    reach_margin_A
+        자를 점을 만들 때 외접 반지름 바깥으로 더 둘 여유(Å). 면 위치 맞춤으로 면이 바깥으로 밀려도 원자가
+        빠지지 않게 한다.
+    bond_scale, max_unit_radius_A, box_vacuum_A
+        :class:`FlakeConfig`와 같은 뜻.
+    snap_planes
+        ``True``면 각 면을 가장 가까운 원자면 틈 가운데로 옮겨 완전한 원자면으로 끝나게 한다.
+    """
+
+    plane_gap_tolerance_A: float
+    facet_tolerance_A: float
+    reach_margin_A: float
+    bond_scale: float
+    max_unit_radius_A: float
+    box_vacuum_A: float
+    snap_planes: bool
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "ParticleConfig":
+        """``configs/structures/particle.yaml``의 ``particle`` 항목을 읽는다."""
+
+        values, source = _config_values(path, "structures/particle.yaml", "particle")
+        numbers = _numbers(
+            values,
+            (
+                "plane_gap_tolerance_A",
+                "facet_tolerance_A",
+                "reach_margin_A",
+                "bond_scale",
+                "max_unit_radius_A",
+                "box_vacuum_A",
+            ),
+            source,
+        )
+        if "snap_planes" not in values:
+            raise ValueError(f"Missing config keys ['snap_planes']: {source}")
+        if not isinstance(values["snap_planes"], bool):  # bool("false") == True 같은 실수를 막는다
+            raise ValueError(f"config value snap_planes must be true or false: {source}")
+        return cls(**numbers, snap_planes=values["snap_planes"])
+
+    def __post_init__(self) -> None:
+        _require_positive(
+            self,
+            ("plane_gap_tolerance_A", "facet_tolerance_A", "bond_scale", "max_unit_radius_A", "box_vacuum_A"),
+        )
+        if self.reach_margin_A < 0.0:
+            raise ValueError("reach_margin_A must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyConfig:
+    """flake·입자·slab을 slab 위에 올릴 때 쓰는 기본값과 허용오차.
+
+    입력값
+    ------
+    default_gap_A
+        ``Placement``에 높이나 간격을 주지 않았을 때 쓰는 최소 원자 간 거리(Å).
+    interface_tolerance_A
+        "계면 원자" = 아랫면(기판은 윗면) 끝 z에서 이 거리(Å) 안의 원자. 기준점 선택과 평균면 높이에 쓴다.
+    image_gap_A
+        올린 유한 구조와 그 면내 주기 image 사이 최소 간격(Å). 모든 회전각에서 보장한다.
+    vacuum_A
+        조립 결과 cell의 z 방향 전체 vacuum(Å).
+    max_strain
+        slab_on_slab에서 허용하는 최대 주변형(무차원, 0.03 = 3%).
+    max_area_A2
+        slab_on_slab supercell 탐색의 최대 면적(Å²).
+    max_rotation_deg
+        slab_on_slab에서 격자 맞춤 변형이 추가로 만드는 회전의 허용 상한(°).
+    symmetry_tolerance_A
+        기판 회전 대칭 판정과 flake 후보 중복 판정의 원자 위치 허용오차(Å).
+    """
+
+    default_gap_A: float
+    interface_tolerance_A: float
+    image_gap_A: float
+    vacuum_A: float
+    max_strain: float
+    max_area_A2: float
+    max_rotation_deg: float
+    symmetry_tolerance_A: float
+
+    @classmethod
+    def from_yaml(cls, path: str | Path | None = None) -> "AssemblyConfig":
+        """``configs/structures/assembly.yaml``의 ``assembly`` 항목을 읽는다."""
+
+        values, source = _config_values(path, "structures/assembly.yaml", "assembly")
+        keys = (
+            "default_gap_A",
+            "interface_tolerance_A",
+            "image_gap_A",
+            "vacuum_A",
+            "max_strain",
+            "max_area_A2",
+            "max_rotation_deg",
+            "symmetry_tolerance_A",
+        )
+        return cls(**_numbers(values, keys, source))
+
+    def __post_init__(self) -> None:
+        _require_positive(
+            self,
+            (
+                "default_gap_A",
+                "interface_tolerance_A",
+                "vacuum_A",
+                "max_strain",
+                "max_area_A2",
+                "symmetry_tolerance_A",
+            ),
+        )
+        if self.image_gap_A < 0.0 or self.max_rotation_deg < 0.0:
+            raise ValueError("image_gap_A and max_rotation_deg must be non-negative")

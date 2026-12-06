@@ -1,0 +1,22 @@
+schema_version: 1
+
+assembly:
+  # Placement에 높이·간격을 주지 않았을 때의 최소 원자 간 거리 (Angstrom)
+  default_gap_A: 2.5
+
+  # 계면 원자 = 아랫면(기판은 윗면) 끝 z에서 이 거리 안의 원자 (Angstrom)
+  interface_tolerance_A: 0.5
+
+  # 올린 구조와 면내 주기 image 사이 최소 간격 (Angstrom). 모든 회전각에서 보장한다
+  image_gap_A: 10.0
+
+  # 조립 결과 cell의 z 방향 전체 vacuum (Angstrom)
+  vacuum_A: 15.0
+
+  # slab_on_slab: 최대 주변형(0.03 = 3%), 최대 supercell 면적 (Angstrom^2), 추가 회전 상한 (degree)
+  max_strain: 0.03
+  max_area_A2: 400.0
+  max_rotation_deg: 1.0
+
+  # 기판 회전 대칭 판정의 위치 허용오차 (Angstrom)
+  symmetry_tolerance_A: 0.3
