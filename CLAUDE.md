@@ -276,7 +276,7 @@ hull reference가 PBE DFT이므로 energy-above-hull에는 `mpa`를 써야 눈�
 | 문서 | 상태 |
 |---|---|
 | `docs/AI_HANDOFF_AND_DESIGN_REVIEW.md` | §1–17은 2026-08-06 중심의 역사적 스냅샷이다. §18의 electrocatalysis 내용은 2026-08-18 현재 계약이다. 어느 경우든 코드·YAML·통과하는 테스트와 충돌하면 이 셋이 우선한다 |
-| `docs/PROJECT_GUIDE.md` §5 목표 디렉터리 계층 | **목표안과 현황이 섞여 있다.** `LICENSE`·`CHANGELOG.md`·`CITATION.cff`·`AGENTS.md`·`.github/`·`configs/validation/`은 아직 없다. 여기 나온다고 있는 줄 알면 안 된다 |
+| `docs/PROJECT_GUIDE.md` §5 목표 디렉터리 계층 | **목표안과 현황이 섞여 있다.** `CHANGELOG.md`·`CITATION.cff`·`AGENTS.md`·`.github/`·`configs/validation/`은 아직 없다. 여기 나온다고 있는 줄 알면 안 된다 |
 
 ---
 

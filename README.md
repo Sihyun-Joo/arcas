@@ -37,3 +37,8 @@ Site 탐색과 배치의 tolerance, 충돌 간격, solver 및 잔여 vacuum 규�
 범용 원자 보존 IS/FS의 fixed-cell NEB, checkpoint 재개, band trajectory와 PNG/SVG 출력은
 [`docs/architecture/NEB.md`](docs/architecture/NEB.md)를 참고하십시오. 계산에는 NEB 전용 YAML,
 분석·그림에는 `configs/properties/reaction_path.yaml`을 사용합니다.
+
+## 라이선스
+
+ARCAS는 [MIT License](LICENSE)로 배포합니다. 다른 프로젝트에서 가져온 자료와 그 라이선스는
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)에 있습니다.

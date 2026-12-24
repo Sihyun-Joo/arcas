@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
+# license를 SPDX 이름으로 적는 형식(PEP 639)은 setuptools 77부터 지원한다.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +8,8 @@ name = "arcas"
 version = "0.1.0"
 description = "Atomic Research for Catalysis and Surface"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
   "ase>=3.23",
   "numpy>=1.26",
