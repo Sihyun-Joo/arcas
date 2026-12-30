@@ -1,0 +1,10 @@
+schema_version: 2
+reaction_path:
+  # The stored energy is not rounded and this value is used only for peak equality
+  # determination.
+  peak_energy_tolerance_eV: 1.0e-6
+# The workflow determines only whether to save a plot and its format; the plot style is defined
+# in configs/plots/reaction_path.yaml.
+plot:
+  enabled: true
+  formats: [png, pdf, svg]

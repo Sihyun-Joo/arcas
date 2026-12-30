@@ -1,0 +1,15 @@
+surface_tagging:
+  # Same as the Cartesian top-height rule in the existing adsorption database.
+  strategy: top_height
+  surface_height_A: 2.5
+
+  # Adsorption and gamma independently set the top/bottom.
+  purposes:
+    adsorption:
+      enabled: true
+      tag_top: true
+      tag_bottom: false
+    gamma:
+      enabled: true
+      tag_top: true
+      tag_bottom: false

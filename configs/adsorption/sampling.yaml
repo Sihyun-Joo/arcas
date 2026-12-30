@@ -1,0 +1,30 @@
+schema_version: 1
+
+sampling:
+  # Number of sites requested in random_delaunay mode. Heuristic mode does not apply as it uses
+  # all previously found sites like legacy.
+  num_random_sites: 100
+
+  # Specifies how many different rotations to generate at the same site.
+  num_augmentations_per_site: 1
+
+  # SOAP configuration duplicate removal setting. Descriptors are built with the atom closest to
+  # the adsorbate on the surface as the center, and configurations are considered duplicates if
+  # the cosine distance is less than or equal to this value.
+  soap_cosine_distance_threshold: 1.0e-3
+  soap_cutoff_A: 4.0
+  soap_radial_basis_size: 6
+  soap_max_angular_degree: 3
+
+  # Policy for expanding candidate list based on legacy approach, considering the fraction of
+  # random candidates discarded due to SOAP duplication.
+  soap_random_pool_factor: 3
+  soap_max_random_pool_tries: 4
+
+  # A pure numerical criterion to determine whether the SOAP vector norm is effectively zero.
+  soap_vector_norm_epsilon: 1.0e-12
+
+  # When the number of unique candidates is fewer than the target, fill the count with new
+  # random candidates as in legacy. This path is recorded in each SamplingResult with
+  # soap_fallback_without_dedup=true.
+  soap_allow_count_fallback: true

@@ -1,0 +1,137 @@
+[build-system]
+# The SPDX license name format (PEP 639) is supported starting from setuptools 77.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arcas-sim"
+version = "0.1.0"
+description = "Atomistic simulations in catalysis and surface science"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+dependencies = [
+  "ase>=3.23",
+  "numpy>=1.26",
+  "pymatgen>=2025.6",
+  "pyarrow>=16",
+  "PyYAML>=6.0",
+  "scipy>=1.13",
+]
+
+[project.urls]
+Repository = "https://github.com/Sihyun-Joo/arcas"
+Examples = "https://github.com/Sihyun-Joo/arcas/tree/main/examples"
+Issues = "https://github.com/Sihyun-Joo/arcas/issues"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "ruff==0.17.3", "ase==3.27.0"]
+notebooks = ["pandas>=2", "jupyterlab>=4", "ipykernel>=6", "nbclient>=0.10", "nbformat>=5.10"]
+# Fixes a combination to prevent an excessively low transitive numba selection in sparse 0.19,
+# ensuring installability with Python 3.12.
+soap = ["dscribe>=2.1,<3", "numba>=0.60"]
+validation = ["matplotlib>=3.8"]
+# Package specific to arcas.plots; not required in environments that only perform structure
+# generation and property calculations. scikit-image is used only for charge isosurface plots
+# (plots.charge.plot_charge_isosurface).
+plots = ["matplotlib>=3.8", "scikit-image>=0.22"]
+gpu = [
+  "torch>=2.5",
+  "sevenn>=0.12,<0.13",
+  "torch-dftd>=0.5.3,<0.6",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Package the optional WebGL renderer as data so it can run in a separate Python environment.
+[tool.setuptools.package-data]
+"arcas.plots" = ["webgl_kit/*.py", "webgl_kit/*.txt"]
+
+[tool.setuptools.data-files]
+"share/arcas/configs/structures" = [
+  "configs/structures/bulk.yaml",
+  "configs/structures/identity.yaml",
+  "configs/structures/orientation.yaml",
+  "configs/structures/equivalence.yaml",
+  "configs/structures/slab.yaml",
+  "configs/structures/surface_tagging.yaml",
+  "configs/structures/termination.yaml",
+  "configs/structures/structure_validation.yaml",
+  "configs/structures/flake.yaml",
+  "configs/structures/particle.yaml",
+  "configs/structures/assembly.yaml",
+]
+"share/arcas/configs/adsorption" = [
+  "configs/adsorption/anomalies.yaml",
+  "configs/adsorption/placement.yaml",
+  "configs/adsorption/sampling.yaml",
+  "configs/adsorption/sites.yaml",
+  "configs/adsorption/adsorption_validation.yaml",
+]
+"share/arcas/configs/methods" = [
+  "configs/methods/calculation_methods.yaml",
+]
+"share/arcas/configs/calculations" = [
+  "configs/calculations/execution.yaml",
+  "configs/calculations/neb.yaml",
+]
+"share/arcas/configs/calculations/vasp" = [
+  "configs/calculations/vasp/oc20_rpbe_d3_static.yaml",
+  "configs/calculations/vasp/mptrj_pbe_ispin1_static.yaml",
+  "configs/calculations/vasp/mptrj_pbe_ispin2_static.yaml",
+  "configs/calculations/vasp/oc20_rpbe_d3_neb.yaml",
+  "configs/calculations/vasp/band.yaml",
+]
+"share/arcas/configs/workflows" = [
+  "configs/workflows/neb.yaml",
+]
+"share/arcas/configs/properties" = [
+  "configs/properties/electrocatalysis.yaml",
+  "configs/properties/reaction_path.yaml",
+  "configs/properties/gamma_wulff.yaml",
+  "configs/properties/electronic_structure.yaml",
+]
+"share/arcas/configs/plots" = [
+  "configs/plots/sheet.yaml",
+  "configs/plots/electrocatalysis.yaml",
+  "configs/plots/reaction_path.yaml",
+  "configs/plots/render.yaml",
+  "configs/plots/electronic_structure.yaml",
+  "configs/plots/charge.yaml",
+  "configs/plots/wulff.yaml",
+]
+"share/arcas/assets/lookups" = [
+  "assets/lookups/adsorbate_reference_energies.yaml",
+  "assets/lookups/execution_batch_profiles.yaml",
+]
+"share/arcas/assets/databases/adsorbates" = [
+  "assets/databases/adsorbates/adsorbates.pkl",
+]
+"share/arcas/resources" = [
+  "resources/artifacts.yaml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --import-mode=importlib"
+
+# Apply the same lint and formatting settings locally and in CI.
+[tool.ruff]
+target-version = "py311"
+# Keep the original formatting of the bundled renderer. See webgl_kit/SOURCE_SHA256.txt for its
+# provenance.
+force-exclude = true
+extend-exclude = [
+  "build",
+  "dist",
+  "src/arcas/plots/webgl_kit/camera.py",
+  "src/arcas/plots/webgl_kit/native_scene.py",
+  "src/arcas/plots/webgl_kit/native_app.py",
+  "src/arcas/plots/webgl_kit/capture_family_review.py",
+  "src/arcas/plots/webgl_kit/export_structure.py",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

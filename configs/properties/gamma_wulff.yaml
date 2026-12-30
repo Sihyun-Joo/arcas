@@ -1,0 +1,85 @@
+schema_version: 1
+
+gamma:
+  # gamma = (E_slab - N_slab * E_bulk_per_atom) / (n_surfaces * area)
+  #
+  # ARCAS stores gamma in units of J/m^2 consistently, so no unit is appended to the column name
+  # (`gamma`). eV/A^2 appears only temporarily as an intermediate result in the equation and is
+  # immediately converted to J/m^2 before storage.
+  surfaces_per_slab: 2
+
+  # 1 eV / 1 A² = 1.602176634e-19 J / 1e-20 m² = 16.02176634 J/m² (exact value) due to the 2019
+  # SI redefinition, where the elementary charge is now defined exactly, resulting in zero
+  # measurement uncertainty.
+  #
+  # Note: Do not use `ase.units`. ASE uses CODATA 2014 values instead.
+  #       Becomes 16.021766208, differing starting from the 8th digit.
+  eV_A2_to_J_m2: 16.02176634
+
+wulff:
+  # Legacy set of Miller index-2 candidate facets, similar to gamma_all.
+  max_miller_index: 2
+  miller_equivalence_tolerance: 1.0e-8
+
+  # The training set Miller indexing uses the default tolerance of 0.01 from
+  # Lattice.get_recp_symmetry_operation(), thereby restoring the reciprocal-lattice orbit with
+  # the same tolerance. Using pymatgen's WulffShape default value of 1e-5 may fail to restore
+  # directions omitted during indexing.
+  reciprocal_symmetry_symprec: 0.01
+
+  # The termination with the smallest γ represents the same Miller index, and negative γ values
+  # are retained as representatives. There is no minimum γ threshold for filtering
+  # representatives. If γ < 0, the individual value is not removed; instead, the bulk Wulff
+  # construction is not performed (fail_reason=negative_gamma). Refer to the docstring of the
+  # arcas.properties.wulff module for details.
+  #
+  # The values below are not physical threshold values but numerical decision criteria.
+  #
+  # The values stored in gamma / gah_termination / gah_miller / gamma_above_hull are saved
+  # exactly as-is without applying tolerance. Tolerance is only applied when making a judgment.
+  # This ensures that subsequent changes to the reference can reevaluate the judgment without
+  # recomputing the original values.
+  #
+  #   tie_tolerance_J_m2: Equality termination determination (is_best_termination, provenance
+  #   list) on_wulff_tolerance_J_m2: Checks if the surface lies on the Wulff construction
+  #   (is_surface_on_wulff) remaining: Post-check for normality of WulffShape geometry
+  #
+  # 1.0e-4 is the same value used in the legacy DB_v5. Empirical basis:
+  #   The maximum value of |gamma - gamma_min| for rows where is_best_termination=True is
+  #   9.98e-5.
+  #     Legacy already uses a tolerance of 1e-4.
+  #   The 0 ~ 1e-4 range of gamma_above_hull accounts for 7.4% due to floating-point noise in
+  #   convex hull calculations.
+  #     When judged with a threshold of 1e-4, the discrepancy between legacy is_surface_on_wulff
+  #     and the current method is minimized to 0.09%.
+  tie_tolerance_J_m2: 1.0e-4
+  on_wulff_tolerance_J_m2: 1.0e-4
+  stable_area_fraction_tolerance: 1.0e-12
+  area_fraction_sum_min: 0.999
+  area_fraction_sum_max: 1.001
+
+  # Policy to convert the R-trigonal conventional hexagonal cell to a primitive basis.
+  r_trigonal_spacegroups: [146, 148, 155, 160, 161, 166, 167]
+  rhombohedral_length_tolerance_A: 1.0e-4
+  conventional_to_primitive_matrix:
+    - [-0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
+    - [0.6666666666666666, 0.3333333333333333, 0.3333333333333333]
+    - [-0.3333333333333333, -0.6666666666666666, 0.3333333333333333]
+
+# Threshold value for judging bulk stability (energy above hull).
+#
+# The hull reference uses PBE(+U) DFT from LeMat-Bulk, so the evaluated structure must be
+# calculated using the PBE-trained SevenNet mpa modal (= ARCAS `mpa` method). Using the
+# RPBE-trained oc20 modal causes a misalignment between the hull and the reference.
+#
+# Experimental (LeMat bulk 250 samples, 2026-08-06): The standard deviation of E_mpa/atom −
+# E_DFT/atom is 0.0106 eV/atom, so the threshold value below should be sufficiently larger than
+# this to ensure meaningful discrimination.
+stability:
+  # A configuration is considered stable if e_above_hull is below this value (eV/atom). This is
+  # a numerical tolerance and physically corresponds to a structure exactly on the hull.
+  stable_threshold_eV_atom: 1.0e-6
+
+  # This value or lower is considered metastable (eV/atom). A value of 0.1 eV/atom is typically
+  # used in literature as the baseline.
+  metastable_threshold_eV_atom: 0.1

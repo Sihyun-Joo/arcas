@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+
+# Keep large binary assets out of Git. See resources/artifacts.yaml for paths and checksums.
+*.db
+*.parquet
+*.h5
+*.hdf5
+*.pth
+*.pkl
+
+# Include only the small adsorbate library distributed with ARCAS. Ignore all other pickle
+# files.
+!assets/databases/adsorbates/adsorbates.pkl
+# Keep external hull reference data out of the repository.
+assets/databases/bulk/hull_reference_lemat
+
+.ipynb_checkpoints/
+/plots/
+/examples/plots/
+
+.venv/

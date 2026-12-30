@@ -1,0 +1,22 @@
+schema_version: 1
+
+bulk:
+  # Tolerance for Cartesian length determination in space-group classification using spglib or
+  # pymatgen (in Angstrom).
+  symprec_A: 0.1
+
+  # Grid tolerance (degree) for space-group determination using spglib/pymatgen. Explicitly used
+  # across all ARCAS symmetry paths, deviating from pymatgen's default value.
+  angle_tolerance_deg: 0.1
+
+  # These two values use different settings from termination height merging and surface height
+  # reference.
+
+  # When testing an algorithm in memory, a bulk_id is not required, but it is mandatory when
+  # performing permanent storage or surface_id generation.
+  allow_missing_bulk_id_in_memory: true
+  require_bulk_id_on_persist: true
+
+  # The bulk must have a 3D periodic structure, and it does not automatically correct incorrect
+  # PBC.
+  invalid_pbc: raise

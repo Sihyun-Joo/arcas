@@ -1,0 +1,210 @@
+schema_version: 1
+
+# All initial values in this table were collected or curated based on the following GPU; the RTX
+# 6000 Ada has a specified VRAM of 48 GB. The existing calibration JSON records a total of
+# 50,962 MB as reported by the execution environment, so both values are retained.
+hardware:
+  gpu_profile_id: rtx_6000_ada_48gb
+  gpu_name: NVIDIA RTX 6000 Ada Generation
+  nominal_vram_GB: 48
+  legacy_calibration_reported_total_MB: 50962
+
+  model_artifact_id: sevennet_omni
+  modal: oc20
+  flash_tp_enabled: true
+
+# C10 crystal: Does not silently substitute values from other GPUs, computation methods, or
+# jobs. The executor must automatically select only the profile that satisfies all the following
+# conditions.
+selection_policy:
+  require_exact_match:
+    - gpu_profile_id
+    - model_artifact_id
+    - modal
+    - flash_tp_enabled
+    - method_id
+    - task
+  # The relaxation profile must match exactly including MPS usage; null represents "unknown" and
+  # is not a substitute for true/false, so it does not match automatically.
+  conditional_exact_match:
+    relaxation:
+      - mps_enabled
+  allow_implicit_fallback: false
+
+# validation_status explanation
+# - production_validated: values actually used in previous production calculations
+# calibrated_with_extrapolated_tail: based on experimental data but the last large atomic number
+# interval uses extrapolation
+# - initial_unvalidated: Initial value set to design value, to be revised after OOM validation
+# legacy_used_not_separately_calibrated: used in legacy execution but not separately calibrated
+# for that method
+#   Calibration records could not find missing values
+profiles:
+  # Energy-only inference. Each value is the number of structures per model call (batch_size).
+  - profile_id: rtx6000ada_rpbe_single_point_without_forces_v1
+    method_id: oc20
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: production_validated
+    provenance: legacy gamma production Job 583
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  # Separate calibration for energy-only paths including D3 is not yet implemented. The value is
+  # applied uniformly across both external batch of SevenNet forward and torch-dftd. Starting
+  # with the same conservative value but distinguishing states to provide an accurate method
+  # profile.
+  - profile_id: rtx6000ada_rpbe_d3_single_point_without_forces_v1
+    method_id: oc20-d3
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: initial_unvalidated
+    provenance: inherited initial value from rpbe energy-only production profile
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  # C2=B crystal: prioritize legacy rolling-batch design values. Since this has not been
+  # empirically validated, if an OOM occurs, reduce the value for that section and re-record it.
+  # value refers to the number of structures processed simultaneously in a single force forward
+  # (active_batch_size).
+  - profile_id: rtx6000ada_rpbe_single_point_with_forces_v1
+    method_id: oc20
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: legacy PLAN_BATCH_RELAXER initial rolling-batch proposal
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  # Special zero for HEC energy-force (SevenNet-0, single-modal) — initial values for 216-atom
+  # HEC bulk. Inherits the natoms bucket directly from the oc20 force path (216 atoms
+  # corresponds to the last bucket = 4), and is updated after experimental validation.
+  # "Single-modal model" is a fixed designation (determined in HEC plan item 14-④).
+  - profile_id: rtx6000ada_zero_single_point_with_forces_v1
+    method_id: zero
+    model_artifact_id: sevennet_zero
+    modal: null
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: Initialize SevenNet-0 from the OC20 force buckets (2026-08-18)
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  - profile_id: rtx6000ada_rpbe_d3_single_point_with_forces_v1
+    method_id: oc20-d3
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: legacy PLAN_BATCH_RELAXER initial rolling-batch proposal
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  # The relaxation value is not the model batch size but the number of independent ASE workers
+  # running simultaneously on a single GPU. It should not be interpreted as the same as the
+  # batch_size in single-point calculations.
+  - profile_id: rtx6000ada_rpbe_relaxation_mps_v1
+    method_id: oc20
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: true
+    validation_status: calibrated_with_extrapolated_tail
+    provenance: RTX_6000_Ada calibration; greater-than-200 tail is extrapolated
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 12}
+      - {max_natoms_inclusive: null, value: 8}
+
+  - profile_id: rtx6000ada_rpbe_relaxation_no_mps_v1
+    method_id: oc20
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: false
+    validation_status: calibrated_with_extrapolated_tail
+    provenance: RTX_6000_Ada calibration; greater-than-200 tail is extrapolated
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 8}
+      - {max_natoms_inclusive: null, value: 6}
+
+  # Number of processes actually used in the legacy RPBE-D3 relaxation. Note that this does not
+  # include newly measured calibration data specific to D3 conditions, and thus validation
+  # status is separated.
+  - profile_id: rtx6000ada_rpbe_d3_relaxation_v1
+    method_id: oc20-d3
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: null
+    validation_status: legacy_used_not_separately_calibrated
+    provenance: legacy yet_relax_worker_v3 RPBE-D3 process buckets
+    buckets:
+      - {max_natoms_inclusive: 60, value: 16}
+      - {max_natoms_inclusive: 120, value: 12}
+      - {max_natoms_inclusive: 200, value: 8}
+      - {max_natoms_inclusive: 300, value: 6}
+      - {max_natoms_inclusive: null, value: 4}
+
+  # Special PBE (SevenNet mpa modal) for bulk energy-above-hull
+  #
+  # Since the hull reference uses PBE(+U) DFT, we employ an MPA modal trained on PBE; due to the
+  # difference from oc20, a separate profile is required. The task value is initialized as in
+  # rpbe, but since actual OOM validation was not performed in the MPA modal, the state is
+  # marked as initial_unvalidated.
+  - profile_id: rtx6000ada_pbe_single_point_without_forces_v1
+    method_id: mpa
+    modal: mpa
+    task: single_point_without_forces
+    execution_unit: batch_size
+    validation_status: initial_unvalidated
+    provenance: Initialize the MPA modality with RPBE energy-only settings (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 30, value: 64}
+      - {max_natoms_inclusive: 80, value: 16}
+      - {max_natoms_inclusive: 150, value: 8}
+      - {max_natoms_inclusive: 250, value: 4}
+      - {max_natoms_inclusive: null, value: 2}
+
+  - profile_id: rtx6000ada_pbe_single_point_with_forces_v1
+    method_id: mpa
+    modal: mpa
+    task: single_point_with_forces
+    execution_unit: active_batch_size
+    validation_status: initial_unvalidated
+    provenance: Initialize the MPA modality with RPBE force settings (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 59, value: 64}
+      - {max_natoms_inclusive: 119, value: 32}
+      - {max_natoms_inclusive: 199, value: 12}
+      - {max_natoms_inclusive: null, value: 4}
+
+  - profile_id: rtx6000ada_pbe_relaxation_no_mps_v1
+    method_id: mpa
+    modal: mpa
+    task: relaxation
+    execution_unit: workers_per_gpu
+    mps_enabled: false
+    validation_status: initial_unvalidated
+    provenance: Initialize the MPA modality with RPBE relaxation settings without MPS (2026-08-06)
+    buckets:
+      - {max_natoms_inclusive: 100, value: 4}
+      - {max_natoms_inclusive: 200, value: 3}
+      - {max_natoms_inclusive: null, value: 2}

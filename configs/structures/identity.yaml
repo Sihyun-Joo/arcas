@@ -1,0 +1,9 @@
+schema_version: 1
+
+identity:
+  # Number of fractional rounding digits for sorting elements/coordinates to assign atom UIDs
+  atom_order_decimals: 12
+
+  # Minimum width of the numeric part in `...:a000001`. Changing it alters the ID protocol as
+  # well.
+  atom_uid_serial_width: 6

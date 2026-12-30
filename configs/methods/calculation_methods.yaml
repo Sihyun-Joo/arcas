@@ -1,0 +1,69 @@
+schema_version: 1
+
+# Users select only method_id. The values below are read by CalculationMethodRegistry to fix the
+# combination of actual model, modal, dispersion, and reference set.
+calculation_methods:
+  oc20:
+    functional: rpbe
+    model_artifact_id: sevennet_omni
+    modal: oc20
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    adsorbate_reference_set_id: oc20_no_d3_atom_refs_v1
+
+  oc20-d3:
+    functional: rpbe
+    model_artifact_id: sevennet_omni
+    modal: oc20
+
+    # Previous production conditions: torch-dftd D3(BJ), RPBE parameters, 3-body off
+    dispersion: d3
+    d3_damping: bj
+    d3_xc: rpbe
+    d3_three_body: false
+
+    adsorbate_reference_set_id: rpbe_d3bj_rhe_refs_v1
+
+  # For bulk stability (energy above hull) only. Not used for adsorption calculations.
+  #
+  # hull reference (`assets/databases/bulk/hull_reference_lemat/` folder's reference.csv, 5.15
+  # million entries. legacy parquet is also readable) is the PBE(+U) DFT energy from LeMat-Bulk.
+  # To compare on the same energy scale, SevenNet must use the PBE-trained mpa model; using the
+  # RPBE-trained oc20 model causes the hull and energy scale to misalign.
+  #
+  # Experimental (LeMat bulk 250, 2026-08-06):
+  #   E_mpa/atom - E_LeMAT-DFT/atom average +0.0012 eV/atom, standard deviation 0.0106 eV/atom
+  # This scattering sets a lower bound on the uncertainty of EAH.
+  mpa:
+    functional: pbe
+    model_artifact_id: sevennet_omni
+    modal: mpa
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    # Since this method does not use the adsorbate reference energy, it is left blank.
+    adsorbate_reference_set_id: null
+
+  # Use for bulk energy and force validation with the mptrj-pbe-static protocol.
+  #
+  # SevenNet-0(11Jul2024) is a single-modal model trained with MPtrj (uncorrected PBE(+U) DFT)
+  # where modal is absent (null); it is not used for adsorption calculations, hence no reference
+  # set exists.
+  zero:
+    functional: pbe
+    model_artifact_id: sevennet_zero
+    modal: null
+
+    dispersion: null
+    d3_damping: null
+    d3_xc: null
+    d3_three_body: null
+
+    adsorbate_reference_set_id: null

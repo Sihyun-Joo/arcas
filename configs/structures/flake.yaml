@@ -1,0 +1,42 @@
+schema_version: 1
+
+flake:
+  # Length tolerance (in Angstrom) for finding pure translational (including centering)
+  # positions within a slab unit. Defines the thickness in "periodic slices". Set small to avoid
+  # false translations in similarly symmetric structures.
+  translation_symprec_A: 0.01
+
+  # Boundary margin = this value × distance between nearest reference atoms. Prevents atoms from
+  # being lost at the boundary due to lattice distortion. Must be less than 0.5 to prevent the
+  # next layer from being added.
+  boundary_tolerance_fraction: 0.25
+
+  # ASE natural cutoff factor. Used for coordination number and van der Waals layer connection
+  # determination.
+  bond_scale: 1.2
+
+  # Upper limit of reference atom–constituent atom distance in chemical formula unit (Angstrom).
+  # Error if exceeded.
+  max_unit_radius_A: 4.0
+
+  # Total free space (in Angstrom) outside the atomic range in a free flake box
+  box_vacuum_A: 15.0
+
+  # Edge detection of Miller indices: if the distance between centers of the same slice unit <
+  # this value × nearest-neighbor distance, then it is a neighbor
+  edge_neighbor_factor: 1.2
+
+  # Determination of rotational symmetry (atomic_rotational_order) in flake atomic arrangements
+  # with allowed tolerance (angstrom)
+  symmetry_tolerance_A: 0.3
+
+  # Rule for the center of shape of multiple slices (build_flake default)
+  #   slice k = slice 0 shifted by the periodic k·t translation; slices are congruent (same
+  #   composition and number per slice).
+  #                The side faces are always lattice planes. The center of the shape shifts
+  #                laterally with each slice, causing the axis to tilt.
+  #   common_axis: All slices are cut along the same axis center. If the face normal is aligned
+  #   with the symmetry axis, the entire flake exhibits axial symmetry.
+  #                If the in-plane component of t is large (e.g., o-HfO2(111) 4.1 Å), the slice
+  #                becomes smaller (warning)
+  slice_alignment: translate

@@ -1,0 +1,13 @@
+schema_version: 1
+
+adsorption_validation:
+  # Numerical tolerance allowed for rechecking the minimum interatomic distance after collision
+  # calculation (in Angstrom)
+  clearance_tolerance_A: 1.0e-6
+
+  # Numerical tolerance (in Angstrom) to check if an adsorbate and its periodic image overlap
+  periodic_image_tolerance_A: 1.0e-6
+
+  # Check that the provenance-reconstructed coordinates exactly match before storing the
+  # successful structure in the manifest.
+  verify_exact_rebuild_before_persist: true

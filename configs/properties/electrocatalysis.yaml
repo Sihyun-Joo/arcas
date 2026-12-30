@@ -1,0 +1,37 @@
+schema_version: 4
+
+electrocatalysis:
+  # The source reference for the correction value has not been specified yet, so we do not
+  # assign an arbitrary paper title.
+  correction_source: user_provided
+
+  equilibrium_potentials_V:
+    her: 0.0
+    oer_orr: 1.23
+
+  # G_ads = E_ads + G_corr is the adsorbate-specific free energy correction used in the
+  # calculation.
+  free_energy_corrections_eV:
+    solv:
+      H: 0.24
+      O: 0.07
+      OH: -0.15
+      OOH: 0.19
+    nonsolv:
+      H: 0.24
+      O: 0.07
+      OH: 0.35
+      OOH: 0.44
+
+  # Numerical tolerance used only when verifying that the sum of the OER steps equals 4*U_eq.
+  free_energy_sum_tolerance_eV: 1.0e-10
+
+  # Scaling relation used for the volcano plot boundary: ΔG_OOH − ΔG_OH (eV). Values reported to
+  # be nearly constant on oxide and metal surfaces. OER is described by the descriptor ΔG_O −
+  # ΔG_OH, while ORR is described by ΔG_OH.
+  volcano_scaling:
+    ooh_minus_oh_eV: 3.2
+    source: "Man et al., ChemCatChem 3, 1159 (2011)"
+
+# The plot style is not defined in this file (2026-11-21 schema 4). Refer to
+# configs/plots/electrocatalysis.yaml.

@@ -1,0 +1,41 @@
+schema_version: 1
+
+termination:
+  # Rule for determining where to cut ──────────────────────────────────────────────── Registry
+  # name for arcas.structures.termination_strategies
+  #   mid_gap    Cuts midway between the two layers. Adopted 2026-08-08. layer_top  Cuts above
+  #   the atomic layer. Legacy notation used only for legacy comparisons.
+  scan: mid_gap
+
+  # The meaning of tolerance varies depending on the rule, so they are not combined into one.
+  #   layer_top : "Considers heights within a layer as a single layer" (near numerical error
+  #   adsorption)
+  #   mid_gap: "Only considers gaps wider than this" (physical judgment)
+  # The 0.01 for mid_gap was determined empirically—training dataset reproducibility reaches
+  # 94.15%; further tightening does not improve it (the remaining portion corresponds to
+  # structures that cannot form planar cuts).
+  scan_tolerance_A:
+    layer_top: 0.2
+    mid_gap: 0.01
+
+  # Number of decimal places to round before considering different atomic heights. Within the
+  # same physical layer, height differences are measured between 1e-16 ~ 1e-32 Å, so below this
+  # range is not layer separation but noise.
+  height_decimals: 9
+
+  # Termination prefix for surface_id. Legacy t1/t2 means "two selected from our trainset" and
+  # is widely established, so newly introduced terminations use c (center) as a focus; m is
+  # avoided to prevent confusion with Miller indices.
+  surface_id_token: c
+
+  # OrientedBulk atom candidates all receive top-down rankings. Atoms in the rear side within
+  # 0.2 Å of the representative height are merged into the same termination candidate group.
+  # (This applies only to layer_top grouping.)
+  height_tolerance_A: 0.2
+  grouping: greedy_from_top_representative
+
+  # Numerical setting used only for duplicate comparison among generated results and top
+  # endpoint determination.
+  ranking_decimals: 12
+  equivalence_decimals: 10
+  top_endpoint_tolerance_A: 1.0e-8

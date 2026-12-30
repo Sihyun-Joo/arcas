@@ -1,0 +1,12 @@
+schema_version: 1
+
+slab:
+  # The minimum lengths (in Angstrom) that a and b should have for the adsorption slab; gamma
+  # slab does not apply xy repeat, so these values are not used.
+  min_ab_A: 8.0
+
+  # Minimum thickness of the slab atomic region excluding vacuum (in Angstrom)
+  min_thickness_A: 10.0
+
+  # The total vacuum between the slab and its z-direction periodic image (in Angstrom)
+  vacuum_A: 15.0

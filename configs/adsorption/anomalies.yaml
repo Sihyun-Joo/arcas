@@ -1,0 +1,17 @@
+anomalies:
+  # Retain the original binding/dissociation reference criteria from code 1.
+  initial_bond_cutoff_multiplier: 1.25
+  # The original HDF5 label and the reoptimization/OOH reconstruction path use the same value.
+  # Some past campaign manifests version 1.6 are not based on the final DB label.
+  dissociation_break_multiplier: 1.5
+  # Desorption occurs when the sum of distances and shared-bond radii between tag 2 and any of
+  # tags 0/1 reaches or exceeds this value. This is a dimensionless scaling factor using only
+  # the minimum image distance for a/b, with no additional contact margin.
+  desorption_contact_multiplier: 1.5
+  intercalation_depth_A: 0.8
+
+  # The following two values are dedicated to code 4 (surface reconstruction) and are not used
+  # for adsorption/desorption. They check the connectivity difference between the normal cutoff
+  # and 1.5 times the cutoff.
+  surface_reconstruction_cutoff_multiplier: 1.5
+  neighborlist_skin_A: 0.3

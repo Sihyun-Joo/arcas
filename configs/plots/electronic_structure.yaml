@@ -1,0 +1,50 @@
+# Style specifically for DOS, pDOS, and band structure plots. Common values are defined in
+# sheet.yaml.
+schema_version: 1
+
+dos:
+  width: single
+  height_mm: 55.0
+  energy_window_eV: [-6.0, 4.0]   # Range of E − E_F displayed
+  total_color: '#2D2F2F'
+  total_fill_alpha: 0.12          # Fill the total DOS lightly to distinguish it from the projected DOS lines
+  fermi_line_style: '--'          # The E_F reference line is not data and should be distinguished by a dashed line.
+  fermi_line_width: 0.6
+  spin_down_negative: true        # If ISPIN=2, the spin-down component is plotted in the negative direction.
+
+band_structure:
+  width: single
+  height_mm: 70.0
+  energy_window_eV: [-6.0, 4.0]
+  band_color: '#4A557D'
+  spin_down_color: '#D55E00'      # Color preference for spin-down as opposed to spin-up
+  kpath_line_width: 0.4           # High-symmetry point vertical line
+  fermi_line_style: '--'
+  fermi_line_width: 0.6
+  side_dos_width_ratio: 0.35      # Ratio of side DOS panel width to band panel width
+
+# Stacked pDOS: top panel shows Total, lower panels show elemental/atomic group contributions
+# (plots.electronic_structure.plot_dos_stack). Which panel contains which curve is defined by
+# the execution YAML's panels; here we only specify the shape.
+dos_stack:
+  width: single
+  panel_height_mm: 14.0           # Height of one projection panel
+  total_height_ratio: 1.0         # Total panel height / projected panel height
+  energy_window_eV: [-8.0, 6.0]
+  total_color: '#2D2F2F'
+  total_fill_alpha: 0.0           # 0 means only the total is plotted.
+  fermi_line_style: '--'
+  fermi_line_width: 0.5
+  spin_down_negative: true
+  independent_y: true             # Assign a separate y-range for each panel to make smaller partial DOS visible
+  y_margin_fraction: 0.15         # Vertical and horizontal margins within the panel (to ensure the title does not overlap with a curve)
+  show_y_ticks: false
+  y_label: 'DOS (arb. units)'
+  panel_spacing: 0.0              # Horizontal space between panels (constrained layout hspace). 0 means they are touching.
+  title_location: upper_left      # upper_left | upper_right
+  title_margin_fraction: 0.02
+  show_curve_legend: true         # Legend only for panels with more than one curve
+  # Example location (matplotlib name: best, upper center, etc.). Shortens the plot title to
+  # reduce clutter.
+  legend_location: upper center
+  legend_one_row: true            # Apply thermal energy for each curve to achieve a linear configuration.

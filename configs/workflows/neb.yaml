@@ -1,0 +1,7 @@
+# The initial geometry is not counted within the retry count. The default behavior is that of a
+# single original attempt.
+schema_version: 1
+# Number of times to redesign both IS and FS dependent on IS.
+is_fs_retries: 0
+# Number of times the FS is reconstructed after the initial FS in each IS.
+fs_retries: 0

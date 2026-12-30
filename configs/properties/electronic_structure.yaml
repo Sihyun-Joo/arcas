@@ -1,0 +1,10 @@
+schema_version: 1
+
+electronic_structure:
+  # An eigenvalue must be higher than E_F plus this value to be considered occupied (conduction
+  # band). If the same band exists below E_F minus this value and above E_F plus this value, it
+  # is considered crossing E_F (metal), and the gap is set to zero.
+  fermi_tolerance_eV: 1.0e-4
+  # Integration range for the d-band center in the E − E_F interval (eV). Null means the entire
+  # DOS grid is used. Hammer–Nørskov definition is the first moment of the full d-band.
+  band_center_window_eV: null

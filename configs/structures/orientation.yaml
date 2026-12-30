@@ -1,0 +1,30 @@
+schema_version: 1
+
+orientation:
+  canonicalize_c_origin: true
+  max_normal_search: 1
+
+  # Deterministic rounding of c-origin signature and translation candidates
+  c_origin_decimals: 10
+  inplane_candidate_decimals: 8
+  c_candidate_decimals: 6
+
+  # tolerance for determining translation/reduction in fractional coordinates
+  same_plane_tolerance_frac: 1.0e-4
+  translation_tolerance_frac: 1.0e-4
+  c_alignment_tolerance_frac: 1.0e-3
+  c_boundary_tolerance_frac: 1.0e-4
+  site_dedup_tolerance_frac: 1.0e-3
+
+  # Numerical setup for in-plane basis reduction
+  zero_vector_tolerance_A: 1.0e-8
+  independence_sine_tolerance: 1.0e-4
+  gauss_max_iterations: 200
+  gauss_improvement_tolerance_A: 1.0e-10
+
+  # Verification of reduction results
+  density_relative_tolerance: 1.0e-3
+  density_absolute_tolerance: 1.0e-6
+  surface_normal_tolerance_deg: 0.5
+  matrix_allclose_rtol: 1.0e-5
+  matrix_allclose_atol_A: 1.0e-8

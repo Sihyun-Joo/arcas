@@ -1,0 +1,20 @@
+schema_version: 1
+
+sites:
+  # Sampling factor for random_delaunay that accounts for samples outside the central cell,
+  # preserving the legacy adslab's 2x sampling rule.
+  random_oversampling_factor: 2.0
+
+  # Check if the xy components are zero when creating a 3x3 face-centered tile in Cartesian
+  # coordinates (Angstrom).
+  inplane_vector_tolerance_A: 1.0e-12
+
+  # Comparison benchmark (in Angstrom) between pymatgen's ontop/bridge/hollow union and all
+  # coordinates
+  coordinate_match_tolerance_A: 1.0e-8
+
+  # Fractional tolerance for numerical noise at cell boundaries in wrap_positions.
+  wrap_epsilon_frac: 1.0e-7
+
+  # Check if original and wrapped coordinates are identical in Cartesian basis (Angstrom).
+  central_cell_tolerance_A: 1.0e-8

@@ -1,0 +1,45 @@
+# Fixed cell path start; does not guarantee chemical accuracy.
+schema_version: 1
+protocol_id: fixed-cell-idpp-mdmin-cineb-v2
+n_images_total: 10
+method: improvedtangent
+spring_eV_A2: 0.1
+endpoint_fmax_eV_A: 0.04
+# Float integrity tolerance independent of path selection.
+cell_tolerance_A: 1.0e-8
+position_tolerance_A: 1.0e-8
+duplicate_tolerance_A: 1.0e-10
+periodic_branch_tolerance_A: 1.0e-8
+# Same-method re-evaluation diagnostics; not chemical accuracy or convergence gates.
+evaluation_energy_tolerance_eV: 1.0e-6
+evaluation_force_tolerance_eV_A: 1.0e-5
+periodic_policy: explicit
+idpp_enabled: true
+idpp_on_seed: false
+idpp_mic: true
+continue_on_step_limit: true
+# Completed optimizer step unit. Initial/step end/final states are always recorded.
+trajectory_interval_steps: 1
+checkpoint_interval_steps: 10
+idpp:
+  stage_id: idpp
+  stage_type: idpp
+  fmax_eV_A: 0.1
+  max_steps: 500
+  dt: 0.2
+  maxstep_A: 0.2
+stages:
+  - stage_id: ordinary
+    stage_type: ordinary
+    fmax_eV_A: 0.1
+    max_steps: 1200
+    dt: 0.05
+    maxstep_A: 0.2
+  # Satisfy the final force criterion in a single step while preserving the total iteration
+  # upper limits from the previous two CI stages.
+  - stage_id: climbing_1
+    stage_type: climbing
+    fmax_eV_A: 0.05
+    max_steps: 2500
+    dt: 0.05
+    maxstep_A: 0.2

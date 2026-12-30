@@ -1,0 +1,32 @@
+# Style specifically for Bader charge and charge density difference (Δρ) plots. Common values
+# are defined in sheet.yaml; structural snapshot and size are specified in render.yaml.
+schema_version: 1
+
+bader:
+  width: single
+  height_mm: 70.0
+  # Radial map of pure charge q = ZVAL − N. Divergent map with zero at center (white). Red (+,
+  # electron loss)–blue (−).
+  colormap: RdBu_r
+  charge_limit_e: null          # Range ±value (e): if null, use the maximum of |q|
+  colorbar_width_ratio: 0.05    # Color bar panel width / structure panel width
+
+profile:
+  width: single
+  height_mm: 70.0
+  line_color: '#4A557D'
+  zero_line_style: ':'
+  zero_line_width: 0.5
+  show_atom_layers: true        # Thin vertical lines at atomic height
+  layer_line_color: '#B0B0B0'
+  layer_line_width: 0.3
+
+isosurface:
+  width: single
+  height_mm: 70.0
+  iso_value_e_per_A3: 0.002     # |Δρ| equal means value (e/Å³)
+  # VESTA convention: yellow = electron increase (Δρ > 0), cyan = electron decrease (Δρ < 0)
+  positive_color: '#E6C229'
+  negative_color: '#2FB7C4'
+  alpha: 0.55
+  step_size: 1                  # Marching cubes grid skipping (1 = all points). Larger values are faster but coarser.

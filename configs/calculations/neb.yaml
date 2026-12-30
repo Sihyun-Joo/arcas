@@ -1,0 +1,47 @@
+# Fixed cell path start; does not guarantee chemical accuracy.
+schema_version: 1
+protocol_id: fixed-cell-idpp-mdmin-cineb-v3
+n_images_total: 10
+method: improvedtangent
+spring_eV_A2: 0.1
+endpoint_fmax_eV_A: 0.03
+# Float integrity tolerance independent of path selection.
+cell_tolerance_A: 1.0e-8
+position_tolerance_A: 1.0e-8
+duplicate_tolerance_A: 1.0e-10
+periodic_branch_tolerance_A: 1.0e-8
+# Same-method re-evaluation diagnostics; not chemical accuracy or convergence gates.
+# GPU accumulation in float32 can vary by about 1e-4 eV for the same band. A 1e-6 eV threshold
+# can block a valid restart.
+evaluation_energy_tolerance_eV: 1.0e-3
+evaluation_force_tolerance_eV_A: 1.0e-3
+periodic_policy: explicit
+idpp_enabled: true
+idpp_on_seed: false
+idpp_mic: true
+continue_on_step_limit: true
+# Completed optimizer step unit. Initial/step end/final states are always recorded.
+trajectory_interval_steps: 1
+checkpoint_interval_steps: 10
+idpp:
+  stage_id: idpp
+  stage_type: idpp
+  fmax_eV_A: 0.1
+  max_steps: 500
+  dt: 0.2
+  maxstep_A: 0.2
+stages:
+  - stage_id: ordinary
+    stage_type: ordinary
+    fmax_eV_A: 0.03
+    max_steps: 500
+    dt: 0.05
+    maxstep_A: 0.2
+  # The force criteria and iteration limits for the physical step are owned solely within this
+  # YAML.
+  - stage_id: climbing
+    stage_type: climbing
+    fmax_eV_A: 0.03
+    max_steps: 500
+    dt: 0.05
+    maxstep_A: 0.2

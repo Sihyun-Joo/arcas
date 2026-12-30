@@ -1,0 +1,31 @@
+schema_version: 1
+
+placement:
+  # Additional distance between adsorbate-slab atoms (in Angstrom) beyond the sum of covalent
+  # radii
+  interstitial_gap_A: 0.1
+
+  # Minimum vacuum (Angstrom) along the z-direction to keep the adsorbate attached after
+  # adsorption
+  min_vacuum_after_adsorption_A: 10.0
+
+  # Maximum slope (in degrees) allowed from the surface normal in the binding-atom placement on
+  # heuristic and random Delaunay sites; equivalent to pi/9 in production legacy.
+  heuristic_tilt_cone_deg: 20.0
+
+  # Criterion to judge whether the magnitude of the normal vector of a × b is practically zero
+  # (in Angstrom^2)
+  normal_magnitude_tolerance_A2: 1.0e-12
+
+  # Dimensionless criterion to judge whether the input unit normal's length is effectively zero
+  unit_vector_tolerance: 1.0e-12
+
+  # Legacy fsolve initial guess: multiple of the sum of two atomic covalent radii
+  fsolve_initial_guess_multiplier: 3.0
+
+  # Numerical convergence criterion and maximum function evaluation count for fsolve solution
+  fsolve_xtol: 1.0e-10
+  fsolve_max_evaluations: 200
+
+  # Validation criteria for slab coordinates, top height, and remaining vacuum (in Angstrom)
+  geometry_tolerance_A: 1.0e-8

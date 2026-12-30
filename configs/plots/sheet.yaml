@@ -1,0 +1,65 @@
+# Shared typography, line widths and colors for ARCAS figures.
+# Pass a custom file to SheetConfig.from_yaml() to override these defaults.
+schema_version: 1
+
+font:
+  family: Arial
+  # Use Matplotlib's bundled font when none of the listed files exists.
+  # Omit fallback_family to require the requested family on this machine.
+  fallback_family: DejaVu Sans
+  files:
+    - /mnt/c/Windows/Fonts/arial.ttf
+    - /mnt/c/Windows/Fonts/arialbd.ttf
+    - /mnt/c/Windows/Fonts/ariali.ttf
+    - /mnt/c/Windows/Fonts/arialbi.ttf
+    - ~/.fonts/arial.ttf
+    - ~/.fonts/arialbd.ttf
+    - ~/.fonts/ariali.ttf
+    - ~/.fonts/arialbi.ttf
+  size_pt: 6.0                # Default font
+  label_pt: 6.5               # Axis name
+  tick_pt: 6.0                # Miller indices
+  legend_pt: 6.0              # Legend
+  panel_label_pt: 8.0         # a, b, c (bold). all the same size within the sheet
+
+ink_color: '#2D2F2F'          # Character and axis line color
+
+sheet:
+  single_mm: 89               # 1st layer
+  double_mm: 180              # 2-layer
+  panel_aspect: 0.72          # If no height is specified, panel height = panel width × this value
+
+axes:
+  spine_width: 0.6
+  tick_length: 2.5
+  minor_tick_length: 1.5
+  tick_pad: 2.0
+  label_pad: 2.0
+
+lines:
+  width: 0.9
+  marker: o                   # Use circles for data points.
+  marker_size: 2.4
+  band_alpha: 0.25
+
+colors:
+  primary: '#4A557D'          # Default color for a single data series
+  # Color-blind friendly categorical palette (Okabe–Ito). Uses the same color for the same
+  # entity across all plots.
+  categorical: ['#0072B2', '#E69F00', '#009E73', '#D55E00', '#CC79A7', '#56B4E9', '#F0E442', '#000000']
+  sequential_cmap: viridis
+
+legend:
+  frameon: false
+  handle_length: 1.6
+  border_pad: 0.0
+
+panel_label:
+  # Panel symbol position (axis coordinates). Placed at the top-left outside the axis to avoid
+  # obscuring data.
+  offset: [-0.16, 1.02]
+
+output:
+  formats: [png, pdf, svg]    # png is raster, pdf and svg are vector formats that support fonts
+  dpi: 600
+  pad_inches: 0.04

@@ -1,0 +1,20 @@
+# Style specifically for NEB reaction path plots. Common values are defined in sheet.yaml.
+schema_version: 1
+
+reaction_path:
+  width: single
+  height_mm: 60.0
+  path_color: '#4A557D'
+  maximum_color: '#D55E00'
+  # The 0 eV reference is a benchmark rather than data and is therefore depicted with a dashed
+  # line.
+  reference_line_style: ':'
+  reference_line_width: 0.6
+  # Reaction energy profile: plateau width, TS-connected parabolic sample count (odd),
+  # upper-lower margin ratio.
+  diagram_plateau_width: 0.35
+  diagram_curve_points: 81
+  diagram_line_style: '--'
+  diagram_vertical_margin: 0.18
+  annotate_transition_states: true
+  transition_state_label_format: '{:.2f}'

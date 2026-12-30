@@ -1,0 +1,32 @@
+schema_version: 1
+
+# Numerical criterion used to determine whether two surface structures represent the same
+# physical surface. This applies to comparison settings, not structure generation settings, and
+# thus is not included in StructureConfig bundles to avoid contaminating the structure
+# database's provenance snapshot.
+equivalence:
+  # Compare corresponding atoms in the canonical frame. Positions match when their separation is
+  # at most this distance.
+  position_tolerance_A: 1.0e-7
+
+  # Tolerance used when comparing in-plane cell (Gram matrix) and full cell components.
+  cell_tolerance_A: 1.0e-7
+
+  # The identical check also requires the original atom order, so it uses tighter tolerances.
+  identical_tolerance_A: 1.0e-10
+
+  # If the area of the in-plane cell is effectively zero, fractional coordinates cannot be
+  # generated, so the comparison is rejected.
+  degenerate_area_tolerance_A2: 1.0e-12
+
+  # An in-plane basis can change under a swap or shear. For example, (a, b) and (a, a+b) span
+  # the same lattice. Test for an integer change of basis instead of comparing Gram matrices
+  # entry by entry.
+  #
+  # Gram is the square of length, thus having units of Å². It is different in meaning from
+  # cell_tolerance_A (Å); do not combine them into one.
+  inplane_gram_tolerance_A2: 1.0e-6
+
+  # Integer transformations between reduced bases guarantee atomic composition conservation. ±2
+  # covers the full 2D point group (8 square, 12 cubic facets).
+  inplane_transform_range: 2

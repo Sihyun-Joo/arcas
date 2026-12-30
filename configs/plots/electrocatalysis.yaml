@@ -1,0 +1,40 @@
+# Electrocatalysis figure-specific style. Common values such as font, size, and file format are
+# defined in sheet.yaml. Colors were selected from the Okabe–Ito palette in sheet.yaml (without
+# using red-green contrast).
+schema_version: 1
+
+free_energy_diagram:
+  width: double                 # single(89 mm) | double(180 mm)
+  row_height_mm: 42.0           # Reaction height for one row. Becomes two rows if HER is not present.
+  state_width_fraction: 0.62    # Ratio of horizontal free energy lines occupied among adjacent states
+  state_line_width: 1.2
+  vertical_margin: 0.1           # Ratio of vertical padding to the y-range. Ensures state lines do not overlap with the axis boundaries.
+  # Connections between states are visual links rather than barriers and are therefore drawn as
+  # dashed lines instead of solid lines.
+  connector_line_width: 0.6
+  connector_line_style: ':'
+  zero_potential_color: '#2D2F2F'
+  equilibrium_potential_color: '#E69F00'
+  # Indicate the potential determination step (PDS) in the equilibrium potential path with an
+  # arrow. This does not mean a barrier.
+  pds_arrow_show: true
+  pds_arrow_color: '#D55E00'
+  pds_arrow_line_width: 0.9
+  pds_arrow_head_size: 6.0
+  show_zero_potential: true
+  show_equilibrium_potential: true
+  show_overpotential: true      # Show η values only briefly inside the panel. PDS·U_L is described and stored in the CSV.
+  annotation_margin_fraction: 0.04
+  her_annotation_location: upper_left
+  oer_annotation_location: upper_left
+  orr_annotation_location: lower_left
+
+volcano:
+  width: single
+  height_mm: 62.0
+  line_points: 401              # Number of descriptor samples used to draw the boundary
+  descriptor_padding_eV: 0.4    # Additional width to extend the boundary beyond the point range
+  line_color: '#2D2F2F'
+  point_color: '#0072B2'
+  label_points: true            # Display catalyst name next to the point
+  label_offset_points: [3.0, 2.0]

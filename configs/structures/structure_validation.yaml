@@ -1,0 +1,31 @@
+schema_version: 1
+
+structure_validation:
+  # Numerical threshold to reject vectors with length practically 0 (in Angstrom)
+  zero_length_A: 1.0e-12
+
+  # Rejects cells with a volume practically equal to zero (in Angstrom^3)
+  zero_volume_A3: 1.0e-12
+
+  # Cartesian error (in Angstrom) when checking the canonical a/b/c directions and endpoints
+  canonical_frame_tolerance_A: 1.0e-8
+
+  # The ratio of allowed empty space between the slab surface (z = c_z) and the topmost atom.
+  #
+  # The previous agreement was that "the top atom would be exactly at z = c_z". This arose from
+  # the assumption of cutting across an atomic layer, which prevented passing through the
+  # mid_gap between two layers (since the empty space was at least tol/2 = 0.005 Å, yet the
+  # tolerance was only 1e-8 Å).
+  #
+  # Cutting at the center means the empty space above the ceiling is always "half the gap," and
+  # since the gap is at most c_z, the empty space cannot exceed c_z/2. Thus, 0.5 is physically
+  # accurate upper bound; anything larger implies an incorrect cut position.
+  max_top_gap_fraction: 0.5
+
+  # Distance to determine identical atoms at the same position considering 3D periodic boundary
+  # conditions (Angstrom)
+  duplicate_atom_tolerance_A: 1.0e-6
+
+  # Dimensionless numerical error checking whether the determinant of lattice transformation
+  # candidates is zero
+  lattice_determinant_tolerance: 1.0e-8

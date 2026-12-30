@@ -1,0 +1,44 @@
+name: ARCAS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Python 3.11 on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.9.28"
+          enable-cache: true
+      - name: Install the locked CPU environment
+        run: uv sync --locked --python 3.11 --extra test --extra soap --extra plots --extra notebooks
+      - name: Check code and notebook formatting
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+      - name: Build the wheel
+        run: uv build --wheel
+      - name: Run the CPU tests
+        run: uv run --no-sync pytest -q
+      - name: Execute all example notebooks
+        run: |
+          uv run --no-sync jupyter nbconvert --to notebook --execute \
+            --ExecutePreprocessor.timeout=300 --output-dir="$RUNNER_TEMP/notebooks" \
+            examples/*.ipynb

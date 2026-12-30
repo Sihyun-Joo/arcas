@@ -1,0 +1,25 @@
+schema_version: 1
+
+assembly:
+  # Minimum atomic distance when height and spacing are not specified (Angstrom)
+  default_gap_A: 2.5
+
+  # Surface atoms = atoms on the bottom face (the substrate is the top face) within distance z
+  # (Angstrom)
+  interface_tolerance_A: 0.5
+
+  # Minimum distance between the uploaded structure and the in-plane period of the image
+  # (Angstrom). Guaranteed for all rotation angles.
+  image_gap_A: 10.0
+
+  # Assembly result: total vacuum in z-direction of cell (Angstrom)
+  vacuum_A: 15.0
+
+  # slab_on_slab: maximum perimeter fraction (0.03 = 3%), maximum supercell area (Angstrom^2),
+  # additional rotation upper limit (degree)
+  max_strain: 0.03
+  max_area_A2: 400.0
+  max_rotation_deg: 1.0
+
+  # Position tolerance for detecting substrate rotation symmetry (Å).
+  symmetry_tolerance_A: 0.3

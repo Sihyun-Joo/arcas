@@ -1,0 +1,65 @@
+schema_version: 3
+protocol_id: mptrj-pbe-ispin1-static
+# Match the protocol type to _PROTOCOL_TYPE_CONTRACTS in vasp_config.py.
+protocol_type: mptrj-pbe-static
+method_id: zero
+
+# Static bulk protocol for SevenNet-0, trained on uncorrected MPtrj energies.
+#   - ISMEAR = 0 and SIGMA = 0.05 follow the MP settings for this cell size.
+#   - A total EDIFF of 1e-5 eV tightens the per-atom tolerance to improve force accuracy.
+#   - ISPIN = 1 assumes an even electron count and a closed shell.
+#     Compare with the spin-polarized variant when testing this assumption.
+#   - Omit dispersion corrections to match the MPtrj training data.
+incar:
+  SYSTEM: HEC216-mptrj-pbe-ispin1
+  GGA: PE
+  ENCUT: 520.0
+  PREC: Accurate
+  ALGO: Fast
+  EDIFF: 1.0e-5
+  ISMEAR: 0
+  SIGMA: 0.05
+  ISPIN: 1
+  ISYM: 0
+  LREAL: Auto
+  LASPH: true
+  LWAVE: false
+  LCHARG: false
+  ICHARG: 2
+  NELM: 100
+  NELMIN: 4
+  NSW: 0
+  IBRION: -1
+  ISIF: 2
+  LMAXMIX: 6
+  # KPAR = 1 avoids idle ranks for a single k-point. Use an NCORE value that divides the ranks
+  # per k-point group.
+  NCORE: 4
+  KPAR: 1
+
+kpoints:
+  # Use pymatgen Kpoints.automatic_density_by_vol as in MPRelaxSet.
+  # At reciprocal density 64, an 18.18 Å cubic cell uses a 1×1×1 Gamma grid and a 12 Å cube uses
+  # a 2×2×2 Monkhorst-Pack grid.
+  generation_method: pymatgen_reciprocal_density
+  reciprocal_density: 64
+
+potcar:
+  family: PBE
+  # Reject elements without an explicit POTCAR mapping.
+  setup_profile: mp_like
+  # These nine element mappings follow MPRelaxSet.
+  element_variants:
+    Cu: _pv
+    Ag: ""
+    Sn: _d
+    Ge: _d
+    Bi: ""
+    Sb: ""
+    Te: ""
+    Pb: _d
+    Se: ""
+
+input_validation:
+  minimum_abs_cell_volume_A3: 1.0e-8
+  poscar_roundtrip_tolerance_A: 1.0e-8

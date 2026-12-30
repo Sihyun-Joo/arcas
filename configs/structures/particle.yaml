@@ -1,0 +1,27 @@
+schema_version: 1
+
+particle:
+  # Minimum spacing recognized for the cut face moved to the center of the atomic plane
+  # (Angstrom)
+  plane_gap_tolerance_A: 0.05
+
+  # Face atom determination: if any atom within a distance (in Angstrom) from the outermost atom
+  # along the face normal direction lies on that face, the face is considered to have atoms;
+  # used for basic contact face selection.
+  facet_tolerance_A: 0.5
+
+  # When creating a corner point, add extra space (in Angstrom) outside the circumradius.
+  reach_margin_A: 3.0
+
+  # ASE natural cutoff factor (coordination number determination)
+  bond_scale: 1.2
+
+  # Chemical formula unit bundle distance upper limit (Angstrom)
+  max_unit_radius_A: 4.0
+
+  # The total free space of the box containing particles (in Angstrom)
+  box_vacuum_A: 15.0
+
+  # True means shift each facet to the center of the nearest atomic plane, ending with a
+  # complete atomic plane.
+  snap_planes: true

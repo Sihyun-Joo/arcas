@@ -1,0 +1,55 @@
+# Wulff particle plot (:func:`arcas.plots.wulff`). Common font and save format are defined in
+# sheet.yaml. All view settings, perspective, lighting, shadows, and colors are configured here.
+# Temporary changes are made by copying and passing this file.
+schema_version: 1
+
+wulff:
+  width: single
+  height_mm: 60.0
+
+  # View point: if view_direction is provided, it looks at the particles along the conventional
+  # lattice direction [uvw] (e.g., [1, 1, 0]); if null, it uses elevation and azimuth angles in
+  # orthogonal coordinates; up_direction specifies the crystal direction that points upward on
+  # the screen.
+  view_direction: [1.0, 1.4, 0.6]
+  up_direction: [0.0, 0.0, 1.0]
+  elevation_deg: 20.0
+  azimuth_deg: 35.0
+  roll_deg: 0.0                 # Rotate counterclockwise on the screen
+
+  # Orthographic preserves the exact area ratio of facets; perspective shows stronger
+  # foreshortening when the camera distance (a multiple of the particle circumradius) is small.
+  projection: orthographic      # orthographic | perspective
+  perspective_distance: 4.0
+
+  # Blinn–Phong lighting. light_direction is camera-relative (right, up, toward viewer).
+  light_direction: [-0.5, 0.8, 0.9]
+  ambient: 0.62
+  diffuse: 0.42
+  specular: 0.12
+  shininess: 40.0
+
+  # Face color: by Miller family (each family assigned one color from family_colors; families
+  # not in family_colors use sheet palette order)
+  # gamma: gamma map and color bar.
+  color_mode: family            # family | gamma
+  family_colors: {}             # Example: {'1,1,1': '#0072B2', '1,0,0': '#E69F00'}
+  gamma_colormap: viridis
+  edge_color: '#2D2F2F'
+  edge_width: 0.5
+
+  # Shadow floor: Project particles perpendicularly onto a floor plane orthogonal to
+  # up_direction, gradually increasing layer thicknesses to smooth edges; length values are
+  # multiples of the particle circumradius.
+  shadow: true
+  shadow_color: '#000000'
+  shadow_alpha: 0.20
+  shadow_softness: 0.18
+  shadow_layers: 24
+  shadow_gap: 0.08              # Distance between particle and bottom surface
+
+  show_legend: true
+  legend_location: upper right
+  label_facets: false           # Label the central facet with Miller indices
+  label_min_screen_fraction: 0.02  # Assign a name only to facets whose visible area exceeds a given ratio of the total area.
+  margin_fraction: 0.06         # Margin around the plot border

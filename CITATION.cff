@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use ARCAS in your research, please cite this software and record the Git revision used."
+type: software
+title: "ARCAS: Atomic Research for Catalysis and Surface"
+authors:
+  - family-names: Joo
+    given-names: Sihyun
+version: "0.1.0"
+repository-code: "https://github.com/Sihyun-Joo/arcas"
+license: MIT
+abstract: >-
+  ARCAS is a Python toolkit for building catalyst slabs and adsorption
+  configurations, running atomistic calculations, and evaluating bulk
+  and surface stability, adsorption energies and thermodynamic overpotentials.
+keywords:
+  - catalysis
+  - surface science
+  - adsorption
+  - atomistic simulation
+  - electrocatalysis

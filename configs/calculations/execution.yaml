@@ -1,0 +1,42 @@
+schema_version: 1
+
+# Read once at the start of computation and pass as an immutable CalculationConfig.
+execution:
+  # The user specifies either CPU or CUDA; if CUDA is requested but unavailable, it raises an
+  # error instead of silently switching to CPU.
+  device: cuda
+  gpu_profile_id: rtx_6000_ada_48gb
+  flash_tp_enabled: true
+
+  # The CPU does not apply the GPU lookup table. This is a default value for small feature
+  # testing.
+  cpu_batch_size: 1
+
+  # If OOM occurs, reduce the batch size by half within the same atom count bucket and retry. In
+  # the normal execution path, gc.collect() is not called.
+  oom_retry_enabled: true
+  oom_batch_reduction_factor: 2
+  oom_min_batch_size: 1
+
+single_point:
+  without_forces_protocol_id: single-point-without-forces-v1
+  with_forces_protocol_id: single-point-with-forces-v1
+
+relaxation:
+  protocol_id: fixed-cell-bfgs-v2
+  optimizer: BFGS
+  fmax_eV_A: 0.03
+  max_steps: 500
+
+  # Explicitly state ASE BFGS's legacy default values directly in the code instead of hiding
+  # them.
+  maxstep_A: 0.2
+  alpha_eV_A2: 70.0
+
+  # 1 means both the initial frame (step=0) and every optimizer step are saved; even if a larger
+  # value is used, the final frame is always saved.
+  trajectory_interval: 1
+
+  # Policy applied when mobility is not specified in individual calls. Adsorption relaxation is
+  # typically invoked when adsorbate_only is explicitly specified.
+  default_mobility: all

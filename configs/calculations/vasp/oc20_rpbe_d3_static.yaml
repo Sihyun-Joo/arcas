@@ -1,0 +1,65 @@
+schema_version: 3
+protocol_id: oc20-rpbe-d3-static-v1
+# Match the protocol type to _PROTOCOL_TYPE_CONTRACTS in vasp_config.py.
+protocol_type: oc20-rpbe-d3-static
+method_id: oc20-d3
+
+# A static VASP protocol tailored for calculation conditions similar to SevenNet OC20
+# RPBE-D3(BJ), where the renderer writes only the explicitly listed tags below into INCAR; KPAR
+# and LCHARG are omitted as in legacy/OC20 setups, and the Python code does not implicitly add
+# any additional tags.
+incar:
+  IBRION: -1
+  NSW: 0
+  ISIF: 0
+  ISPIN: 1
+  ISYM: 0
+  LREAL: Auto
+  EDIFFG: -0.03
+  SYMPREC: 1.0e-10
+  ENCUT: 350.0
+  LAECHG: false
+  LWAVE: false
+  NCORE: 4
+  GGA: RP
+  IVDW: 12
+  # Legacy production used 200 to reduce the 60-step interruption caused by difficult adsorption
+  # structures.
+  NELM: 200
+  # In Legacy, this was the default VASP value; for protocol reproducibility, the same value is
+  # explicitly specified.
+  EDIFF: 1.0e-4
+
+kpoints:
+  # Surface protocol: a,b are length density formulas; the vacuum axis z is fixed grid (legacy
+  # OC20 surface formula).
+  generation_method: length_density
+  grid_mode: surface
+  density_multiplier: 40.0
+  vector_norm: infinity
+  minimum_grid: 1
+  z_grid: 1
+  centering: Monkhorst-Pack
+
+potcar:
+  family: PBE
+  setup_profile: minimal
+  # Variant of OC20 element-wise, similar to ASE Vasp(setups="minimal").
+  element_variants:
+    K: _pv
+    Ca: _pv
+    Rb: _pv
+    Sr: _sv
+    Y: _sv
+    Zr: _sv
+    Nb: _pv
+    Cs: _sv
+    Ba: _sv
+    Fr: _sv
+    Ra: _sv
+    Sc: _sv
+
+input_validation:
+  minimum_abs_cell_volume_A3: 1.0e-8
+  poscar_roundtrip_tolerance_A: 1.0e-8
+

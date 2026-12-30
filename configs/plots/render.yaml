@@ -1,0 +1,63 @@
+# Atom structure rendering style (arcas.plots.render): the light and webgl modes follow the same
+# rules for size, color, and style at the same time.
+# Rendering defaults follow the SCALAR structure renderer.
+schema_version: 1
+
+render:
+  default_mode: light           # light: matplotlib vector 2D projection | webgl: SCALAR Crystal Toolkit capture
+  width: single
+  height_mm: 70.0
+  # Display radius for plotting. Not the ionic or covalent radius (same for all elements).
+  display_radius_A: 0.8
+  bond_radius_A: 0.1
+  color_scheme: VESTA           # Names in pymatgen vis/ElementColorSchemes.yaml (VESTA | Jmol)
+  show_cell: true
+  cell_color: '#102332'           # Shared mode
+  cell_line_width: 0.4            # For light-only. Line thickness (pt) on the figure
+  # WebGL-specific cell line thickness. WebGL lines are fixed to 1 px by the browser, so
+  # specifying a number draws cell edges as cylinders with that radius (in Å) (e.g., 0.04). If
+  # null, a 1 px line is used.
+  cell_radius_A: null
+  # Bonded rod display. Two modes are followed. If false, WebGL does not render bonded atoms or
+  # atoms outside the cell.
+  show_bonds: true
+  # webgl: Draws neighboring atoms outside the cell along bonds. If false, only bonds between
+  # atoms within the cell (including boundary atoms) are drawn, resulting in behavior similar to
+  # light, which does not draw atoms outside the cell.
+  show_outside_atoms: true
+  # Light mode bond judgment: distance between two atoms ≤ (sum of covalent radii) × this value.
+  # For display purposes only and not indicative of bond order.
+  bond_cutoff_scale: 1.15
+  atom_edge_darken: 0.55        # light mode circle border color = atom color × this value
+  atom_edge_width: 0.3
+  show_legend: true             # Show only the elements actually present in the structure using color chips.
+  # Error when rounding fractional coordinates a·b to integer values in [0, 1), while c
+  # coordinate is not wrapped.
+  wrap_tolerance: 1.0e-10
+  # Duplicates surface atoms (boundary atoms) to the opposite face to generate a boundary image
+  # (surface: true) which only considers a·b directions and does not replicate in c direction;
+  # bulk mode considers a·b·c directions (corner atoms are duplicated 7 times); this is a
+  # display rule that does not alter the structure; when disabled, neither mode performs
+  # duplication (WebGL bulk uses Crystal Toolkit's duplication instead).
+  show_boundary_atoms: false
+  # Boundary atom detection: if the fraction is 0 and less than this value, assign +1; if it is
+  # 1 and less than this value, assign −1. Fraction unit (not Å), 0 < value < 0.5. Uses a value
+  # of 0.5 instead of Crystal Toolkit's fixed value of 0.05 (to avoid the issue where the vacuum
+  # slab's bottom layer was replicated within 0.05 along the c direction).
+  boundary_atom_tolerance: 1.0e-3
+
+# Structural viewpoint by role. If frame=b_edge, compute azimuth such that the b-vector is
+# nearly horizontal in the view and yaw by yaw_deg. If frame=custom, use azimuth_deg directly.
+views:
+  slab: {elevation_deg: 16.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 5.0, surface: true}
+  slab_unit: {elevation_deg: 16.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 5.0, surface: true}
+  top: {elevation_deg: 90.0, frame: b_edge, azimuth_deg: 0.0, yaw_deg: 0.0, surface: true}
+  bulk: {elevation_deg: 35.26438968, frame: custom, azimuth_deg: 45.0, yaw_deg: 0.0, surface: false}
+  oriented_bulk: {elevation_deg: 35.26438968, frame: custom, azimuth_deg: 45.0, yaw_deg: 0.0, surface: false}
+
+webgl:
+  # Use the separate environment defined by plots/webgl_kit/requirements.txt.
+  # If null, read the interpreter path from ARCAS_WEBGL_PYTHON.
+  python: null
+  port: 8068
+  timeout_s: 900
